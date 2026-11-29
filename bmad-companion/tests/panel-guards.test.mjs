@@ -8,11 +8,29 @@ import { containsBmadJargon } from "../scripts/bmad-engine.mjs";
 
 const PANEL_HTML = readFileSync(PANEL_HTML_PATH, "utf8");
 
+function assertTagHasAttributes(html, tagName, id, expectedAttrs) {
+  const tagRegex = new RegExp(`<${tagName}\\b([^>]*\\bid="${id}"[^>]*)>`, "i");
+  const match = html.match(tagRegex);
+  assert.ok(match, `<${tagName} id="${id}"> must exist in markup`);
+  const attrStr = match[1];
+  for (const [k, v] of Object.entries(expectedAttrs)) {
+    const attrRegex = new RegExp(`(?:^|\\s)${k}="([^"]*)"`, "i");
+    const m = attrStr.match(attrRegex);
+    assert.ok(m, `<${tagName} id="${id}"> must declare attribute ${k}`);
+    if (v instanceof RegExp) {
+      assert.match(m[1], v, `<${tagName} id="${id}"> attribute ${k} must match ${v}`);
+    } else if (v !== undefined) {
+      assert.equal(m[1], v, `<${tagName} id="${id}"> attribute ${k} must equal "${v}"`);
+    }
+  }
+}
+
 function createStubbedDomEnvironment(initialOptions = {}) {
   const elements = new Map();
   const windowListeners = new Map();
   const documentListeners = new Map();
   const outboundMessages = [];
+  const outboundPostMessages = [];
   const toolCalls = [];
   const pendingToolResolutions = [];
   const pendingInspectArtifactResolutions = [];
@@ -314,8 +332,11 @@ function createStubbedDomEnvironment(initialOptions = {}) {
 
         const detachTree = (node) => {
           for (const c of node._children || []) {
-            if (!c.id) c.isConnected = false;
+            c.isConnected = false;
             c.parentElement = null;
+            if (c.id && elements.get(c.id) === c) {
+              elements.delete(c.id);
+            }
             detachTree(c);
           }
           node._children = [];
@@ -351,7 +372,7 @@ function createStubbedDomEnvironment(initialOptions = {}) {
 
           const idMatch = attrStr.match(/\bid="([^"]+)"/i);
           const nodeId = idMatch ? idMatch[1] : "";
-          const childEl = nodeId ? (elements.get(nodeId) || makeElement(nodeId, tagNameRaw)) : makeElement("", tagNameRaw);
+          const childEl = makeElement(nodeId, tagNameRaw);
           childEl.tagName = tagUpper;
           childEl.isConnected = true;
           childEl._children = [];
@@ -359,8 +380,13 @@ function createStubbedDomEnvironment(initialOptions = {}) {
           if (nodeId) {
             classSetClear(childEl, attrStr);
           }
-          childEl.disabled = /\bdisabled\b/i.test(attrStr);
-          if (/\bchecked\b/i.test(attrStr)) childEl.checked = true;
+          const bareAttrs = attrStr.replace(/([a-z0-9-]+)\s*=\s*(?:"[^"]*"|'[^']*')/gi, " ");
+          childEl.disabled =
+            /\bdisabled\b/i.test(bareAttrs) ||
+            /\bdisabled\s*=\s*(?:"(?:disabled|true|)"|'(?:disabled|true|)')/i.test(attrStr);
+          childEl.checked =
+            /\bchecked\b/i.test(bareAttrs) ||
+            /\bchecked\s*=\s*(?:"(?:checked|true|)"|'(?:checked|true|)')/i.test(attrStr);
 
           for (const attr of attrStr.matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
             const attrName = attr[1];
@@ -471,9 +497,15 @@ function createStubbedDomEnvironment(initialOptions = {}) {
     }
   }
 
-  function dispatchWindowMessage(data) {
+  function dispatchWindowMessage(data, eventOverrides = {}) {
+    const evt = {
+      data,
+      source: sandbox.window.parent,
+      origin: "https://zcode.local",
+      ...eventOverrides
+    };
     for (const fn of windowListeners.get("message") || []) {
-      fn({ data });
+      fn(evt);
     }
   }
 
@@ -522,7 +554,10 @@ function createStubbedDomEnvironment(initialOptions = {}) {
     document: {
       documentElement,
       body,
-      getElementById: (id) => elements.get(id) || makeElement(id, "div"),
+      getElementById: (id) => {
+        const found = elements.get(id);
+        return found && found.isConnected !== false ? found : null;
+      },
       createElement: (tag) => makeElement(`elem_${Math.random().toString(36).slice(2)}`, tag),
       querySelectorAll: (sel) => body.querySelectorAll(sel),
       querySelector: (sel) => {
@@ -602,15 +637,21 @@ function createStubbedDomEnvironment(initialOptions = {}) {
         return !event.defaultPrevented;
       },
       parent: {
-        postMessage(msg) {
+        postMessage(msg, targetOrigin) {
           outboundMessages.push(msg);
+          outboundPostMessages.push({ msg, targetOrigin });
           if (msg.method === "ui/initialize" && msg.id !== undefined) {
             queueMicrotask(() => {
-              dispatchWindowMessage({
-                jsonrpc: "2.0",
-                id: msg.id,
-                result: { hostContext: { theme: "dark" } }
-              });
+              dispatchWindowMessage(
+                {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: { hostContext: { theme: "dark" } }
+                },
+                {
+                  origin: initialOptions.hostOrigin !== undefined ? initialOptions.hostOrigin : "https://zcode.local"
+                }
+              );
             });
           } else if (msg.method === "tools/call") {
             toolCalls.push(msg);
@@ -719,6 +760,7 @@ function createStubbedDomEnvironment(initialOptions = {}) {
     makeElement,
     toolCalls,
     outboundMessages,
+    outboundPostMessages,
     intervalCallbacks,
     scheduledTimers,
     pendingToolResolutions,
@@ -1084,9 +1126,9 @@ describe("Epic 4 Story 4.1: Poll-loop guard tracer (visible-gated 5s poll + isRe
     hooks.refreshState({ isBackground: true });
     assert.equal(hooks.getIsRefreshing(), true);
 
-    // Focus textarea mid-flight and edit
-    const ta = env.makeElement("rec-cmd-0", "TEXTAREA");
-    ta.value = "Alex edited prompt text";
+    // Focus a connected textarea/input mid-flight (e.g. storySearch) while prompt edit is stored
+    const ta = env.elements.get("storySearch");
+    ta.value = "Alex search filter";
     ta.focus();
 
     // Background poll returns with same base command
@@ -1109,7 +1151,7 @@ describe("Epic 4 Story 4.1: Poll-loop guard tracer (visible-gated 5s poll + isRe
     assert.ok(hooks.getPendingWorkspaceState(), "State is stashed");
     assert.equal(userPromptMap.get(recKey).value, "Alex edited prompt text", "User edit preserved in map");
 
-    // Blur textarea and flush
+    // Blur input and flush
     ta.blur();
     env.flushTimers();
     await env.flushMicrotasks();
@@ -1120,6 +1162,11 @@ describe("Epic 4 Story 4.1: Poll-loop guard tracer (visible-gated 5s poll + isRe
       "Alex edited prompt text",
       "User edit remains intact with zero lost edits after flush"
     );
+
+    // Open Action Window and verify #overlay-rec-cmd displays the preserved draft
+    hooks.openOverlay({ kind: "action", targetType: "recommendation", targetKey: recKey });
+    assert.equal(env.elements.get("overlay-rec-cmd").value, "Alex edited prompt text");
+    hooks.closeOverlay();
   });
 
   it("blurs active textarea and flushes pending state on Escape keydown", async () => {
@@ -1259,15 +1306,19 @@ describe("Epic 4 Story 4.2: User edit preservation + section signature diffing r
     const hooks = env.getTestHooks();
     const recKey = "rec:/bmad-build:Build Story 4.2";
 
-    // User edits the prompt and model selection in the DOM
+    // User edits the prompt and model selection in the Action Window (#overlay-rec-cmd / #overlay-rec-model)
+    assert.equal(env.sandbox.document.getElementById("rec-cmd-0"), null, "Work cards must not fabricate rec-cmd-0");
+    assert.equal(env.sandbox.document.getElementById("rec-model-0"), null, "Work cards must not fabricate rec-model-0");
+
     const userPromptMap = hooks.getUserEditedPrompts();
     const userModelMap = hooks.getUserSelectedModels();
 
-    const ta = env.elements.get("rec-cmd-0");
+    hooks.openOverlay({ kind: "action", targetType: "recommendation", targetKey: recKey });
+    const ta = env.elements.get("overlay-rec-cmd");
     ta.value = '/bmad-build "Custom edited user prompt"';
     ta.dispatchEvent({ type: "input" });
 
-    const sel = env.elements.get("rec-model-0");
+    const sel = env.elements.get("overlay-rec-model");
     sel.value = "test-model-2";
     sel.dispatchEvent({ type: "change" });
 
@@ -1281,6 +1332,7 @@ describe("Epic 4 Story 4.2: User edit preservation + section signature diffing r
       "test-model-2",
       "change event populates userSelectedModels"
     );
+    hooks.closeOverlay();
 
     // An unchanged-base poll arrives from server (same fullCommand, same recommendedModel, models still valid)
     const polledState = env.buildSampleState({
@@ -1314,14 +1366,12 @@ describe("Epic 4 Story 4.2: User edit preservation + section signature diffing r
       "userSelectedModels must retain entry when base matches"
     );
 
-    // DOM reflects user-preserved values across unchanged poll
-    assert.equal(ta.value, '/bmad-build "Custom edited user prompt"');
-    assert.equal(sel.value, "test-model-2");
-
-    // Explicit force-render also reflects user-preserved values
+    // Reopening Action Window after poll & force-render reflects user-preserved values
     hooks.renderRecommendations(polledState.recommendations, true);
-    assert.equal(ta.value, '/bmad-build "Custom edited user prompt"');
-    assert.equal(sel.value, "test-model-2");
+    hooks.openOverlay({ kind: "action", targetType: "recommendation", targetKey: recKey });
+    assert.equal(env.elements.get("overlay-rec-cmd").value, '/bmad-build "Custom edited user prompt"');
+    assert.equal(env.elements.get("overlay-rec-model").value, "test-model-2");
+    hooks.closeOverlay();
   });
 
   it("drops prompt edit and resets to server command when base command changes", async () => {
@@ -1634,11 +1684,11 @@ describe("Epic 4 Story 4.2: User edit preservation + section signature diffing r
 
 describe("Epic 8 Story 8.3: Unified in-iframe overlay controller, polling guard & semantic draft store (AD-10 / AD-17)", () => {
   it("declares the single AD-17 modal overlay layer (<div role='dialog' aria-modal='true' aria-labelledby='overlayTitle'>) and exposes overlay & draft hooks", async () => {
-    assert.match(
-      PANEL_HTML,
-      /<div[^>]*id="overlayLayer"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="overlayTitle"/,
-      "assets/panel.html must declare the single AD-17 modal overlay layer with role='dialog' and aria-modal='true'"
-    );
+    assertTagHasAttributes(PANEL_HTML, "div", "overlayLayer", {
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-labelledby": "overlayTitle"
+    });
 
     const env = createStubbedDomEnvironment();
     await env.flushMicrotasks();
@@ -2073,7 +2123,7 @@ describe("Epic 8 Story 8.3: Unified in-iframe overlay controller, polling guard 
     overlaySel.value = "prov/model-custom";
     overlaySel.dispatchEvent({ type: "change" });
 
-    // Close overlay -> drafts must persist in Maps and sync to underlying Work card
+    // Close overlay -> drafts must persist in Maps and sync to underlying Work card pill/badge
     hooks.closeOverlay();
     assert.equal(
       hooks.resolveUserPrompt(recKey1, sampleRec1.fullCommand),
@@ -2083,16 +2133,10 @@ describe("Epic 8 Story 8.3: Unified in-iframe overlay controller, polling guard 
       hooks.resolveUserModel(recKey1, hooks.getRecommendationBaseModelId(sampleRec1)),
       "prov/model-custom"
     );
-    assert.equal(
-      env.elements.get("rec-cmd-0").value,
-      '/bmad-build "Edited inside Action Window"',
-      "Underlying Work card textarea reflects draft edited in Action Window after close"
-    );
-    assert.equal(
-      env.elements.get("rec-model-0").value,
-      "prov/model-custom",
-      "Underlying Work card model select reflects model chosen in Action Window after close"
-    );
+    assert.equal(env.sandbox.document.getElementById("rec-cmd-0"), null);
+    assert.equal(env.sandbox.document.getElementById("rec-model-0"), null);
+    assert.match(env.elements.get("rec-model-pill-0").textContent, /model-custom/);
+    assert.match(env.elements.get("recommendationsList").innerHTML, /✎ Customized/);
 
     // Reopen Action Window -> edited prompt and model survive close/reopen
     hooks.openOverlay({
@@ -2404,7 +2448,8 @@ describe("Epic 8 Story 8.4: Work tab current-focus hero, Action Window & RD-8 co
     assert.match(env.elements.get("recommendationsList").innerHTML, /✎ Customized/);
 
     // 6. Reopen Action Window and click Add to Queue -> clears pendingWorkspaceState, enqueues edited draft, jumps to Queue
-    card0.dispatchEvent({ type: "click", target: card0 });
+    const card0Refreshed = env.elements.get("rec-card-0");
+    card0Refreshed.dispatchEvent({ type: "click", target: card0Refreshed });
     assert.equal(hooks.isOverlayOpen(), true);
     assert.equal(env.elements.get("overlay-rec-cmd").value, '/bmad-build "Implement Story 8.4 with extra verification"');
     assert.equal(env.elements.get("overlay-rec-model").value, "prov/model-2");
@@ -2554,33 +2599,25 @@ describe("Epic 8 Story 8.4: Work tab current-focus hero, Action Window & RD-8 co
     );
 
     const card0 = env.elements.get("rec-card-0");
+    assert.equal(card0.getAttribute("tabindex"), "-1", "Work rec-card must use tabindex='-1' with dedicated ⤢ expand button");
     // 1. Pressing Enter on a child button does not open the card's Action Window
     card0.dispatchEvent({ type: "keydown", key: "Enter", target: env.elements.get("rec-launch-0"), preventDefault: () => {} });
     assert.equal(hooks.isOverlayOpen(), false);
 
-    // 2. Pressing Enter on the card itself opens the Action Window
-    let prevented = false;
-    card0.dispatchEvent({ type: "keydown", key: "Enter", target: card0, preventDefault: () => { prevented = true; } });
-    assert.equal(prevented, true);
+    // 2. Clicking the dedicated ⤢ expand button on the card opens the Action Window
+    const recExpand0 = env.elements.get("rec-expand-0");
+    assert.ok(recExpand0, "Work card must render #rec-expand-0 button");
+    recExpand0.dispatchEvent({ type: "click", target: recExpand0, bubbles: true });
     assert.equal(hooks.isOverlayOpen(), true);
     assert.equal(hooks.getActiveOverlay()?.targetType, "recommendation");
 
-    // 3. While More actions (3) is collapsed, hidden buttons are excluded even if overlayLayer.querySelectorAll returns them
-    const hiddenBtn = env.elements.get("overlay-btn-run-here");
+    // 3. While More actions (3) is collapsed, ancestor #overlay-more-actions-body display:none hides child buttons without getComputedStyle
     const moreBody = env.elements.get("overlay-more-actions-body");
-    moreBody.style.display = "none";
-    hiddenBtn.style.display = "none";
-    const overlayLayer = env.elements.get("overlayLayer");
-    const origQsa = overlayLayer.querySelectorAll;
-    overlayLayer.querySelectorAll = () => [
-      env.elements.get("overlayCloseBtn"),
-      env.elements.get("overlay-rec-cmd"),
-      env.elements.get("overlay-btn-more-actions"),
-      hiddenBtn
-    ];
+    assert.equal(moreBody.style.display, "none");
     const visibleFocusables = hooks.getOverlayFocusableElements().map((el) => el.id);
     assert.equal(visibleFocusables.includes("overlay-btn-run-here"), false);
-    overlayLayer.querySelectorAll = origQsa;
+    assert.equal(visibleFocusables.includes("overlay-btn-attach"), false);
+    assert.equal(visibleFocusables.includes("overlay-btn-copy"), false);
 
     hooks.closeOverlay();
     assert.equal(hooks.isOverlayOpen(), false);
@@ -4204,6 +4241,707 @@ describe("Epic 8 Story 8.6: Finalized AD-16 overlay lifecycle, Escape/Tab, recon
         `Nested child inside ${spec.label} must be guarded via closest()`
       );
     }
+  });
+});
+
+describe("Epic 8 Story 8.7: Refactor sweep & verified review finding regression tests", () => {
+  it("validates event.source/event.origin, pins host origin on ui/initialize, handles sandboxed 'null' origins, and avoids '*' after init", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    assert.equal(hooks.getPinnedHostOrigin(), "https://zcode.local");
+    assert.equal(env.outboundPostMessages[0].msg.method, "ui/initialize");
+    assert.equal(env.outboundPostMessages[0].targetOrigin, "*", "ui/initialize uses '*' before host origin is pinned");
+
+    const postInitCalls = env.outboundPostMessages.slice(1);
+    assert.ok(postInitCalls.length >= 2, "Subsequent initialized + bmad_get_state calls recorded");
+    for (const entry of postInitCalls) {
+      assert.equal(entry.targetOrigin, "https://zcode.local", `${entry.msg.method} must target pinned host origin`);
+    }
+
+    // Untrusted source or origin is rejected for notifications, theme changes, and ping
+    const beforeOutbound = env.outboundPostMessages.length;
+    env.dispatchWindowMessage(
+      { jsonrpc: "2.0", id: 9001, method: "ping" },
+      { source: { fake: true }, origin: "https://zcode.local" }
+    );
+    env.dispatchWindowMessage(
+      { jsonrpc: "2.0", id: 9002, method: "ping" },
+      { source: env.sandbox.window.parent, origin: "https://evil.example" }
+    );
+    env.dispatchWindowMessage(
+      { jsonrpc: "2.0", id: 9003, method: "ping" },
+      { source: env.sandbox.window.parent, origin: "" }
+    );
+    assert.equal(env.outboundPostMessages.length, beforeOutbound, "Untrusted ping must be ignored");
+
+    env.dispatchWindowMessage(
+      { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light" } },
+      { origin: "https://evil.example" }
+    );
+    assert.equal(env.sandbox.document.body.classList.contains("theme-light"), false, "Untrusted theme change ignored");
+
+    env.dispatchWindowMessage(
+      {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: { structuredContent: env.buildSampleState({ projectName: "Injected Evil State" }) }
+      },
+      { origin: "https://evil.example" }
+    );
+    assert.doesNotMatch(env.elements.get("projectTitle").textContent, /Injected Evil State/);
+
+    // Valid ping from pinned parent & origin replies using pinned targetOrigin
+    env.dispatchWindowMessage({ jsonrpc: "2.0", id: 9004, method: "ping" });
+    assert.equal(env.outboundPostMessages.length, beforeOutbound + 1);
+    assert.equal(env.outboundPostMessages[env.outboundPostMessages.length - 1].targetOrigin, "https://zcode.local");
+
+    // Sandboxed 'null' origin pins 'null', rejects other origins, and falls back to '*' for outbound postMessage
+    const sandboxedEnv = createStubbedDomEnvironment({ hostOrigin: "null" });
+    await sandboxedEnv.flushMicrotasks();
+    assert.equal(sandboxedEnv.getTestHooks().getPinnedHostOrigin(), "null");
+    for (const entry of sandboxedEnv.outboundPostMessages) {
+      assert.equal(entry.targetOrigin, "*", "Sandboxed 'null' origin must fall back to '*' on outbound postMessage");
+    }
+    sandboxedEnv.dispatchWindowMessage(
+      { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light" } },
+      { origin: "https://evil.example" }
+    );
+    assert.equal(sandboxedEnv.sandbox.document.body.classList.contains("theme-light"), false);
+  });
+
+  it("removes dead 5-tab/catalog/editor helpers, returns null for missing getElementById, and keeps stub checked/disabled accurate", async () => {
+    assert.equal(PANEL_HTML.includes(".model-reason"), false, "Dead .model-reason CSS must be removed");
+    assert.equal(PANEL_HTML.includes("readCmdEditor"), false, "Dead readCmdEditor helper must be removed");
+    assert.equal(PANEL_HTML.includes("readModelEditor"), false, "Dead readModelEditor helper must be removed");
+    assert.equal(/\.tagName\s*=/.test(extractInlineScript(PANEL_HTML)), false, "Script must not mutate el.tagName");
+
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    assert.equal(env.sandbox.document.getElementById("rec-cmd-0"), null);
+    assert.equal(env.sandbox.document.getElementById("rec-model-0"), null);
+    assert.equal(env.sandbox.document.getElementById("nonexistent-element-xyz"), null);
+
+    // Verify stub innerHTML does not misparse "disabled" inside attribute values and resets checked
+    const host = env.makeElement("stub-check-host", "DIV");
+    host.innerHTML = '<button id="stub-btn" title="Check disabled items">OK</button><input id="stub-cb" type="checkbox" checked />';
+    assert.equal(env.elements.get("stub-btn").disabled, false);
+    assert.equal(env.elements.get("stub-cb").checked, true);
+    host.innerHTML = '<input id="stub-cb" type="checkbox" />';
+    assert.equal(env.elements.get("stub-cb").checked, false);
+  });
+
+  it("discards out-of-order bmad_inspect_artifact responses when switching artifacts or closing preview", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    hooks.switchTab("project");
+    hooks.renderWorkspaceState(
+      env.buildSampleState({
+        artifacts: [
+          { relPath: "docs/a.md", name: "a.md", kind: "doc", phaseName: "Planning", mtimeMs: 1000 },
+          { relPath: "docs/b.md", name: "b.md", kind: "doc", phaseName: "Planning", mtimeMs: 2000 }
+        ]
+      })
+    );
+
+    const btnA = env.sandbox.document.querySelector('[data-open-art="docs/a.md"]');
+    const btnB = env.sandbox.document.querySelector('[data-open-art="docs/b.md"]');
+    assert.ok(btnA && btnB);
+
+    // Click A, then click B before A resolves
+    btnA.dispatchEvent({ type: "click" });
+    btnB.dispatchEvent({ type: "click" });
+    assert.equal(env.pendingInspectArtifactResolutions.length, 2);
+
+    // Resolve B (second request) first
+    const [reqA, reqB] = env.pendingInspectArtifactResolutions;
+    reqB.resolve({ relPath: "docs/b.md", mtimeMs: 2000, diffSource: "Git Diff", diff: "+B line", preview: "Body B" });
+    await env.flushMicrotasks();
+    assert.equal(env.elements.get("previewFileName").textContent, "docs/b.md");
+    assert.match(env.elements.get("artifactPreviewContent").innerHTML, /\+B line/);
+
+    // Now stale A resolves (and rejects in another case) -> must NOT overwrite B
+    reqA.resolve({ relPath: "docs/a.md", mtimeMs: 1000, diffSource: "Git Diff", diff: "+A stale", preview: "Body A" });
+    await env.flushMicrotasks();
+    assert.equal(env.elements.get("previewFileName").textContent, "docs/b.md");
+    assert.match(env.elements.get("artifactPreviewContent").innerHTML, /\+B line/);
+
+    // Click A again, close preview before response arrives -> stale response must not reopen card
+    btnA.dispatchEvent({ type: "click" });
+    const reqA2 = env.pendingInspectArtifactResolutions[2];
+    env.elements.get("btnCloseArtifactPreview").dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("artifactPreviewCard").style.display, "none");
+
+    reqA2.resolve({ relPath: "docs/a.md", mtimeMs: 1000, diffSource: "Git Diff", diff: "+Should not reopen", preview: "No" });
+    await env.flushMicrotasks();
+    assert.equal(env.elements.get("artifactPreviewCard").style.display, "none");
+  });
+
+  it("queues explicit Sync clicks during active refreshState and discards stale background responses via monotonic stateRenderEpoch", async () => {
+    const env = createStubbedDomEnvironment({ autoRespondGetState: false });
+    await env.flushMicrotasks();
+
+    env.resolveNextGetState(env.buildSampleState({ projectName: "Initial Sync State" }));
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    // 1. Start background poll, then user clicks #btnRefresh while in flight
+    const bgPromise = hooks.refreshState({ isBackground: true });
+    assert.equal(hooks.getIsRefreshing(), true);
+    const callsDuringBg = env.toolCalls.length;
+
+    env.elements.get("btnRefresh").dispatchEvent({ type: "click" });
+    // Resolve stale background poll -> must be discarded (epoch bumped), and a fresh explicit bmad_get_state issued
+    env.resolveNextGetState(env.buildSampleState({ projectName: "Stale Background Poll" }));
+    await bgPromise;
+    await env.flushMicrotasks();
+
+    assert.equal(env.toolCalls.length, callsDuringBg + 1, "Explicit Sync must issue a fresh bmad_get_state after active poll settles");
+    assert.doesNotMatch(env.elements.get("projectTitle").textContent, /Stale Background Poll/);
+
+    env.resolveNextGetState(env.buildSampleState({ projectName: "Fresh Explicit Sync" }));
+    await env.flushMicrotasks();
+    assert.match(env.elements.get("projectTitle").textContent, /Fresh Explicit Sync/);
+    assert.equal(env.elements.get("toastText").textContent, "↻ Workspace BMAD artifacts & models synchronized!");
+
+    // 2. Start background poll, mutate queue via manageQueue while poll is in flight, then resolve stale background poll
+    const bgPromise2 = hooks.refreshState({ isBackground: true });
+    env.setQueueManageHandler(() => env.buildSampleState({ projectName: "Queue Mutated Newer" }));
+    env.elements.get("btnPauseQueue").disabled = false;
+    env.elements.get("btnPauseQueue").dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.match(env.elements.get("projectTitle").textContent, /Queue Mutated Newer/);
+
+    env.resolveNextGetState(env.buildSampleState({ projectName: "Older Poll Must Discard" }));
+    await bgPromise2;
+    await env.flushMicrotasks();
+    assert.match(env.elements.get("projectTitle").textContent, /Queue Mutated Newer/);
+  });
+
+  it("unchecks .queue-cb inputs immediately after batch enqueue and focuses #queueTabHeading on Action Window enqueue", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    const rec = {
+      title: "Batch Uncheck & Focus",
+      plainTitle: "Batch check task",
+      skill: "/bmad-build",
+      phase: "4-implementation",
+      fullCommand: '/bmad-build "Batch"',
+      recommendedModel: { modelId: "prov/model-a" }
+    };
+    hooks.renderWorkspaceState(
+      env.buildSampleState({
+        recommendations: [rec],
+        availableModels: [{ id: "prov/model-a", modelId: "model-a", providerName: "Prov" }]
+      })
+    );
+
+    const cb0 = env.elements.get("rec-cb-0");
+    cb0.checked = true;
+    cb0.dispatchEvent({ type: "change" });
+    assert.equal(hooks.getSelectedRecKeys().size, 1);
+
+    env.elements.get("btnQueueSelectedRecs").dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+
+    assert.equal(hooks.getSelectedRecKeys().size, 0);
+    assert.equal(env.elements.get("rec-cb-0").checked, false, ".queue-cb must be unchecked immediately in DOM");
+    assert.equal(hooks.getActiveTabId(), "queue");
+    assert.equal(env.getActiveElement(), env.elements.get("queueTabHeading"));
+
+    // Also verify #overlay-btn-queue switches to queue and focuses #queueTabHeading
+    hooks.switchTab("work");
+    hooks.openOverlay({ kind: "action", targetType: "recommendation", targetKey: hooks.getRecOverrideKey(rec) });
+    env.elements.get("overlay-btn-queue").dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+
+    assert.equal(hooks.isOverlayOpen(), false);
+    assert.equal(hooks.getActiveTabId(), "queue");
+    assert.equal(env.getActiveElement(), env.elements.get("queueTabHeading"));
+  });
+
+  it("guards empty prompt in #overlay-q-launch and always resets suppressNextOverlayMissingToast in finally", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    const actTask = {
+      id: "q-act-1",
+      title: "Active Task 1",
+      status: "running",
+      model: "prov/model-a",
+      reviewMode: "none",
+      prompt: '/bmad-build "Run 1"',
+      effectivePrompt: '/bmad-build "Run 1"'
+    };
+    const nextTask = {
+      id: "q-act-2",
+      title: "Promoted Active Task 2",
+      status: "running",
+      model: "prov/model-a",
+      reviewMode: "none",
+      prompt: '/bmad-build "Run 2"',
+      effectivePrompt: '/bmad-build "Run 2"'
+    };
+
+    // Simulate complete-task promoting a new activeTask (target still resolves as active-spotlight!)
+    env.setQueueManageHandler((args) => {
+      if (args.action === "complete-task") {
+        return env.buildSampleState({
+          taskQueue: {
+            status: "running",
+            executionMode: "separate-sessions",
+            activeTask: nextTask,
+            counts: { total: 2, running: 1, queued: 0, done: 1, failed: 0, progressPct: 50 },
+            items: [{ ...actTask, status: "done" }, nextTask]
+          }
+        });
+      }
+      return env.buildSampleState({
+        taskQueue: {
+          status: "running",
+          executionMode: "separate-sessions",
+          activeTask: actTask,
+          counts: { total: 2, running: 1, queued: 1, done: 0, failed: 0, progressPct: 0 },
+          items: [actTask, { ...nextTask, status: "queued" }]
+        }
+      });
+    });
+
+    hooks.switchTab("queue");
+    hooks.renderWorkspaceState(
+      env.buildSampleState({
+        taskQueue: {
+          status: "running",
+          executionMode: "separate-sessions",
+          activeTask: actTask,
+          counts: { total: 2, running: 1, queued: 1, done: 0, failed: 0, progressPct: 0 },
+          items: [actTask, { ...nextTask, status: "queued" }]
+        }
+      })
+    );
+
+    hooks.openOverlay({ kind: "focus", targetType: "active-spotlight", targetKey: "active-spotlight" });
+
+    // Empty prompt on #overlay-q-launch must warn and skip RPC
+    const qPrompt = env.elements.get("overlay-q-prompt");
+    qPrompt.value = "   ";
+    qPrompt.dispatchEvent({ type: "input" });
+    const callsBeforeEmptyLaunch = env.toolCalls.length;
+    env.elements.get("overlay-q-launch").dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(env.toolCalls.length, callsBeforeEmptyLaunch, "Empty prompt in #overlay-q-launch must not dispatch RPC");
+    assert.match(env.elements.get("toastText").textContent, /empty/i);
+
+    // Completing active-spotlight when another activeTask is promoted must still reset suppressNextOverlayMissingToast
+    env.elements.get("overlay-q-done").dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(hooks.getSuppressNextOverlayMissingToast(), false, "suppressNextOverlayMissingToast must reset even when target still resolves");
+
+    // Removing when item stays in state must also reset suppressNextOverlayMissingToast
+    env.elements.get("overlay-q-remove").dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(hooks.getSuppressNextOverlayMissingToast(), false, "suppressNextOverlayMissingToast must reset in finally");
+    hooks.closeOverlay();
+  });
+
+  it("includes Host Default Model option when availableModels is non-empty and selectedModelId is empty, without duplicating split autoOption", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    hooks.setCurrentState(
+      env.buildSampleState({
+        availableModels: [{ id: "prov/model-a", modelId: "model-a", providerName: "Prov" }]
+      })
+    );
+
+    const modelOpts = hooks.buildModelSelectOptions("", "");
+    assert.match(modelOpts, /<option value="" selected>🤖 Host Default Model<\/option>/);
+    assert.match(modelOpts, /<optgroup label="Prov">/);
+
+    const splitOpts = hooks.buildSplitRoleSelectOptions("", "🤖 Auto (Deep Reasoning)", "");
+    const emptyValMatches = splitOpts.match(/<option value=""/g) || [];
+    assert.equal(emptyValMatches.length, 1, "buildSplitRoleSelectOptions must emit exactly one empty-value autoOption");
+  });
+
+  it("escapes dynamic Work, Overlay, and Project strings to prevent raw HTML injection", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    const xss = '<img src=x onerror="alert(1)">';
+    hooks.renderWorkspaceState(
+      env.buildSampleState({
+        projectName: xss,
+        availableModels: [{ id: `prov/${xss}`, modelId: xss, providerName: xss }],
+        smartInsights: [{ title: xss, detail: xss, severity: "info" }],
+        phases: [
+          {
+            id: "1-analysis",
+            name: xss,
+            progressPct: 50,
+            status: xss,
+            summary: xss,
+            artifacts: [{ relPath: `docs/${xss}.md`, name: xss, mtimeMs: 1000 }]
+          }
+        ],
+        epics: [
+          {
+            id: "e1",
+            slug: "e1",
+            number: 1,
+            title: xss,
+            smartProgressPct: 50,
+            declaredProgressPct: 50,
+            stories: [
+              {
+                id: "1.1",
+                title: xss,
+                description: xss,
+                verify: xss,
+                smartStatus: "in-progress",
+                smartReason: xss,
+                overrideKey: "e1#1"
+              }
+            ]
+          }
+        ],
+        artifacts: [{ relPath: `docs/${xss}.md`, name: xss, kind: xss, phaseName: xss, gitStatus: "modified", mtimeMs: 1000 }],
+        recommendations: [
+          {
+            title: xss,
+            plainTitle: xss,
+            plainSummary: xss,
+            skill: "/bmad-build",
+            phase: xss,
+            fullCommand: xss,
+            recommendedModel: { modelId: `prov/${xss}`, tier: xss, reason: xss }
+          }
+        ],
+        taskQueue: {
+          status: "running",
+          executionMode: "separate-sessions",
+          activeTask: {
+            id: "q-xss",
+            title: xss,
+            status: "running",
+            model: `prov/${xss}`,
+            reviewMode: "none",
+            prompt: xss,
+            effectivePrompt: xss,
+            resultSummary: xss
+          },
+          counts: { total: 1, running: 1, queued: 0, done: 0, failed: 0, progressPct: 0 },
+          items: [
+            {
+              id: "q-xss",
+              title: xss,
+              status: "running",
+              model: `prov/${xss}`,
+              reviewMode: "none",
+              prompt: xss,
+              effectivePrompt: xss,
+              resultSummary: xss
+            }
+          ]
+        }
+      })
+    );
+
+    for (const containerId of [
+      "recommendationsList",
+      "insightsList",
+      "phasesList",
+      "epicsList",
+      "artifactsDirectoryList",
+      "queueItemsList",
+      "liveQueueBannerContent"
+    ]) {
+      const html = env.elements.get(containerId).innerHTML;
+      assert.equal(html.includes("<img"), false, `#${containerId} must escape all dynamic HTML`);
+    }
+
+    for (const spec of [
+      { kind: "action", targetType: "recommendation", targetKey: `rec:/bmad-build:${xss}` },
+      { kind: "focus", targetType: "queue-item", targetKey: "q-xss" },
+      { kind: "focus", targetType: "story", targetKey: "e1#1" },
+      { kind: "focus", targetType: "phase", targetKey: "1-analysis" },
+      { kind: "focus", targetType: "insights", targetKey: "insights" }
+    ]) {
+      hooks.openOverlay(spec);
+      const overlayHtml = env.elements.get("overlayBody").innerHTML;
+      assert.equal(overlayHtml.includes("<img"), false, `Overlay ${spec.targetType} must escape all dynamic HTML`);
+      hooks.closeOverlay();
+    }
+  });
+
+  it("polishes live v0.6.0 UX issues: strips Markdown in Current focus, avoids generic code-review copy, collapses/disambiguates Phase chips, and aligns/shortens Queue dropdowns", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    const manyArtifacts = [
+      { relPath: "_bmad-output/init/tickets/epic-a/tickets/tickets.toml", name: "tickets.toml", displayLabel: "tickets/tickets.toml", mtimeMs: 1700000006000 },
+      { relPath: "_bmad-output/init/tickets/epic-b/tickets/tickets.toml", name: "tickets.toml", displayLabel: "tickets/tickets.toml", mtimeMs: 1700000005000 },
+      { relPath: "docs/ux.md", name: "ux.md", displayLabel: "ux.md", mtimeMs: 1700000004000 },
+      { relPath: "docs/design.md", name: "design.md", displayLabel: "design.md", mtimeMs: 1700000003000 },
+      { relPath: "docs/extra-1.md", name: "extra-1.md", displayLabel: "extra-1.md", mtimeMs: 1700000002000 },
+      { relPath: "docs/extra-2.md", name: "extra-2.md", displayLabel: "extra-2.md", mtimeMs: 1700000001000 }
+    ];
+
+    hooks.renderWorkspaceState({
+      projectName: "Live Polish Test",
+      metrics: { totalEpics: 1, totalStories: 1, smartDoneStories: 0, smartOverallPct: 0, declaredOverallPct: 0 },
+      turnAnalysis: {
+        currentFocus: {
+          text: "### Status **Updated** `panel.html` with [link](https://example.com) and **Work",
+          basisLabel: "Current focus",
+          source: "deterministic",
+          conversationCount: 1
+        }
+      },
+      recommendations: [
+        {
+          skill: "/bmad-code-review",
+          title: "Run /bmad-code-review",
+          rationale: "Run /bmad-code-review now",
+          fullCommand: '/bmad-code-review "Review recent changes"'
+        }
+      ],
+      phases: [
+        {
+          id: "2-planning",
+          name: "Phase 2 · Planning & UX Design",
+          progressPct: 100,
+          status: "done",
+          totalArtifactsCount: manyArtifacts.length,
+          artifacts: manyArtifacts
+        }
+      ],
+      taskQueue: {
+        status: "idle",
+        executionMode: "dynamic-workflow",
+        defaultReviewMode: "none",
+        splitPlanBuild: true,
+        counts: { total: 1, running: 0, queued: 1, done: 0, failed: 0, progressPct: 0 },
+        items: [
+          {
+            id: "q-1",
+            title: "Task 1",
+            status: "queued",
+            model: "prov/m1",
+            reviewMode: "none",
+            effectivePrompt: '/bmad-build-auto "Task 1"'
+          }
+        ]
+      }
+    });
+
+    // 1. Current focus strips raw Markdown
+    const focusText = env.elements.get("currentFocusText").textContent;
+    assert.ok(!/###|\*\*|`|\[link\]/.test(focusText), `focusText must strip raw Markdown: ${focusText}`);
+
+    // 2. Code-review card fallback avoids generic "Suggested next step"
+    const recTitle = env.elements.get("rec-title-0").textContent;
+    const recSummary = env.elements.get("rec-summary-0").textContent;
+    assert.ok(!/Suggested next step/i.test(recTitle), `recTitle not generic: ${recTitle}`);
+    assert.ok(!/A concrete next step tailored/i.test(recSummary), `recSummary not generic: ${recSummary}`);
+
+    // 3. Done phase starts collapsed; expanding reveals >4 phase chips collapsed and disambiguated without opening Focus View
+    const phasesList = env.elements.get("phasesList");
+    const phaseToggleBtn = phasesList.querySelector('[data-phase-toggle="2-planning"]');
+    assert.ok(phaseToggleBtn, "phase accordion toggle button rendered");
+    assert.equal(phaseToggleBtn.getAttribute("aria-expanded"), "false", "done phase starts collapsed by default");
+    assert.equal(phasesList.querySelectorAll("[data-art-diff]").length, 0, "collapsed phase hides artifact chips");
+
+    phaseToggleBtn.dispatchEvent({ type: "click", target: phaseToggleBtn });
+    assert.equal(hooks.isOverlayOpen(), false, "toggling phase card must not open Phase Focus View");
+    assert.equal(
+      phasesList.querySelector('[data-phase-toggle="2-planning"]').getAttribute("aria-expanded"),
+      "true",
+      "phase expands on toggle click"
+    );
+    assert.equal(phasesList.querySelectorAll("[data-art-diff]").length, 4, "excess phase chips collapsed to 4 by default");
+    const toggleBtn = phasesList.querySelector('[data-phase-chips-toggle="2-planning"]');
+    assert.ok(toggleBtn, "phase chip expand toggle rendered");
+    assert.match(phasesList.innerHTML, /\+2 more/);
+    assert.ok(phasesList.innerHTML.includes("epic-a/tickets/tickets.toml"));
+    assert.ok(phasesList.innerHTML.includes("epic-b/tickets/tickets.toml"));
+
+    toggleBtn.dispatchEvent({ type: "click", target: toggleBtn });
+    assert.equal(hooks.isOverlayOpen(), false, "toggling phase chips must not open Phase Focus View");
+    assert.equal(phasesList.querySelectorAll("[data-art-diff]").length, 6, "expanding shows all 6 phase chips");
+    assert.match(phasesList.innerHTML, /▾ Show fewer/);
+
+    // 4. Queue controls CSS aligns grid items at bottom and uses concise labels
+    assert.match(PANEL_HTML, /\.queue-controls-grid\s*\{[\s\S]*?align-items:\s*end;/);
+    assert.match(PANEL_HTML, /\.queue-item-controls-grid\s*\{[\s\S]*?align-items:\s*end;/);
+    assert.match(PANEL_HTML, /<label[^>]*for="queueDefaultReviewSelect"[^>]*>\s*🛡️ Review Gate\s*<\/label>/);
+    assert.match(PANEL_HTML, /<label[^>]*for="queueEpicPicker"[^>]*>\s*📦 Enqueue Epic\s*<\/label>/);
+  });
+
+  it("collapses done phases by default while keeping active phases open, preserves phase toggles across polls, and uses taller/larger overlay controls", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    const makePhaseState = () =>
+      env.buildSampleState({
+        phases: [
+          {
+            id: "1-analysis",
+            name: "Phase 1 · Analysis",
+            progressPct: 100,
+            status: "done",
+            summary: "Brief complete",
+            artifacts: [{ relPath: "docs/brief.md", name: "brief.md", mtimeMs: 1000 }]
+          },
+          {
+            id: "2-planning",
+            name: "Phase 2 · Planning",
+            progressPct: 50,
+            status: "in-progress",
+            summary: "PRD in progress",
+            artifacts: [{ relPath: "docs/prd.md", name: "prd.md", mtimeMs: 2000 }]
+          }
+        ],
+        recommendations: [
+          {
+            skill: "/bmad-prd",
+            title: "Draft PRD",
+            plainTitle: "Draft the product plan",
+            plainSummary: "Write the requirements document.",
+            fullCommand: '/bmad-prd "Draft PRD"',
+            recommendedModel: { modelId: "prov/m1", tier: "Planning", reason: "Good fit" }
+          }
+        ]
+      });
+
+    hooks.renderWorkspaceState(makePhaseState());
+    const phasesList = env.elements.get("phasesList");
+
+    const p1Btn = phasesList.querySelector('[data-phase-toggle="1-analysis"]');
+    const p2Btn = phasesList.querySelector('[data-phase-toggle="2-planning"]');
+    assert.equal(p1Btn.getAttribute("aria-expanded"), "false", "done phase starts collapsed");
+    assert.equal(p2Btn.getAttribute("aria-expanded"), "true", "active phase starts expanded");
+    assert.equal(hooks.getExpandedPhases().has("1-analysis"), false);
+    assert.equal(hooks.getExpandedPhases().has("2-planning"), true);
+
+    // Expand Phase 1, collapse Phase 2, then simulate a poll render
+    p1Btn.dispatchEvent({ type: "click", target: p1Btn });
+    phasesList.querySelector('[data-phase-toggle="2-planning"]').dispatchEvent({ type: "click" });
+    assert.equal(hooks.getExpandedPhases().has("1-analysis"), true);
+    assert.equal(hooks.getExpandedPhases().has("2-planning"), false);
+
+    hooks.renderWorkspaceState(makePhaseState());
+    assert.equal(phasesList.querySelector('[data-phase-toggle="1-analysis"]').getAttribute("aria-expanded"), "true");
+    assert.equal(phasesList.querySelector('[data-phase-toggle="2-planning"]').getAttribute("aria-expanded"), "false");
+
+    // Overlay prompt editor uses rows="5" and larger overlay rules
+    hooks.openOverlay({ kind: "action", targetType: "recommendation", targetKey: "rec:/bmad-prd:Draft PRD" });
+    assert.equal(env.elements.get("overlay-rec-cmd").getAttribute("rows"), "5");
+    assert.match(PANEL_HTML, /\.overlay-card\s+\.cmd-textarea\s*\{[\s\S]*?min-height:\s*112px/);
+    assert.match(PANEL_HTML, /\.overlay-card\s+\.btn\s*\{[\s\S]*?font-size:\s*var\(--overlay-control-size\)/);
+    hooks.closeOverlay();
+  });
+
+  it("strips bold+quotes, backticks, em-dash italics, truncated links/strikethrough, tables, and $bmad tokens in #currentFocusText", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    hooks.renderCurrentFocusHero({
+      currentFocus: {
+        text: '**vNext** is shorthand for **"the next major version"**—like `v0.5.0`, *ready*—plus [$bmad](C:\\SKILL.md) [guide](https://example.com/lo ~~old',
+        basisLabel: "Current focus",
+        source: "deterministic",
+        conversationCount: 1
+      }
+    });
+
+    const text = env.elements.get("currentFocusText").textContent;
+    assert.ok(!/\*\*|`|~~|\*ready\*|\$bmad|\[guide\]|https:\/\//.test(text), `raw Markdown leaked into #currentFocusText: ${text}`);
+    assert.ok(text.includes('vNext is shorthand for "the next major version"—like v0.5.0, ready—plus guide old'), `unexpected cleaned text: ${text}`);
+  });
+
+  it("navigates across up to 3 recent conversation focuses via Prev/Next arrows, preserves index across unchanged polls, and hides nav for 1 item", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    const makeThreeItemsTurn = (latestText = "Latest conversation summary.") => ({
+      currentFocus: {
+        text: latestText,
+        basisLabel: "Current focus",
+        source: "deterministic",
+        conversationCount: 3,
+        items: [
+          { text: latestText, source: "deterministic" },
+          { text: "**Previous** conversation summary.", source: "deterministic" },
+          { text: "Oldest `third` conversation summary.", source: "deterministic" }
+        ]
+      }
+    });
+
+    hooks.renderCurrentFocusHero(makeThreeItemsTurn());
+    const navEl = env.elements.get("currentFocusNav");
+    const prevBtn = env.elements.get("btnFocusPrev");
+    const nextBtn = env.elements.get("btnFocusNext");
+    const counterEl = env.elements.get("currentFocusCounter");
+    const textEl = env.elements.get("currentFocusText");
+
+    assert.equal(navEl.style.display, "flex");
+    assert.equal(counterEl.textContent, "1 / 3");
+    assert.equal(prevBtn.disabled, true);
+    assert.equal(nextBtn.disabled, false);
+    assert.equal(textEl.textContent, "Latest conversation summary.");
+
+    // Step forward to item 2 and item 3
+    nextBtn.dispatchEvent({ type: "click" });
+    assert.equal(counterEl.textContent, "2 / 3");
+    assert.equal(textEl.textContent, "Previous conversation summary.");
+    assert.equal(prevBtn.disabled, false);
+    assert.equal(nextBtn.disabled, false);
+
+    nextBtn.dispatchEvent({ type: "click" });
+    assert.equal(counterEl.textContent, "3 / 3");
+    assert.equal(textEl.textContent, "Oldest third conversation summary.");
+    assert.equal(prevBtn.disabled, false);
+    assert.equal(nextBtn.disabled, true);
+
+    // Unchanged 5s poll preserves current index (3 / 3)
+    hooks.renderCurrentFocusHero(makeThreeItemsTurn());
+    assert.equal(hooks.getCurrentFocusIndex(), 2);
+    assert.equal(counterEl.textContent, "3 / 3");
+
+    // Step back to item 2
+    prevBtn.dispatchEvent({ type: "click" });
+    assert.equal(counterEl.textContent, "2 / 3");
+    assert.equal(textEl.textContent, "Previous conversation summary.");
+
+    // New conversation arriving resets index to 1 / 3
+    hooks.renderCurrentFocusHero(makeThreeItemsTurn("Brand new conversation summary."));
+    assert.equal(hooks.getCurrentFocusIndex(), 0);
+    assert.equal(counterEl.textContent, "1 / 3");
+    assert.equal(textEl.textContent, "Brand new conversation summary.");
+
+    // Single-item state hides navigation controls
+    hooks.renderCurrentFocusHero({
+      currentFocus: {
+        text: "Only one focus item.",
+        basisLabel: "Current focus",
+        source: "deterministic",
+        conversationCount: 1,
+        items: [{ text: "Only one focus item.", source: "deterministic" }]
+      }
+    });
+    assert.equal(navEl.style.display, "none");
   });
 });
 

@@ -11,6 +11,7 @@ companions:
   - _bmad-output/planning-artifacts/ux-bmad-companion/DESIGN.md
   - _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md
   - _bmad-output/initiative-bmad-companion/architecture-bmad-companion/architecture-bmad-companion.md
+status: done
 risk: medium
 ---
 

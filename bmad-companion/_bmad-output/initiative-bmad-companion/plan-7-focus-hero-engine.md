@@ -3,7 +3,7 @@ title: 'Epic 7: 3-conversation focus hero, plain-language Work copy & legacy dri
 type: feature
 ticket: ''
 created: '2026-11-25'
-status: built
+status: done
 baseline_revision: 'b44a9fa6c11d3c5a9b6f86a223baa0922250f423'
 route: full
 route_source: auto

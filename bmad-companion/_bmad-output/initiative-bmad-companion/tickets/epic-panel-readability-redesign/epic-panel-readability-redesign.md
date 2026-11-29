@@ -13,6 +13,7 @@ companions:
   - _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md
   - _bmad-output/initiative-bmad-companion/architecture-bmad-companion/architecture-bmad-companion.md
 after: [epic-panel-polling-safety, epic-focus-hero-engine]
+status: done
 refined: true
 risk: high
 ---

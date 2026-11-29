@@ -31,11 +31,13 @@
         --primary-gradient-end: #3a728b;
         --brand-gradient-start: #35687f;
         --brand-gradient-end: #7d6aa0;
-        /* RD-1/RD-6/RD-7 reserved overlay type roles — defined, consumed by Story 3+ overlays. */
-        --overlay-title-size: 16px;
-        --overlay-body-size: 15px;
-        --overlay-command-size: 14.5px;
-        --overlay-meta-size: 13.5px;
+        /* RD-1/RD-6/RD-7 Work hero + unified overlay type roles. */
+        --focus-hero-size: 15px;
+        --overlay-title-size: 19px;
+        --overlay-body-size: 16.5px;
+        --overlay-command-size: 15.5px;
+        --overlay-meta-size: 14.5px;
+        --overlay-control-size: 13.5px;
         --radius: 8px;
         --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
         --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
@@ -455,16 +457,44 @@
 
       .focus-hero-text {
         font-family: var(--font-sans);
-        font-size: var(--overlay-body-size);
+        font-size: var(--focus-hero-size);
         line-height: 1.55;
         color: var(--text-primary);
         margin-bottom: 6px;
         overflow-wrap: anywhere;
       }
 
+      .focus-hero-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
       .focus-hero-basis {
         font-size: 12.5px;
         color: var(--text-secondary);
+      }
+
+      .focus-hero-nav {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .focus-hero-counter {
+        font-size: 12.5px;
+        color: var(--text-secondary);
+        min-width: 34px;
+        text-align: center;
+      }
+
+      .focus-nav-btn {
+        min-width: 24px;
+        min-height: 22px;
+        padding: 1px 6px;
+        line-height: 1.2;
       }
 
       /* RD-8 disclosure header — native button in default-button weight, same visual weight open or closed. */
@@ -574,6 +604,9 @@
         max-width: 100%;
         flex: 1;
         min-width: 150px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         outline: none;
       }
 
@@ -587,11 +620,6 @@
       select optgroup {
         background: var(--bg-secondary);
         color: var(--text-primary);
-      }
-
-      .model-reason {
-        font-size: 12px;
-        color: var(--text-secondary);
       }
 
       .rec-actions {
@@ -617,7 +645,33 @@
         justify-content: space-between;
         gap: 8px;
         flex-wrap: wrap;
-        margin-bottom: 5px;
+      }
+
+      .phase-toggle-btn {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        padding: 3px 5px;
+        margin: -3px -5px;
+        border-radius: 5px;
+        flex: 1;
+        min-width: 140px;
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.12s;
+      }
+
+      .phase-toggle-btn:hover {
+        background: var(--bg-tertiary);
+      }
+
+      .phase-body {
+        border-top: 1px solid var(--border-subtle);
+        margin-top: 7px;
+        padding-top: 7px;
       }
 
       .phase-artifacts {
@@ -931,6 +985,7 @@
         .bar-smart,
         .btn,
         .rec-card,
+        .phase-toggle-btn,
         .epic-toggle-btn,
         .queue-item-card,
         [data-overlay-trigger] {
@@ -1111,6 +1166,10 @@
         line-height: 1.5;
       }
 
+      .overlay-card .cmd-textarea {
+        min-height: 112px;
+      }
+
       .overlay-meta-text {
         font-family: var(--font-mono);
         font-size: var(--overlay-meta-size);
@@ -1122,6 +1181,17 @@
         font-family: var(--font-mono);
         font-size: var(--overlay-meta-size);
         color: var(--text-primary);
+      }
+
+      .overlay-card .btn {
+        font-size: var(--overlay-control-size);
+        padding: 5px 10px;
+      }
+
+      .overlay-card .pill,
+      .overlay-card .label-caps,
+      .overlay-card .cmd-label {
+        font-size: var(--overlay-control-size);
       }
 
       [data-overlay-trigger] {
@@ -1191,13 +1261,20 @@
       .queue-controls-grid {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        align-items: end;
         gap: 8px;
       }
 
       .queue-item-controls-grid {
         display: grid;
         grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+        align-items: end;
         gap: 6px;
+      }
+
+      .queue-controls-grid > div,
+      .queue-item-controls-grid > div {
+        min-width: 0;
       }
 
       .queue-controls-grid .model-select,
@@ -1258,7 +1335,14 @@
         <section id="tab-work" role="tabpanel" aria-labelledby="tabBtnWork" tabindex="0">
           <div class="focus-hero" id="currentFocusHero" data-focus-source="deterministic" data-conversation-count="0">
             <div class="focus-hero-text" id="currentFocusText">This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.</div>
-            <div class="focus-hero-basis text-caption" id="currentFocusBasis">Current focus</div>
+            <div class="focus-hero-footer">
+              <div class="focus-hero-basis text-caption" id="currentFocusBasis">Current focus</div>
+              <div class="focus-hero-nav" id="currentFocusNav" style="display: none;" role="group" aria-label="Recent conversation focus navigation">
+                <button type="button" class="btn focus-nav-btn" id="btnFocusPrev" aria-label="Newer conversation focus" title="Newer conversation focus">◀</button>
+                <span class="focus-hero-counter text-caption" id="currentFocusCounter" aria-live="polite">1 / 1</span>
+                <button type="button" class="btn focus-nav-btn" id="btnFocusNext" aria-label="Older conversation focus" title="Older conversation focus">▶</button>
+              </div>
+            </div>
           </div>
 
           <div class="section-header" style="margin: 8px 2px 6px; flex-wrap: wrap; gap: 6px;">
@@ -1319,25 +1403,25 @@
 
             <div class="queue-controls-grid" style="margin-top: 8px;">
               <div>
-                <label for="queueDefaultReviewSelect" class="label-caps">
-                  🛡️ Default Review & Token Gate (Applies to Queue)
+                <label for="queueDefaultReviewSelect" class="label-caps" title="Default Review & Token Gate (Applies to Queue)">
+                  🛡️ Review Gate
                 </label>
                 <select class="model-select" id="queueDefaultReviewSelect" aria-label="Default Review & Token Gate (Applies to Queue)" style="width: 100%;">
-                  <option value="none">⚡ Minimal: Oneshot + Deterministic Tests (review=none · ~70% token savings)</option>
-                  <option value="quick">🔍 Quick: Oneshot + 1 Quick Pass (review=quick · ~45% token savings)</option>
-                  <option value="thorough">🛡️ Thorough: Full Route + Multi-Lens Review (review=thorough)</option>
+                  <option value="none">⚡ Minimal (~70% saved)</option>
+                  <option value="quick">🔍 Quick (~45% saved)</option>
+                  <option value="thorough">🛡️ Thorough (full review)</option>
                 </select>
               </div>
               <div>
-                <label for="queueEpicPicker" class="label-caps">
-                  📦 Quick-Enqueue Entire Epic (Build Order)
+                <label for="queueEpicPicker" class="label-caps" title="Quick-Enqueue Entire Epic (Build Order)">
+                  📦 Enqueue Epic
                 </label>
-                <div style="display: flex; gap: 4px;">
+                <div style="display: flex; gap: 4px; align-items: center;">
                   <select class="model-select" id="queueEpicPicker" aria-label="Quick-Enqueue Entire Epic (Build Order)" style="flex: 1; min-width: 0;">
-                    <option value="">Select an epic to enqueue…</option>
+                    <option value="">Select epic…</option>
                   </select>
-                  <button type="button" class="btn btn-purple" id="btnQueueEntireEpic" title="Add all open stories of this epic to the queue in build order">
-                    ➕ Queue Epic
+                  <button type="button" class="btn btn-purple" id="btnQueueEntireEpic" style="flex-shrink: 0;" title="Add all open stories of this epic to the queue in build order">
+                    ➕ Queue
                   </button>
                 </div>
               </div>
@@ -1353,19 +1437,19 @@
               </div>
               <div id="queueSplitModelsRow" class="queue-controls-grid" style="margin-top: 6px;">
                 <div>
-                  <label for="queuePlannerModelSelect" class="label-caps">
-                    🧠 Planner Model (Plan Step)
+                  <label for="queuePlannerModelSelect" class="label-caps" title="Planner Model (Plan Step)">
+                    🧠 Planner
                   </label>
                   <select class="model-select" id="queuePlannerModelSelect" aria-label="Planner Model for Plan Step" style="width: 100%;">
-                    <option value="">🤖 Auto (Deep Reasoning)</option>
+                    <option value="">🤖 Auto</option>
                   </select>
                 </div>
                 <div>
-                  <label for="queueBuilderModelSelect" class="label-caps">
-                    💻 Coder Model (Build Step)
+                  <label for="queueBuilderModelSelect" class="label-caps" title="Coder Model (Build Step)">
+                    💻 Coder
                   </label>
                   <select class="model-select" id="queueBuilderModelSelect" aria-label="Coder Model for Build Step" style="width: 100%;">
-                    <option value="">🤖 Auto (Agentic Coding)</option>
+                    <option value="">🤖 Auto</option>
                   </select>
                 </div>
               </div>
@@ -1511,14 +1595,24 @@
         let selectedArtifactPath = null;
         let loadedArtifactData = null;
         let loadingArtifactPath = null;
+        let artifactLoadToken = 0;
         let lastReconciliationDiff = null;
         let artifactViewMode = "diff";
         const expandedEpics = new Set();
         let initialEpicsExpanded = false;
+        const expandedPhases = new Set();
+        let initialPhasesExpanded = false;
         const userSelectedModels = new Map();
         const userEditedPrompts = new Map();
         const selectedRecKeys = new Set();
         const expandedDisclosures = new Set();
+        const expandedPhaseChips = new Set();
+        const PHASE_CHIP_PREVIEW_LIMIT = 4;
+        let currentFocusItems = [];
+        let currentFocusIndex = 0;
+        let currentFocusTopSignature = "";
+        let currentFocusBasisLabel = "Current focus";
+        let currentFocusConvCount = 0;
         let activeOverlay = null;
         let overlayFocusableIds = [];
         let suppressNextOverlayMissingToast = false;
@@ -1535,6 +1629,11 @@
         let selectOpenUntil = 0;
         let pendingWorkspaceState = null;
         let isRefreshing = false;
+        let activeRefreshPromise = null;
+        let pendingExplicitRefreshPromise = null;
+        let stateRenderEpoch = 0;
+        let pinnedHostOrigin = null;
+        let initRpcId = null;
 
         function isOverlayOpen() {
           return activeOverlay !== null;
@@ -1629,9 +1728,24 @@
           }
         }, true);
 
+        function getPostMessageTargetOrigin() {
+          if (pinnedHostOrigin && pinnedHostOrigin !== "null") {
+            return pinnedHostOrigin;
+          }
+          return "*";
+        }
+
+        function postToHost(payload) {
+          if (!window.parent || typeof window.parent.postMessage !== "function") return;
+          window.parent.postMessage(payload, getPostMessageTargetOrigin());
+        }
+
         function sendRpcRequest(method, params) {
           return new Promise((resolve, reject) => {
             const id = rpcId++;
+            if (method === "ui/initialize") {
+              initRpcId = id;
+            }
             const timer = setTimeout(() => {
               if (pendingRequests.has(id)) {
                 pendingRequests.delete(id);
@@ -1639,12 +1753,12 @@
               }
             }, 15000);
             pendingRequests.set(id, { resolve, reject, timer });
-            window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+            postToHost({ jsonrpc: "2.0", id, method, params });
           });
         }
 
         function sendRpcNotification(method, params) {
-          window.parent.postMessage({ jsonrpc: "2.0", method, params: params || {} }, "*");
+          postToHost({ jsonrpc: "2.0", method, params: params || {} });
         }
 
         function applyHostTheme(theme) {
@@ -1656,8 +1770,21 @@
         }
 
         window.addEventListener("message", (event) => {
+          if (window.parent && window.parent !== window && event.source !== window.parent) return;
           const data = event.data;
           if (!data || data.jsonrpc !== "2.0") return;
+
+          const incomingOrigin = typeof event.origin === "string" ? event.origin : "";
+          if (!incomingOrigin) return;
+
+          if (pinnedHostOrigin === null) {
+            if (data.id === undefined || data.id !== initRpcId) return;
+            if (!data.error) {
+              pinnedHostOrigin = incomingOrigin;
+            }
+          } else if (incomingOrigin !== pinnedHostOrigin) {
+            return;
+          }
 
           if (data.id !== undefined && pendingRequests.has(data.id)) {
             const req = pendingRequests.get(data.id);
@@ -1672,7 +1799,7 @@
           }
 
           if (data.method === "ping" && data.id !== undefined) {
-            window.parent.postMessage({ jsonrpc: "2.0", id: data.id, result: {} }, "*");
+            postToHost({ jsonrpc: "2.0", id: data.id, result: {} });
             return;
           }
 
@@ -1699,7 +1826,7 @@
         async function initMcpApp() {
           try {
             const res = await sendRpcRequest("ui/initialize", {
-              appInfo: { name: "bmad-companion", version: "0.5.4" },
+              appInfo: { name: "bmad-companion", version: "0.6.0" },
               appCapabilities: {
                 availableDisplayModes: ["inline", "fullscreen"]
               },
@@ -1871,19 +1998,44 @@
           return (document.getElementById(id)?.value || "").toLowerCase().trim();
         }
 
-        function readCmdEditor(cmdId, fallbackCmd, trim) {
-          const ta = document.getElementById(cmdId);
-          if (!ta) return fallbackCmd;
-          return trim ? ta.value.trim() : ta.value;
-        }
-
-        function readModelEditor(selectId, fallbackModelId) {
-          const sel = document.getElementById(selectId);
-          return sel ? sel.value : fallbackModelId;
-        }
-
         const PANEL_BMAD_JARGON_RE =
-          /\/bmad-[a-z0-9-]+|\bbmad(?:-[a-z0-9-]+)?\b|\b[1-4]-(?:analysis|planning|solutioning|implementation)\b|\bsprint-status\.ya?ml\b|\btickets\.toml\b|\bskills-lock\.json\b|\b[a-z0-9-]+#[a-z0-9.]+\b/gi;
+          /\/bmad-[a-z0-9-]+|\$bmad(?:-[a-z0-9-]+)?\b|\bbmad(?:-[a-z0-9-]+)?\b|\b[1-4]-(?:analysis|planning|solutioning|implementation)\b|\bsprint-status\.ya?ml\b|\btickets\.toml\b|\bskills-lock\.json\b|\b[a-z0-9-]+#[a-z0-9.]+\b/gi;
+
+        function stripPanelMarkdown(text) {
+          return String(text || "")
+            .replace(/```[\s\S]*?(?:```|$)/g, " ")
+            .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/!\[([^\]]*)\]\([^)\s\n]*(?=\s|$)/g, "$1")
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+            .replace(/\[([^\]]+)\]\([^)\s\n]*(?=\s|$)/g, "$1")
+            .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+            .replace(/`([^`\n]+)`/g, "$1")
+            .replace(/`+/g, "")
+            .replace(/\\([`*_{}\[\]()#~|])/g, "$1")
+            .replace(/^\s*[-*_]{3,}\s*$/gm, " ")
+            .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{0,}:?\s*\|?\s*$/gm, " ")
+            .replace(/\|\s*(?::?-{3,}:?\s*\|)+/g, " ")
+            .replace(/(?:^|\s)\|\s*(?=\S)/g, " ")
+            .replace(/\s*\|(?=\s|$)/g, " ")
+            .replace(/^\s*#{1,6}\s+/gm, "")
+            .replace(/(^|\s)#{1,6}\s+(?=\S)/g, "$1")
+            .replace(/^\s*>\s?/gm, "")
+            .replace(/(^|\s)>\s+(?=\*\*|__|#{1,6}\s)/g, "$1")
+            .replace(/^\s*[-*+]\s+/gm, "")
+            .replace(/(^|\s)-\s+(?=(?:\*\*|__|[A-Z][^:\n]{1,40}:|\[[ xX]\]\s))/g, "$1")
+            .replace(/(^|\s)[*+]\s+(?=(?:\*\*|__|[A-Za-z"'`(\[]))/g, "$1")
+            .replace(/(^|\s)\[[ xX]\]\s+/g, "$1")
+            .replace(/\*\*([^*\n]+?)\*\*/g, "$1")
+            .replace(/__([^_\n]+?)__/g, "$1")
+            .replace(/~~([^~\n]+?)~~/g, "$1")
+            .replace(/~~/g, "")
+            .replace(/(^|[\s(\["'\-])\*([^*\n\s](?:[^*\n]*?[^*\n\s])?)\*(?=[\s.,;:!?)\]"'—–…]|$)/g, "$1$2")
+            .replace(/(^|[\s(\["'\-])_([^_\n\s](?:[^_\n]*?[^_\n\s])?)_(?=[\s.,;:!?)\]"'—–…]|$)/g, "$1$2")
+            .replace(/(^|[\s(\["'])\*(?=[A-Za-z"'(][^*\n]*$)/g, "$1")
+            .replace(/\*{2,}|_{2,}/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
+        }
 
         function stripPanelBmadJargon(text) {
           return String(text || "")
@@ -1897,14 +2049,24 @@
 
         function getPlainRecTitle(r) {
           if (!r || typeof r !== "object") return "Suggested next step for your project";
+          const isCodeReview = /^\/?bmad-(?:code-review|review)\b/i.test(String(r.skill || "").trim());
           const raw = r.plainTitle || r.title || r.headline || "";
-          return stripPanelBmadJargon(raw) || "Suggested next step for your project";
+          return (
+            stripPanelBmadJargon(stripPanelMarkdown(raw)) ||
+            (isCodeReview ? "Review recent code changes" : "Suggested next step for your project")
+          );
         }
 
         function getPlainRecSummary(r) {
           if (!r || typeof r !== "object") return "A concrete next step tailored to your workspace.";
+          const isCodeReview = /^\/?bmad-(?:code-review|review)\b/i.test(String(r.skill || "").trim());
           const raw = r.plainSummary || r.rationale || "";
-          return stripPanelBmadJargon(raw) || "A concrete next step tailored to your workspace.";
+          return (
+            stripPanelBmadJargon(stripPanelMarkdown(raw)) ||
+            (isCodeReview
+              ? "Check recent code and document changes for edge cases, regressions, and missing tests."
+              : "A concrete next step tailored to your workspace.")
+          );
         }
 
         function bindSingleListener(el, type, handler) {
@@ -1922,14 +2084,12 @@
           const ta = cmdId ? document.getElementById(cmdId) : null;
           const sel = selectId ? document.getElementById(selectId) : null;
           if (ta) {
-            if (ta.tagName !== "TEXTAREA") ta.tagName = "TEXTAREA";
             if (displayCmd !== undefined) ta.value = displayCmd;
             bindSingleListener(ta, "input", () => {
               userEditedPrompts.set(key, { base: serverCmd, value: ta.value });
             });
           }
           if (sel) {
-            if (sel.tagName !== "SELECT") sel.tagName = "SELECT";
             if (displayModelId !== undefined) sel.value = displayModelId;
             bindSingleListener(sel, "change", () => {
               userSelectedModels.set(key, { base: serverModelId, value: sel.value });
@@ -1980,11 +2140,15 @@
           return entry.value;
         }
 
-        function buildModelSelectOptions(selectedModelId, recommendedModelId) {
+        function buildModelSelectOptions(selectedModelId, recommendedModelId, includeHostDefault = true) {
           const recId = recommendedModelId !== undefined ? recommendedModelId : selectedModelId;
           const models = currentState?.availableModels || [];
+          const hostDefaultOpt =
+            includeHostDefault && !selectedModelId
+              ? `<option value="" selected>🤖 Host Default Model</option>`
+              : "";
           if (!models.length && !selectedModelId) {
-            return `<option value="">🤖 Host Default Model</option>`;
+            return hostDefaultOpt;
           }
           const hasSelected = selectedModelId && models.some((m) => m.id === selectedModelId);
           const list = hasSelected || !selectedModelId
@@ -2004,14 +2168,17 @@
             const limitTag = m.rateLimited ? " · ⛔ rate-limited" : "";
             return `<option value="${escapeHtml(m.id)}" ${m.id === selectedModelId ? "selected" : ""}>🤖 ${escapeHtml(m.modelId || m.label || m.id)}${escapeHtml(ctxTag)}${escapeHtml(costTag(m.costTier))}${escapeHtml(limitTag)}${escapeHtml(recTag)}</option>`;
           };
-          return [...groups.entries()]
-            .map(([groupName, items]) => {
-              const sorted = [...items].sort(
-                (a, b) => Number(Boolean(a.rateLimited)) - Number(Boolean(b.rateLimited))
-              );
-              return `<optgroup label="${escapeHtml(groupName)}">${sorted.map(renderOption).join("")}</optgroup>`;
-            })
-            .join("");
+          return (
+            hostDefaultOpt +
+            [...groups.entries()]
+              .map(([groupName, items]) => {
+                const sorted = [...items].sort(
+                  (a, b) => Number(Boolean(a.rateLimited)) - Number(Boolean(b.rateLimited))
+                );
+                return `<optgroup label="${escapeHtml(groupName)}">${sorted.map(renderOption).join("")}</optgroup>`;
+              })
+              .join("")
+          );
         }
 
         function buildSplitRoleSelectOptions(selectedModelId, autoLabel, recommendedModelId) {
@@ -2021,29 +2188,149 @@
           if (!models.length && !selectedModelId) {
             return autoOption;
           }
-          return autoOption + buildModelSelectOptions(selectedModelId || "", recommendedModelId || "");
+          return autoOption + buildModelSelectOptions(selectedModelId || "", recommendedModelId || "", false);
         }
 
         async function refreshState(options = {}) {
           const { isBackground = false } = options;
-          if (isRefreshing) return;
-          if (isBackground && isUserInteractingWithForm()) return;
+          if (isRefreshing) {
+            if (isBackground) return false;
+            stateRenderEpoch++;
+            if (!pendingExplicitRefreshPromise) {
+              pendingExplicitRefreshPromise = (async () => {
+                try {
+                  if (activeRefreshPromise) {
+                    await activeRefreshPromise;
+                  }
+                } catch {}
+                pendingExplicitRefreshPromise = null;
+                return await refreshState({ isBackground: false });
+              })();
+            }
+            return await pendingExplicitRefreshPromise;
+          }
+          if (isBackground && isUserInteractingWithForm()) return false;
+
+          if (!isBackground) {
+            stateRenderEpoch++;
+          }
+          const reqEpoch = stateRenderEpoch;
           isRefreshing = true;
-          try {
-            const result = await callServerTool("bmad_get_state", { refresh: true });
-            if (result && result.structuredContent) {
-              if (isBackground && isUserInteractingWithForm()) {
-                pendingWorkspaceState = result.structuredContent;
-              } else {
-                renderWorkspaceState(result.structuredContent);
+
+          const run = (async () => {
+            try {
+              const result = await callServerTool("bmad_get_state", { refresh: true });
+              if (result && result.structuredContent) {
+                if (isBackground && reqEpoch !== stateRenderEpoch) {
+                  return false;
+                }
+                if (isBackground && isUserInteractingWithForm()) {
+                  pendingWorkspaceState = result.structuredContent;
+                } else {
+                  if (!isBackground) stateRenderEpoch++;
+                  renderWorkspaceState(result.structuredContent);
+                }
+                return true;
+              }
+              return false;
+            } catch {
+              document.getElementById("projectSubtitle").textContent =
+                "Ready · Click Sync or run bmad_open_companion";
+              return false;
+            } finally {
+              isRefreshing = false;
+              if (activeRefreshPromise === run) {
+                activeRefreshPromise = null;
               }
             }
-          } catch {
-            document.getElementById("projectSubtitle").textContent =
-              "Ready · Click Sync or run bmad_open_companion";
-          } finally {
-            isRefreshing = false;
+          })();
+
+          activeRefreshPromise = run;
+          return await run;
+        }
+
+        async function syncWorkspaceNow() {
+          const ok = await refreshState({ isBackground: false });
+          if (ok) {
+            showToast("↻ Workspace BMAD artifacts & models synchronized!");
+          } else {
+            showToast("❌ Workspace sync failed.");
           }
+        }
+
+        async function triggerDeepAudit() {
+          const proj = currentState?.projectName || "this workspace";
+          const auditPrompt = `Please analyze the current BMAD-METHOD state of ${proj} (artifacts in _bmad-output, sprint status, epics, stories, and recent code changes) and call bmad_update_advisor to update the right-side BMAD Companion panel with your smart progress reconciliation and top 4 contextual /bmad-<skill> "<prompt>" recommendations including a recommendedModel for each.`;
+          await sendPromptToCurrentSession(auditPrompt);
+        }
+
+        async function launchArtifactReview(relPath) {
+          if (!relPath) return;
+          const reviewModel =
+            currentState?.recommendations?.find((r) => r.skill === "/bmad-code-review")?.recommendedModel?.modelId ||
+            currentState?.recommendations?.[0]?.recommendedModel?.modelId ||
+            getFallbackModelId();
+          await launchPromptInNewSession(
+            `/bmad-review "Review the BMAD artifact ${relPath} for completeness, consistency with codebase reality, and verification gaps"`,
+            reviewModel,
+            "/bmad-review",
+            `Review ${relPath}`
+          );
+        }
+
+        function paintCurrentFocusSelection() {
+          const defaultFocusText =
+            "This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.";
+          const total = currentFocusItems.length;
+          const idx = total > 0 ? Math.max(0, Math.min(currentFocusIndex, total - 1)) : 0;
+          currentFocusIndex = idx;
+          const active = total > 0 ? currentFocusItems[idx] : { text: defaultFocusText, source: "deterministic" };
+
+          const heroEl = document.getElementById("currentFocusHero");
+          const textEl = document.getElementById("currentFocusText");
+          const basisEl = document.getElementById("currentFocusBasis");
+          const navEl = document.getElementById("currentFocusNav");
+          const counterEl = document.getElementById("currentFocusCounter");
+          const prevBtn = document.getElementById("btnFocusPrev");
+          const nextBtn = document.getElementById("btnFocusNext");
+
+          if (heroEl) {
+            heroEl.setAttribute("data-focus-source", active.source || "deterministic");
+            heroEl.setAttribute("data-conversation-count", String(currentFocusConvCount));
+            heroEl.setAttribute("data-focus-index", String(idx));
+          }
+          if (textEl) {
+            textEl.textContent = active.text || defaultFocusText;
+          }
+          if (basisEl) {
+            basisEl.textContent = currentFocusBasisLabel;
+          }
+          if (navEl) {
+            navEl.style.display = total > 1 ? "flex" : "none";
+          }
+          if (counterEl) {
+            counterEl.textContent = `${idx + 1} / ${Math.max(1, total)}`;
+          }
+          if (prevBtn) {
+            const atStart = idx <= 0;
+            prevBtn.disabled = atStart;
+            prevBtn.setAttribute("aria-disabled", atStart ? "true" : "false");
+          }
+          if (nextBtn) {
+            const atEnd = idx >= total - 1;
+            nextBtn.disabled = atEnd;
+            nextBtn.setAttribute("aria-disabled", atEnd ? "true" : "false");
+          }
+        }
+
+        function stepCurrentFocus(delta) {
+          if (currentFocusItems.length <= 1) return currentFocusIndex;
+          const nextIdx = Math.max(0, Math.min(currentFocusItems.length - 1, currentFocusIndex + Number(delta || 0)));
+          if (nextIdx !== currentFocusIndex) {
+            currentFocusIndex = nextIdx;
+            paintCurrentFocusSelection();
+          }
+          return currentFocusIndex;
         }
 
         function renderCurrentFocusHero(turn) {
@@ -2053,25 +2340,83 @@
           const defaultFocusText =
             "This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.";
           const rawText = typeof cf?.text === "string" && cf.text.trim() ? cf.text.trim() : "";
-          const focusText = rawText ? stripPanelBmadJargon(rawText) || defaultFocusText : defaultFocusText;
+          const focusText = rawText ? stripPanelBmadJargon(stripPanelMarkdown(rawText)) || defaultFocusText : defaultFocusText;
           const basisLabel =
             typeof cf?.basisLabel === "string" && cf.basisLabel.trim() ? cf.basisLabel.trim() : "Current focus";
           const convCount = typeof cf?.conversationCount === "number" ? cf.conversationCount : 0;
           const focusSource = typeof cf?.source === "string" && cf.source ? cf.source : "deterministic";
 
-          const heroEl = document.getElementById("currentFocusHero");
-          const textEl = document.getElementById("currentFocusText");
-          const basisEl = document.getElementById("currentFocusBasis");
-          if (heroEl) {
-            heroEl.setAttribute("data-focus-source", focusSource);
-            heroEl.setAttribute("data-conversation-count", String(convCount));
+          const normalizedItems = [];
+          if (Array.isArray(cf?.items)) {
+            for (const entry of cf.items) {
+              const entryRaw = typeof entry?.text === "string" ? entry.text.trim() : "";
+              const cleaned = entryRaw ? stripPanelBmadJargon(stripPanelMarkdown(entryRaw)) : "";
+              if (!cleaned) continue;
+              normalizedItems.push({
+                text: cleaned,
+                source: typeof entry?.source === "string" && entry.source ? entry.source : focusSource
+              });
+              if (normalizedItems.length >= 3) break;
+            }
           }
-          if (textEl) {
-            textEl.textContent = focusText;
+          if (normalizedItems.length === 0) {
+            normalizedItems.push({ text: focusText, source: focusSource });
           }
-          if (basisEl) {
-            basisEl.textContent = basisLabel;
+
+          const topSig = `${normalizedItems.length}:${normalizedItems[0]?.text || ""}`;
+          if (topSig !== currentFocusTopSignature) {
+            currentFocusTopSignature = topSig;
+            currentFocusIndex = 0;
+          } else {
+            currentFocusIndex = Math.max(0, Math.min(currentFocusIndex, normalizedItems.length - 1));
           }
+
+          currentFocusItems = normalizedItems;
+          currentFocusBasisLabel = basisLabel;
+          currentFocusConvCount = convCount;
+          paintCurrentFocusSelection();
+        }
+
+        function disclosureCaret(isOpen) {
+          return isOpen ? "▾" : "▸";
+        }
+
+        function syncDisclosureControl(btnId, bodyId, isOpen, labelText, openDisplay = "block") {
+          const btn = document.getElementById(btnId);
+          const body = document.getElementById(bodyId);
+          if (btn) {
+            btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+            btn.textContent = `${disclosureCaret(isOpen)} ${labelText}`;
+          }
+          if (body) {
+            body.style.display = isOpen ? openDisplay : "none";
+          }
+        }
+
+        function renderMoreActionsDisclosure({
+          btnId,
+          bodyId,
+          runHereId,
+          attachId,
+          copyId,
+          moreOpen,
+          btnExtraAttrs = "",
+          runHereAttrs = "",
+          attachAttrs = "",
+          copyAttrs = "",
+          bodyStyle = "gap:6px;flex-wrap:wrap;margin-top:6px;",
+          runHereTitle = ""
+        }) {
+          const toggleBtnHtml = `<button type="button" class="btn disclosure-btn" id="${escapeHtml(btnId)}"${btnExtraAttrs ? ` ${btnExtraAttrs}` : ""} data-disclosure="more-actions" aria-expanded="${moreOpen ? "true" : "false"}" aria-controls="${escapeHtml(bodyId)}">${disclosureCaret(moreOpen)} More actions (3)</button>`;
+          const titleAttr = runHereTitle ? ` title="${escapeHtml(runHereTitle)}"` : "";
+          const bodyHtml = `
+            <div id="${escapeHtml(bodyId)}" style="display:${moreOpen ? "flex" : "none"};${bodyStyle}">
+              <button type="button" class="btn" id="${escapeHtml(runHereId)}"${runHereAttrs ? ` ${runHereAttrs}` : ""}${titleAttr}>💬 Run Here</button>
+              <button type="button" class="btn" id="${escapeHtml(attachId)}"${attachAttrs ? ` ${attachAttrs}` : ""}>📎 Attach</button>
+              <button type="button" class="btn" id="${escapeHtml(copyId)}"${copyAttrs ? ` ${copyAttrs}` : ""}>📋 Copy</button>
+            </div>
+          `;
+          return { toggleBtnHtml, bodyHtml };
         }
 
         function syncWorkDisclosures(state = currentState) {
@@ -2079,28 +2424,18 @@
           const providersCount = Array.isArray(state?.providerState?.activeProviders)
             ? state.providerState.activeProviders.length
             : 0;
-          const aiNotesOpen = expandedDisclosures.has("ai-notes");
-          const modelsOpen = expandedDisclosures.has("models-providers");
-
-          const aiBtn = document.getElementById("btnDisclosureAiNotes");
-          const aiBody = document.getElementById("disclosureBodyAiNotes");
-          if (aiBtn) {
-            aiBtn.setAttribute("aria-expanded", aiNotesOpen ? "true" : "false");
-            aiBtn.textContent = `${aiNotesOpen ? "▾" : "▸"} 🔍 AI notes (${insightsCount})`;
-          }
-          if (aiBody) {
-            aiBody.style.display = aiNotesOpen ? "block" : "none";
-          }
-
-          const modBtn = document.getElementById("btnDisclosureModelsProviders");
-          const modBody = document.getElementById("disclosureBodyModelsProviders");
-          if (modBtn) {
-            modBtn.setAttribute("aria-expanded", modelsOpen ? "true" : "false");
-            modBtn.textContent = `${modelsOpen ? "▾" : "▸"} 🤖 Models and providers (${providersCount})`;
-          }
-          if (modBody) {
-            modBody.style.display = modelsOpen ? "block" : "none";
-          }
+          syncDisclosureControl(
+            "btnDisclosureAiNotes",
+            "disclosureBodyAiNotes",
+            expandedDisclosures.has("ai-notes"),
+            `🔍 AI notes (${insightsCount})`
+          );
+          syncDisclosureControl(
+            "btnDisclosureModelsProviders",
+            "disclosureBodyModelsProviders",
+            expandedDisclosures.has("models-providers"),
+            `🤖 Models and providers (${providersCount})`
+          );
         }
 
         function toggleDisclosure(key) {
@@ -2139,9 +2474,15 @@
             const toExpand = (openEpics.length > 0 ? openEpics : state.epics).slice(0, 2);
             toExpand.forEach((e) => expandedEpics.add(e.id));
           }
+          if (!initialPhasesExpanded && Array.isArray(state.phases) && state.phases.length > 0) {
+            initialPhasesExpanded = true;
+            state.phases
+              .filter((p) => p && p.status !== "done" && (Number(p.progressPct ?? 0) || 0) < 100)
+              .forEach((p) => expandedPhases.add(p.id));
+          }
 
           document.getElementById("projectTitle").textContent =
-            (state.projectName || "Workspace") + " · BMAD Companion v0.5.4";
+            (state.projectName || "Workspace") + " · BMAD Companion v0.6.0";
           document.getElementById("projectSubtitle").textContent =
             `${state.techStack || "Workspace"} · ${m.totalEpics || 0} Epics · ${m.smartDoneStories || 0}/${m.totalStories || 0} Stories · ${state.git?.branch || "main"}`;
 
@@ -2197,24 +2538,37 @@
           return String(val ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
         }
 
-        function bindFocusTriggers(rootEl) {
-          if (!rootEl) return;
-          const triggerEls = [];
-          if (typeof rootEl.getAttribute === "function" && rootEl.getAttribute("data-overlay-trigger")) {
-            triggerEls.push(rootEl);
+        function collectAttributeTargets(rootEl, attrName) {
+          const out = [];
+          if (!rootEl) return out;
+          if (typeof rootEl.getAttribute === "function" && rootEl.getAttribute(attrName)) {
+            out.push(rootEl);
           }
           if (typeof rootEl.querySelectorAll === "function") {
-            rootEl.querySelectorAll("[data-overlay-trigger]").forEach((el) => {
-              if (!triggerEls.includes(el)) triggerEls.push(el);
+            rootEl.querySelectorAll(`[${attrName}]`).forEach((el) => {
+              if (!out.includes(el)) out.push(el);
             });
           }
-          triggerEls.forEach((el) => {
+          return out;
+        }
+
+        function parseOverlayTargetAttr(raw) {
+          if (!raw) return null;
+          const colonIdx = raw.indexOf(":");
+          if (colonIdx === -1) return null;
+          return {
+            targetType: raw.slice(0, colonIdx),
+            targetKey: raw.slice(colonIdx + 1)
+          };
+        }
+
+        function bindFocusTriggers(rootEl) {
+          if (!rootEl) return;
+          collectAttributeTargets(rootEl, "data-overlay-trigger").forEach((el) => {
             const raw = el.getAttribute("data-overlay-trigger") || "";
             if (!raw || raw.startsWith("recommendation:")) return;
-            const colonIdx = raw.indexOf(":");
-            if (colonIdx === -1) return;
-            const targetType = raw.slice(0, colonIdx);
-            const targetKey = raw.slice(colonIdx + 1);
+            const parsed = parseOverlayTargetAttr(raw);
+            if (!parsed) return;
             bindSingleListener(el, "click", (e) => {
               if (isInteractiveDescendantClick(e, el)) return;
               if (e?.target && e.target !== el && typeof e.target.closest === "function") {
@@ -2224,35 +2578,24 @@
               if (typeof e?.stopPropagation === "function") e.stopPropagation();
               openOverlay({
                 kind: "focus",
-                targetType,
-                targetKey,
+                targetType: parsed.targetType,
+                targetKey: parsed.targetKey,
                 triggerEl: el,
                 triggerSelector: `[data-overlay-trigger="${escapeAttrValue(raw)}"]`
               });
             });
           });
 
-          const expandBtns = [];
-          if (typeof rootEl.getAttribute === "function" && rootEl.getAttribute("data-focus-expand")) {
-            expandBtns.push(rootEl);
-          }
-          if (typeof rootEl.querySelectorAll === "function") {
-            rootEl.querySelectorAll("[data-focus-expand]").forEach((btn) => {
-              if (!expandBtns.includes(btn)) expandBtns.push(btn);
-            });
-          }
-          expandBtns.forEach((btn) => {
+          collectAttributeTargets(rootEl, "data-focus-expand").forEach((btn) => {
             const raw = btn.getAttribute("data-focus-expand") || "";
-            const colonIdx = raw.indexOf(":");
-            if (colonIdx === -1) return;
-            const targetType = raw.slice(0, colonIdx);
-            const targetKey = raw.slice(colonIdx + 1);
+            const parsed = parseOverlayTargetAttr(raw);
+            if (!parsed) return;
             bindSingleListener(btn, "click", (e) => {
               if (typeof e?.stopPropagation === "function") e.stopPropagation();
               openOverlay({
                 kind: "focus",
-                targetType,
-                targetKey,
+                targetType: parsed.targetType,
+                targetKey: parsed.targetKey,
                 triggerEl: btn,
                 triggerSelector: `[data-focus-expand="${escapeAttrValue(raw)}"]`
               });
@@ -2317,17 +2660,21 @@
         }
 
         function isElementVisibleForFocus(el) {
-          if (!el || el.hidden || (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true")) {
-            return false;
-          }
-          if (el.style && el.style.display === "none") return false;
-          if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
-            let cur = el;
-            while (cur && cur.nodeType === 1) {
+          if (!el) return false;
+          const hasComputedStyle = typeof window !== "undefined" && typeof window.getComputedStyle === "function";
+          let cur = el;
+          while (cur && (cur.nodeType === undefined || cur.nodeType === 1)) {
+            if (cur.hidden || (typeof cur.getAttribute === "function" && cur.getAttribute("aria-hidden") === "true")) {
+              return false;
+            }
+            if (cur.style && (cur.style.display === "none" || cur.style.visibility === "hidden")) {
+              return false;
+            }
+            if (hasComputedStyle) {
               const cs = window.getComputedStyle(cur);
               if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
-              cur = cur.parentElement;
             }
+            cur = cur.parentElement;
           }
           return true;
         }
@@ -2420,6 +2767,133 @@
           return null;
         }
 
+        function renderOverlayPromptEditorHtml({ textareaId, labelText, skillTag, promptValue, ariaLabel }) {
+          return `
+            <div class="cmd-editor-wrap" style="margin-bottom:8px;">
+              <label class="cmd-label" for="${escapeHtml(textareaId)}">
+                <span>${escapeHtml(labelText)}</span>
+                <span>${escapeHtml(skillTag || "")}</span>
+              </label>
+              <textarea class="cmd-textarea" id="${escapeHtml(textareaId)}" rows="5" aria-label="${escapeHtml(ariaLabel)}">${escapeHtml(promptValue)}</textarea>
+            </div>
+          `;
+        }
+
+        function renderOverlayModelBarHtml({ selectId, reasonId, tier, selectedModelId, baseModelId, ariaLabel, reason }) {
+          return `
+            <div class="model-bar" style="margin-bottom:10px;">
+              <div class="model-bar-top">
+                <span class="pill pill-purple">${escapeHtml(tier)}</span>
+                <label class="label-caps" for="${escapeHtml(selectId)}" style="margin-bottom:0;">Model</label>
+                <select class="model-select" id="${escapeHtml(selectId)}" aria-label="${escapeHtml(ariaLabel)}">
+                  ${buildModelSelectOptions(selectedModelId, baseModelId)}
+                </select>
+              </div>
+              ${reason ? `<div class="overlay-meta-text" id="${escapeHtml(reasonId)}" style="margin-top:4px;">${escapeHtml(reason)}</div>` : ""}
+            </div>
+          `;
+        }
+
+        function renderQueueItemControlsHtml({
+          modelSelectId,
+          reviewSelectId,
+          modelExtraAttrs = "",
+          reviewExtraAttrs = "",
+          title,
+          model,
+          reviewMode,
+          marginBottom = "6px"
+        }) {
+          const safeTitle = escapeHtml(title || "Task");
+          return `
+            <div class="queue-item-controls-grid" style="margin-bottom:${marginBottom};">
+              <div>
+                <label for="${escapeHtml(modelSelectId)}" class="label-caps" title="Assigned AI Model for this Task">🤖 Model</label>
+                <select class="model-select" id="${escapeHtml(modelSelectId)}"${modelExtraAttrs ? ` ${modelExtraAttrs}` : ""} aria-label="Assigned AI Model for ${safeTitle}" style="width:100%;">
+                  ${buildModelSelectOptions(model, model)}
+                </select>
+              </div>
+              <div>
+                <label for="${escapeHtml(reviewSelectId)}" class="label-caps" title="Review & Token Gate">🛡️ Review</label>
+                <select class="model-select" id="${escapeHtml(reviewSelectId)}"${reviewExtraAttrs ? ` ${reviewExtraAttrs}` : ""} aria-label="Review and Token Gate for ${safeTitle}" style="width:100%;">
+                  <option value="none" ${reviewMode === "none" ? "selected" : ""}>⚡ Minimal (no review)</option>
+                  <option value="quick" ${reviewMode === "quick" ? "selected" : ""}>🔍 Quick (1 pass)</option>
+                  <option value="thorough" ${reviewMode === "thorough" ? "selected" : ""}>🛡️ Thorough (full)</option>
+                </select>
+              </div>
+            </div>
+          `;
+        }
+
+        function buildChildOverlaySpec(parentOverlay, { targetType, targetKey, triggerSelector }) {
+          return {
+            kind: "focus",
+            targetType,
+            targetKey,
+            triggerEl: parentOverlay.triggerEl,
+            triggerSelector: triggerSelector || parentOverlay.triggerSelector,
+            parentOverlay: {
+              kind: parentOverlay.kind,
+              targetType: parentOverlay.targetType,
+              targetKey: parentOverlay.targetKey,
+              triggerEl: parentOverlay.triggerEl,
+              triggerSelector: parentOverlay.triggerSelector,
+              parentOverlay: parentOverlay.parentOverlay || null
+            }
+          };
+        }
+
+        function renderOverlayBackButtonHtml(overlay) {
+          return overlay.parentOverlay ? `<button type="button" class="btn" id="overlay-back-btn">← Back</button>` : "";
+        }
+
+        function wireOverlayBackButton(overlay) {
+          if (!overlay?.parentOverlay) return;
+          overlayFocusableIds.push("overlay-back-btn");
+          bindSingleListener(document.getElementById("overlay-back-btn"), "click", () => {
+            openOverlay(overlay.parentOverlay);
+          });
+        }
+
+        function formatReconciliationTitle(diffData, fallbackEmpty = "Tracker Reconciliation Preview") {
+          const changes = Array.isArray(diffData?.changes) ? diffData.changes : [];
+          const updatedFiles = Array.isArray(diffData?.updatedFiles) ? diffData.updatedFiles : [];
+          const changesCount = diffData?.changesCount ?? changes.length;
+          if (diffData?.empty) return fallbackEmpty;
+          return diffData?.dryRun
+            ? `🔍 Dry Run Preview (${changesCount} keys across ${updatedFiles.length} file(s))`
+            : `✅ Reconciled ${changesCount} keys across ${updatedFiles.length} file(s)!`;
+        }
+
+        function renderReconciliationChangesHtml(changes, { forOverlay = false } = {}) {
+          if (!Array.isArray(changes) || changes.length === 0) {
+            return forOverlay
+              ? `<div class="overlay-item-row"><div class="overlay-body-text" style="color:var(--success);margin-bottom:0;">✓ All tracker files are already 100% synchronized with code reality! No changes needed.</div></div>`
+              : `<div style="color:var(--success);padding:4px 0;">✓ All tracker files are already 100% synchronized with code reality! No changes needed.</div>`;
+          }
+          return changes
+            .map((c) =>
+              forOverlay
+                ? `
+                  <div class="overlay-item-row">
+                    <div class="overlay-meta-text">${escapeHtml(c.file)}</div>
+                    <div class="overlay-item-row-title">
+                      ${escapeHtml(c.key)}: <span style="color:var(--danger);">${escapeHtml(c.oldStatus)}</span> → <span style="color:var(--success);">${escapeHtml(c.newStatus)}</span>
+                    </div>
+                    ${c.reason ? `<div class="overlay-body-text" style="margin-bottom:0;">${escapeHtml(c.reason)}</div>` : ""}
+                  </div>
+                `
+                : `
+                  <div style="margin-bottom: 5px; border-bottom: 1px solid var(--border-subtle); padding-bottom: 3px;">
+                    <span style="color:var(--text-muted);">${escapeHtml(c.file)}</span><br/>
+                    <b>${escapeHtml(c.key)}</b>: <span style="color:var(--danger);">${escapeHtml(c.oldStatus)}</span> → <b style="color:var(--success);">${escapeHtml(c.newStatus)}</b>
+                    ${c.reason ? `<div style="color:var(--text-secondary);">${escapeHtml(c.reason)}</div>` : ""}
+                  </div>
+                `
+            )
+            .join("");
+        }
+
         function renderOverlayContent(state, overlay) {
           const titleEl = document.getElementById("overlayTitle");
           const bodyEl = document.getElementById("overlayBody");
@@ -2449,37 +2923,41 @@
                 : dynamicFitModel();
             const qItem = isPromptOrStoryInQueue(displayCmd, null) || isPromptOrStoryInQueue(serverCmd, null);
             const moreOpen = expandedDisclosures.has("more-actions");
+            const moreActions = renderMoreActionsDisclosure({
+              btnId: "overlay-btn-more-actions",
+              bodyId: "overlay-more-actions-body",
+              runHereId: "overlay-btn-run-here",
+              attachId: "overlay-btn-attach",
+              copyId: "overlay-btn-copy",
+              moreOpen,
+              bodyStyle: "gap:6px;flex-wrap:wrap;margin-bottom:8px;"
+            });
 
             titleEl.textContent = plainTitle;
             bodyEl.innerHTML = `
               <div class="overlay-body-text" id="overlay-rec-summary">${escapeHtml(plainSummary)}</div>
-              <div class="cmd-editor-wrap" style="margin-bottom:8px;">
-                <label class="cmd-label" for="overlay-rec-cmd">
-                  <span>Contextual BMAD Skill + Prompt (Editable)</span>
-                  <span>${escapeHtml(rec.skill || "")}</span>
-                </label>
-                <textarea class="cmd-textarea" id="overlay-rec-cmd" rows="3" aria-label="Prompt for ${escapeHtml(plainTitle)}">${escapeHtml(displayCmd)}</textarea>
-              </div>
-              <div class="model-bar" style="margin-bottom:10px;">
-                <div class="model-bar-top">
-                  <span class="pill pill-purple">${escapeHtml(recModel.tier || "🤖 Dynamic Fit")}</span>
-                  <label class="label-caps" for="overlay-rec-model" style="margin-bottom:0;">Model</label>
-                  <select class="model-select" id="overlay-rec-model" aria-label="Recommended model for ${escapeHtml(plainTitle)}">
-                    ${buildModelSelectOptions(displayModelId, serverModelId)}
-                  </select>
-                </div>
-                <div class="overlay-meta-text" id="overlay-rec-model-reason" style="margin-top:4px;">${escapeHtml(recModel.reason || "")}</div>
-              </div>
+              ${renderOverlayPromptEditorHtml({
+                textareaId: "overlay-rec-cmd",
+                labelText: "Contextual BMAD Skill + Prompt (Editable)",
+                skillTag: rec.skill || "",
+                promptValue: displayCmd,
+                ariaLabel: `Prompt for ${plainTitle}`
+              })}
+              ${renderOverlayModelBarHtml({
+                selectId: "overlay-rec-model",
+                reasonId: "overlay-rec-model-reason",
+                tier: recModel.tier || "🤖 Dynamic Fit",
+                selectedModelId: displayModelId,
+                baseModelId: serverModelId,
+                ariaLabel: `Recommended model for ${plainTitle}`,
+                reason: recModel.reason || ""
+              })}
               <div class="rec-actions" style="margin-bottom:8px;">
                 <button type="button" class="btn btn-primary" id="overlay-btn-launch">🚀 Launch in New Session</button>
                 <button type="button" class="btn btn-purple" id="overlay-btn-queue">${qItem ? (qItem.status === "done" ? "↻ Re-queue" : "↻ Update in Queue") : "➕ Add to Queue"}</button>
-                <button type="button" class="btn disclosure-btn" id="overlay-btn-more-actions" data-disclosure="more-actions" aria-expanded="${moreOpen ? "true" : "false"}" aria-controls="overlay-more-actions-body">${moreOpen ? "▾" : "▸"} More actions (3)</button>
+                ${moreActions.toggleBtnHtml}
               </div>
-              <div id="overlay-more-actions-body" style="display:${moreOpen ? "flex" : "none"};gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                <button type="button" class="btn" id="overlay-btn-run-here">💬 Run Here</button>
-                <button type="button" class="btn" id="overlay-btn-attach">📎 Attach</button>
-                <button type="button" class="btn" id="overlay-btn-copy">📋 Copy</button>
-              </div>
+              ${moreActions.bodyHtml}
               <div class="overlay-meta-text" id="overlay-tech-details">Technical details: ${escapeHtml(rec.skill || "")} · ${escapeHtml(rec.phase || "anytime")}</div>
             `;
 
@@ -2539,6 +3017,7 @@
               );
               if (updated) {
                 switchTab("queue");
+                focusActiveTabHeading();
               }
             });
 
@@ -2579,29 +3058,21 @@
               <div class="overlay-meta-text" id="overlay-q-meta" style="margin-bottom:8px;">
                 ${escapeHtml(phaseLabel)}${escapeHtml(storyTag)}Status: ${escapeHtml(it.status || "queued")} · Model: ${escapeHtml(it.model || "host-default")} · Review: ${escapeHtml(it.reviewMode || "none")}
               </div>
-              <div class="queue-item-controls-grid" style="margin-bottom:8px;">
-                <div>
-                  <label for="overlay-q-model" class="label-caps">Assigned AI Model for this Task:</label>
-                  <select class="model-select" id="overlay-q-model" aria-label="Assigned AI Model for ${escapeHtml(it.title)}" style="width:100%;">
-                    ${buildModelSelectOptions(it.model, it.model)}
-                  </select>
-                </div>
-                <div>
-                  <label for="overlay-q-review" class="label-caps">Review & Token Gate:</label>
-                  <select class="model-select" id="overlay-q-review" aria-label="Review and Token Gate for ${escapeHtml(it.title)}" style="width:100%;">
-                    <option value="none" ${it.reviewMode === "none" ? "selected" : ""}>⚡ Minimal (Oneshot + Tests · 0 LLM Review)</option>
-                    <option value="quick" ${it.reviewMode === "quick" ? "selected" : ""}>🔍 Quick (Oneshot + 1 Quick Pass)</option>
-                    <option value="thorough" ${it.reviewMode === "thorough" ? "selected" : ""}>🛡️ Thorough (Full Multi-Lens Review)</option>
-                  </select>
-                </div>
-              </div>
-              <div class="cmd-editor-wrap" style="margin-bottom:8px;">
-                <label class="cmd-label" for="overlay-q-prompt">
-                  <span>Task Prompt (Editable)</span>
-                  <span>${escapeHtml(it.skill || "")}</span>
-                </label>
-                <textarea class="cmd-textarea" id="overlay-q-prompt" rows="3" aria-label="Prompt for ${escapeHtml(it.title || "Queued Task")}">${escapeHtml(displayPrompt)}</textarea>
-              </div>
+              ${renderQueueItemControlsHtml({
+                modelSelectId: "overlay-q-model",
+                reviewSelectId: "overlay-q-review",
+                title: it.title || "Queued Task",
+                model: it.model,
+                reviewMode: it.reviewMode,
+                marginBottom: "8px"
+              })}
+              ${renderOverlayPromptEditorHtml({
+                textareaId: "overlay-q-prompt",
+                labelText: "Task Prompt (Editable)",
+                skillTag: it.skill || "",
+                promptValue: displayPrompt,
+                ariaLabel: `Prompt for ${it.title || "Queued Task"}`
+              })}
               ${
                 showEffectiveNote
                   ? `<div class="overlay-meta-text" style="margin-bottom:4px;">Gate-shaped effective prompt:</div><div class="queue-prompt-inset overlay-command-text" id="overlay-q-effective-prompt" style="margin-bottom:8px;">${escapeHtml(it.effectivePrompt)}</div>`
@@ -2670,12 +3141,13 @@
               const isPlanStep = it.taskPhase === "plan";
               const isSpotlight = overlay.targetType === "active-spotlight";
               if (isSpotlight) suppressNextOverlayMissingToast = true;
-              const updated = await manageQueue(
-                { action: "complete-task", taskId: it.id, storyStatus: isPlanStep ? "in-progress" : "done" },
-                isPlanStep ? "✓ Plan marked Done — ready for Build step" : "✓ Task marked Done & next task promoted"
-              );
-              if (!updated && isSpotlight) {
-                suppressNextOverlayMissingToast = false;
+              try {
+                await manageQueue(
+                  { action: "complete-task", taskId: it.id, storyStatus: isPlanStep ? "in-progress" : "done" },
+                  isPlanStep ? "✓ Plan marked Done — ready for Build step" : "✓ Task marked Done & next task promoted"
+                );
+              } finally {
+                if (isSpotlight) suppressNextOverlayMissingToast = false;
               }
             });
 
@@ -2688,10 +3160,15 @@
             });
 
             bindSingleListener(document.getElementById("overlay-q-launch"), "click", async () => {
+              const promptEl = document.getElementById("overlay-q-prompt");
+              const draftPrompt = String(promptEl ? promptEl.value : resolveUserPrompt(qKey, serverPrompt)).trim();
+              if (!draftPrompt) {
+                showToast("⚠️ Prompt cannot be empty.");
+                return;
+              }
               pendingWorkspaceState = null;
-              const draftPrompt = String(resolveUserPrompt(qKey, serverPrompt) || "").trim();
               let launchPrompt = it.effectivePrompt || it.prompt || "";
-              if (draftPrompt && draftPrompt !== serverPrompt) {
+              if (draftPrompt !== serverPrompt) {
                 const updatedPromptState = await manageQueue({ action: "update-item", taskId: it.id, prompt: draftPrompt });
                 if (updatedPromptState) {
                   userEditedPrompts.delete(qKey);
@@ -2710,8 +3187,9 @@
             bindSingleListener(document.getElementById("overlay-q-remove"), "click", async () => {
               pendingWorkspaceState = null;
               suppressNextOverlayMissingToast = true;
-              const updated = await manageQueue({ action: "remove", taskId: it.id }, "🗑️ Removed task from queue");
-              if (!updated) {
+              try {
+                await manageQueue({ action: "remove", taskId: it.id }, "🗑️ Removed task from queue");
+              } finally {
                 suppressNextOverlayMissingToast = false;
               }
             });
@@ -2754,29 +3232,23 @@
               </div>
             `;
             overlayFocusableIds.push("overlay-insights-audit", "overlay-insights-sync");
-            bindSingleListener(document.getElementById("overlay-insights-audit"), "click", async () => {
-              const proj = currentState?.projectName || "this workspace";
-              const auditPrompt = `Please analyze the current BMAD-METHOD state of ${proj} (artifacts in _bmad-output, sprint status, epics, stories, and recent code changes) and call bmad_update_advisor to update the right-side BMAD Companion panel with your smart progress reconciliation and top 4 contextual /bmad-<skill> "<prompt>" recommendations including a recommendedModel for each.`;
-              await sendPromptToCurrentSession(auditPrompt);
-            });
-            bindSingleListener(document.getElementById("overlay-insights-sync"), "click", async () => {
-              await refreshState();
-              showToast("↻ Workspace BMAD artifacts & models synchronized!");
-            });
+            bindSingleListener(document.getElementById("overlay-insights-audit"), "click", triggerDeepAudit);
+            bindSingleListener(document.getElementById("overlay-insights-sync"), "click", syncWorkspaceNow);
             return;
           }
 
           if (overlay.targetType === "phase" && target) {
             const p = target;
-            const artList = p.artifacts || [];
+            const artList = disambiguatePhaseArtifacts(p.artifacts || []);
             const artCount = p.totalArtifactsCount ?? artList.length;
+            const pct = Math.max(0, Math.min(100, Number(p.progressPct ?? 0) || 0));
             titleEl.textContent = p.name || p.id || "Phase";
             bodyEl.innerHTML = `
               <div class="overlay-meta-text" id="overlay-phase-meta" style="margin-bottom:6px;">
-                ${escapeHtml(p.progressPct ?? 0)}% · ${escapeHtml(p.status || "pending")} · ${escapeHtml(artCount)} files
+                ${escapeHtml(pct)}% · ${escapeHtml(p.status || "pending")} · ${escapeHtml(artCount)} files
               </div>
               <div class="dual-bar" style="height:6px;margin-bottom:10px;">
-                <div class="bar-smart" style="width:${escapeHtml(p.progressPct ?? 0)}%"></div>
+                <div class="bar-smart" style="width:${pct}%"></div>
               </div>
               ${p.summary ? `<div class="overlay-body-text" id="overlay-phase-summary">${escapeHtml(p.summary)}</div>` : ""}
               <div class="overlay-list" id="overlay-phase-artifacts">
@@ -2787,7 +3259,7 @@
                           (a, idx) => `
                           <div class="overlay-item-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                             <div style="min-width:0;flex:1;">
-                              <div class="overlay-item-row-title">${escapeHtml(a.displayLabel || a.name || a.relPath)}</div>
+                              <div class="overlay-item-row-title">${escapeHtml(a.chipLabel || a.displayLabel || a.name || a.relPath)}</div>
                               <div class="overlay-meta-text">${escapeHtml(a.relPath)}${a.mtimeMs ? ` · ${escapeHtml(formatTimestamp(a.mtimeMs))}` : ""}</div>
                             </div>
                             <div style="display:flex;gap:4px;flex-shrink:0;">
@@ -2809,21 +3281,7 @@
               bindSingleListener(btn, "click", () => {
                 const rel = btn.getAttribute("data-overlay-art-focus");
                 if (!rel) return;
-                openOverlay({
-                  kind: "focus",
-                  targetType: "artifact",
-                  targetKey: rel,
-                  triggerEl: overlay.triggerEl,
-                  triggerSelector: overlay.triggerSelector,
-                  parentOverlay: {
-                    kind: overlay.kind,
-                    targetType: overlay.targetType,
-                    targetKey: overlay.targetKey,
-                    triggerEl: overlay.triggerEl,
-                    triggerSelector: overlay.triggerSelector,
-                    parentOverlay: overlay.parentOverlay || null
-                  }
-                });
+                openOverlay(buildChildOverlaySpec(overlay, { targetType: "artifact", targetKey: rel }));
               });
             });
             bodyEl.querySelectorAll("[data-overlay-art-open]").forEach((btn) => {
@@ -2893,21 +3351,13 @@
               bindSingleListener(btn, "click", () => {
                 const sKey = btn.getAttribute("data-overlay-story-key");
                 if (!sKey) return;
-                openOverlay({
-                  kind: "focus",
-                  targetType: "story",
-                  targetKey: sKey,
-                  triggerEl: overlay.triggerEl,
-                  triggerSelector: `[data-overlay-trigger="${escapeAttrValue(`story:${sKey}`)}"]`,
-                  parentOverlay: {
-                    kind: overlay.kind,
-                    targetType: overlay.targetType,
-                    targetKey: overlay.targetKey,
-                    triggerEl: overlay.triggerEl,
-                    triggerSelector: overlay.triggerSelector,
-                    parentOverlay: overlay.parentOverlay || null
-                  }
-                });
+                openOverlay(
+                  buildChildOverlaySpec(overlay, {
+                    targetType: "story",
+                    targetKey: sKey,
+                    triggerSelector: `[data-overlay-trigger="${escapeAttrValue(`story:${sKey}`)}"]`
+                  })
+                );
               });
             });
             return;
@@ -2933,38 +3383,31 @@
               ${s.description ? `<div class="overlay-body-text" id="overlay-story-desc">${escapeHtml(s.description)}</div>` : ""}
               ${s.smartReason || s.smartEvidence ? `<div class="story-evidence overlay-meta-text" id="overlay-story-evidence" style="margin-bottom:8px;">✨ ${escapeHtml(s.smartReason || s.smartEvidence)}</div>` : ""}
               ${s.verify ? `<div class="overlay-meta-text" id="overlay-story-verify" style="margin-bottom:8px;">Verify: ${escapeHtml(s.verify)}</div>` : ""}
-              <div class="cmd-editor-wrap" style="margin-bottom:8px;">
-                <label class="cmd-label" for="overlay-story-cmd">
-                  <span>Story Command + Prompt (Editable)</span>
-                  <span>${escapeHtml(skillTag)}</span>
-                </label>
-                <textarea class="cmd-textarea" id="overlay-story-cmd" rows="3" aria-label="Prompt for story ${escapeHtml(s.id)}">${escapeHtml(displayPrompt)}</textarea>
-              </div>
-              <div class="model-bar" style="margin-bottom:10px;">
-                <div class="model-bar-top">
-                  <span class="pill pill-purple">${escapeHtml(s.recommendedModel?.tier || "🤖 Recommended")}</span>
-                  <label class="label-caps" for="overlay-story-model" style="margin-bottom:0;">Model</label>
-                  <select class="model-select" id="overlay-story-model" aria-label="Model for story ${escapeHtml(s.id)}">
-                    ${buildModelSelectOptions(displayModelId, baseModelId)}
-                  </select>
-                </div>
-                ${s.recommendedModel?.reason ? `<div class="overlay-meta-text" id="overlay-story-model-reason" style="margin-top:4px;">${escapeHtml(s.recommendedModel.reason)}</div>` : ""}
-              </div>
+              ${renderOverlayPromptEditorHtml({
+                textareaId: "overlay-story-cmd",
+                labelText: "Story Command + Prompt (Editable)",
+                skillTag,
+                promptValue: displayPrompt,
+                ariaLabel: `Prompt for story ${s.id}`
+              })}
+              ${renderOverlayModelBarHtml({
+                selectId: "overlay-story-model",
+                reasonId: "overlay-story-model-reason",
+                tier: s.recommendedModel?.tier || "🤖 Recommended",
+                selectedModelId: displayModelId,
+                baseModelId,
+                ariaLabel: `Model for story ${s.id}`,
+                reason: s.recommendedModel?.reason || ""
+              })}
               <div class="overlay-actions-row">
-                ${overlay.parentOverlay ? `<button type="button" class="btn" id="overlay-back-btn">← Back</button>` : ""}
+                ${renderOverlayBackButtonHtml(overlay)}
                 <button type="button" class="btn btn-purple" id="overlay-story-queue">${qItem ? (qItem.status === "done" ? "↻ Re-queue" : "↻ Update in Queue") : "➕ Queue Story"}</button>
                 <button type="button" class="btn btn-primary" id="overlay-story-launch">🚀 New Session</button>
               </div>
             `;
-            if (overlay.parentOverlay) overlayFocusableIds.push("overlay-back-btn");
+            wireOverlayBackButton(overlay);
             overlayFocusableIds.push("overlay-story-cmd", "overlay-story-model", "overlay-story-queue", "overlay-story-launch");
             wireUserEditTracking(draftKey, basePrompt, baseModelId, "overlay-story-cmd", "overlay-story-model", displayPrompt, displayModelId);
-
-            if (overlay.parentOverlay) {
-              bindSingleListener(document.getElementById("overlay-back-btn"), "click", () => {
-                openOverlay(overlay.parentOverlay);
-              });
-            }
 
             bindSingleListener(document.getElementById("overlay-story-queue"), "click", async () => {
               const cmd = String(resolveUserPrompt(draftKey, basePrompt) || "").trim();
@@ -3025,7 +3468,7 @@
                 }${hasLoaded && loadedArtifactData.diffSource ? ` · ${escapeHtml(loadedArtifactData.diffSource)}` : ""}
               </div>
               <div class="overlay-actions-row" style="margin-top:0;margin-bottom:8px;">
-                ${overlay.parentOverlay ? `<button type="button" class="btn" id="overlay-back-btn">← Back</button>` : ""}
+                ${renderOverlayBackButtonHtml(overlay)}
                 <button type="button" class="btn ${currentMode === "diff" ? "btn-purple" : ""}" id="overlay-art-diff-btn" aria-pressed="${currentMode === "diff" ? "true" : "false"}">🔀 Git Diff</button>
                 <button type="button" class="btn ${currentMode === "content" ? "btn-purple" : ""}" id="overlay-art-content-btn" aria-pressed="${currentMode === "content" ? "true" : "false"}">📄 Content</button>
                 <button type="button" class="btn" id="overlay-art-open-btn">↗ Open File</button>
@@ -3033,14 +3476,8 @@
               </div>
               <div class="artifact-preview overlay-command-text" id="overlay-art-preview">${previewInner}</div>
             `;
-            if (overlay.parentOverlay) overlayFocusableIds.push("overlay-back-btn");
+            wireOverlayBackButton(overlay);
             overlayFocusableIds.push("overlay-art-diff-btn", "overlay-art-content-btn", "overlay-art-open-btn", "overlay-art-review-btn");
-
-            if (overlay.parentOverlay) {
-              bindSingleListener(document.getElementById("overlay-back-btn"), "click", () => {
-                openOverlay(overlay.parentOverlay);
-              });
-            }
 
             bindSingleListener(document.getElementById("overlay-art-diff-btn"), "click", () => {
               artifactViewMode = "diff";
@@ -3061,18 +3498,9 @@
             bindSingleListener(document.getElementById("overlay-art-open-btn"), "click", async () => {
               await openArtifactExternally(art.relPath);
             });
-            bindSingleListener(document.getElementById("overlay-art-review-btn"), "click", async () => {
-              const reviewModel =
-                currentState?.recommendations?.find((r) => r.skill === "/bmad-code-review")?.recommendedModel?.modelId ||
-                currentState?.recommendations?.[0]?.recommendedModel?.modelId ||
-                getFallbackModelId();
-              await launchPromptInNewSession(
-                `/bmad-review "Review the BMAD artifact ${art.relPath} for completeness, consistency with codebase reality, and verification gaps"`,
-                reviewModel,
-                "/bmad-review",
-                `Review ${art.relPath}`
-              );
-            });
+            bindSingleListener(document.getElementById("overlay-art-review-btn"), "click", () =>
+              launchArtifactReview(art.relPath)
+            );
 
             if (!hasLoaded && loadingArtifactPath !== art.relPath) {
               loadArtifactPreview(art.relPath, currentMode);
@@ -3085,11 +3513,7 @@
             const changes = Array.isArray(diffData.changes) ? diffData.changes : [];
             const updatedFiles = Array.isArray(diffData.updatedFiles) ? diffData.updatedFiles : [];
             const changesCount = diffData.changesCount ?? changes.length;
-            titleEl.textContent = diffData.empty
-              ? "Tracker Reconciliation Preview"
-              : diffData.dryRun
-                ? `🔍 Dry Run Preview (${changesCount} keys across ${updatedFiles.length} file(s))`
-                : `✅ Reconciled ${changesCount} keys across ${updatedFiles.length} file(s)!`;
+            titleEl.textContent = formatReconciliationTitle(diffData);
 
             bodyEl.innerHTML = `
               <div class="overlay-meta-text" id="overlay-diff-meta" style="margin-bottom:8px;">
@@ -3103,21 +3527,7 @@
                 ${
                   diffData.empty
                     ? `<div class="overlay-item-row"><div class="overlay-body-text" style="margin-bottom:0;">No reconciliation preview loaded yet.</div></div>`
-                    : changes.length === 0
-                      ? `<div class="overlay-item-row"><div class="overlay-body-text" style="color:var(--success);margin-bottom:0;">✓ All tracker files are already 100% synchronized with code reality! No changes needed.</div></div>`
-                      : changes
-                          .map(
-                            (c) => `
-                            <div class="overlay-item-row">
-                              <div class="overlay-meta-text">${escapeHtml(c.file)}</div>
-                              <div class="overlay-item-row-title">
-                                ${escapeHtml(c.key)}: <span style="color:var(--danger);">${escapeHtml(c.oldStatus)}</span> → <span style="color:var(--success);">${escapeHtml(c.newStatus)}</span>
-                              </div>
-                              ${c.reason ? `<div class="overlay-body-text" style="margin-bottom:0;">${escapeHtml(c.reason)}</div>` : ""}
-                            </div>
-                          `
-                          )
-                          .join("")
+                    : renderReconciliationChangesHtml(changes, { forOverlay: true })
                 }
               </div>
               <div class="overlay-actions-row">
@@ -3304,8 +3714,10 @@
         async function manageQueue(payload, toastMessage) {
           try {
             if (toastMessage) showToast(toastMessage);
+            stateRenderEpoch++;
             const res = await callServerTool("bmad_queue_manage", payload);
             if (res && res.structuredContent) {
+              stateRenderEpoch++;
               renderWorkspaceState(res.structuredContent);
               return res.structuredContent;
             }
@@ -3404,7 +3816,7 @@
                   </div>
                 </div>
                 <div class="dual-bar" style="height:4px;margin-top:5px;">
-                  <div class="bar-smart" style="width:${escapeHtml(counts.progressPct || 0)}%"></div>
+                  <div class="bar-smart" style="width:${Math.max(0, Math.min(100, Number(counts.progressPct ?? 0) || 0))}%"></div>
                 </div>
               `;
 
@@ -3437,12 +3849,12 @@
             const currentVal = epicPicker.value;
             const epics = currentState.epics || [];
             epicPicker.innerHTML =
-              `<option value="">Select an epic to enqueue all open stories…</option>` +
+              `<option value="">Select epic…</option>` +
               epics
                 .map((ep) => {
                   const openCount = (ep.stories || []).filter((s) => s.smartStatus !== "done").length;
                   const totalCount = (ep.stories || []).length;
-                  return `<option value="${escapeHtml(ep.slug)}" ${ep.slug === currentVal ? "selected" : ""}>Epic ${escapeHtml(ep.number)}: ${escapeHtml(ep.title)} (${openCount}/${totalCount} open)</option>`;
+                  return `<option value="${escapeHtml(ep.slug)}" ${ep.slug === currentVal ? "selected" : ""}>Epic ${escapeHtml(ep.number)}: ${escapeHtml(ep.title)} (${openCount}/${totalCount})</option>`;
                 })
                 .join("");
           }
@@ -3470,7 +3882,7 @@
           if (plannerSel) {
             plannerSel.innerHTML = buildSplitRoleSelectOptions(
               q.plannerModel || "",
-              "🤖 Auto (Deep Reasoning)",
+              "🤖 Auto",
               q.effectivePlannerModel || ""
             );
             plannerSel.value = q.plannerModel || "";
@@ -3479,7 +3891,7 @@
           if (builderSel) {
             builderSel.innerHTML = buildSplitRoleSelectOptions(
               q.builderModel || "",
-              "🤖 Auto (Agentic Coding)",
+              "🤖 Auto",
               q.effectiveBuilderModel || ""
             );
             builderSel.value = q.builderModel || "";
@@ -3616,22 +4028,16 @@
                     </div>
                   </div>
 
-                  <div class="queue-item-controls-grid" style="margin-bottom:6px;">
-                    <div>
-                      <label for="q-model-${idx}" class="label-caps">Assigned AI Model for this Task:</label>
-                      <select class="model-select" id="q-model-${idx}" data-q-model="${escapeHtml(it.id)}" aria-label="Assigned AI Model for ${escapeHtml(it.title)}" style="width:100%;">
-                        ${buildModelSelectOptions(it.model, it.model)}
-                      </select>
-                    </div>
-                    <div>
-                      <label for="q-review-${idx}" class="label-caps">Review & Token Gate:</label>
-                      <select class="model-select" id="q-review-${idx}" data-q-review="${escapeHtml(it.id)}" aria-label="Review and Token Gate for ${escapeHtml(it.title)}" style="width:100%;">
-                        <option value="none" ${it.reviewMode === "none" ? "selected" : ""}>⚡ Minimal (Oneshot + Tests · 0 LLM Review)</option>
-                        <option value="quick" ${it.reviewMode === "quick" ? "selected" : ""}>🔍 Quick (Oneshot + 1 Quick Pass)</option>
-                        <option value="thorough" ${it.reviewMode === "thorough" ? "selected" : ""}>🛡️ Thorough (Full Multi-Lens Review)</option>
-                      </select>
-                    </div>
-                  </div>
+                  ${renderQueueItemControlsHtml({
+                    modelSelectId: `q-model-${idx}`,
+                    reviewSelectId: `q-review-${idx}`,
+                    modelExtraAttrs: `data-q-model="${escapeHtml(it.id)}"`,
+                    reviewExtraAttrs: `data-q-review="${escapeHtml(it.id)}"`,
+                    title: it.title,
+                    model: it.model,
+                    reviewMode: it.reviewMode,
+                    marginBottom: "6px"
+                  })}
 
                   <div class="queue-prompt-inset" style="margin-bottom:6px;">
                     ${escapeHtml(it.effectivePrompt)}
@@ -3841,17 +4247,32 @@
                       : `<span class="pill pill-accent">✓ In Queue</span>`
                 : "";
               const isChecked = selectedRecKeys.has(recKey);
+              const moreActions = renderMoreActionsDisclosure({
+                btnId: `rec-more-actions-${idx}`,
+                bodyId: `rec-more-body-${idx}`,
+                runHereId: `rec-run-here-${idx}`,
+                attachId: `rec-attach-${idx}`,
+                copyId: `rec-copy-${idx}`,
+                moreOpen,
+                btnExtraAttrs: `data-rec-more="${idx}"`,
+                runHereAttrs: `data-action="send-current-rec" data-idx="${idx}"`,
+                attachAttrs: `data-action="attach-rec" data-idx="${idx}"`,
+                copyAttrs: `data-action="copy-rec" data-idx="${idx}"`,
+                bodyStyle: "gap:6px;flex-wrap:wrap;margin-top:6px;",
+                runHereTitle: "Run in the current session instead"
+              });
               return `
-                <div class="rec-card${idx === 0 ? " is-focal" : ""}" id="rec-card-${idx}" tabindex="0" data-rec-card="${escapeHtml(recKey)}" data-overlay-trigger="recommendation:${escapeHtml(recKey)}" title="Click or press Enter to customize prompt, change model, or view details">
+                <div class="rec-card${idx === 0 ? " is-focal" : ""}" id="rec-card-${idx}" tabindex="-1" data-rec-card="${escapeHtml(recKey)}" data-overlay-trigger="recommendation:${escapeHtml(recKey)}" title="Click to customize prompt, change model, or view details">
                   <div class="rec-top">
                     <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
                       <input type="checkbox" class="queue-cb" id="rec-cb-${idx}" data-rec-cb="${idx}" data-rec-key="${escapeHtml(recKey)}" ${isChecked ? "checked" : ""} aria-label="Select ${escapeHtml(plainTitle)} to add to the Execution Queue" title="Select this recommendation to add to the Execution Queue" />
                       <span class="rec-title" id="rec-title-${idx}">${escapeHtml(plainTitle)}</span>
                     </div>
-                    <div style="display:flex;gap:4px;flex-shrink:0;flex-wrap:wrap;">
+                    <div style="display:flex;gap:4px;flex-shrink:0;flex-wrap:wrap;align-items:center;">
                       ${qBadge}
                       ${hasCustomDraft ? `<span class="pill pill-purple">✎ Customized</span>` : ""}
                       <span class="pill pill-purple" id="rec-model-pill-${idx}">🤖 ${escapeHtml(shortModelName(displayModelId))}</span>
+                      <button type="button" class="btn focus-expand-btn" id="rec-expand-${idx}" data-rec-expand="${idx}" aria-label="Expand ${escapeHtml(plainTitle)} in Focus View" title="Customize prompt, change model, or view details">⤢</button>
                     </div>
                   </div>
                   <div class="rec-rationale" id="rec-summary-${idx}">${escapeHtml(plainSummary)}</div>
@@ -3862,21 +4283,9 @@
                     <button type="button" class="btn btn-purple" id="rec-queue-${idx}" data-action="queue-rec" data-idx="${idx}" title="Add this task with its selected model to the Multi-Task Execution Queue">
                       ${qItem ? (qItem.status === "done" ? "↻ Re-queue" : "↻ Update in Queue") : "➕ Add to Queue"}
                     </button>
-                    <button type="button" class="btn disclosure-btn" id="rec-more-actions-${idx}" data-rec-more="${idx}" data-disclosure="more-actions" aria-expanded="${moreOpen ? "true" : "false"}" aria-controls="rec-more-body-${idx}">
-                      ${moreOpen ? "▾" : "▸"} More actions (3)
-                    </button>
+                    ${moreActions.toggleBtnHtml}
                   </div>
-                  <div id="rec-more-body-${idx}" style="display:${moreOpen ? "flex" : "none"};gap:6px;flex-wrap:wrap;margin-top:6px;">
-                    <button type="button" class="btn" id="rec-run-here-${idx}" data-action="send-current-rec" data-idx="${idx}" title="Run in the current session instead">
-                      💬 Run Here
-                    </button>
-                    <button type="button" class="btn" id="rec-attach-${idx}" data-action="attach-rec" data-idx="${idx}">
-                      📎 Attach
-                    </button>
-                    <button type="button" class="btn" id="rec-copy-${idx}" data-action="copy-rec" data-idx="${idx}">
-                      📋 Copy
-                    </button>
-                  </div>
+                  ${moreActions.bodyHtml}
                 </div>
               `;
             })
@@ -3957,20 +4366,6 @@
 
           recs.forEach((r, idx) => {
             const recKey = getRecOverrideKey(r);
-            const serverCmd = r.fullCommand || r.customPromptText || "";
-            const serverModelId = getRecommendationBaseModelId(r);
-            const displayCmd = resolveUserPrompt(recKey, serverCmd);
-            const displayModelId = resolveUserModel(recKey, serverModelId);
-
-            wireUserEditTracking(
-              recKey,
-              serverCmd,
-              serverModelId,
-              `rec-cmd-${idx}`,
-              `rec-model-${idx}`,
-              displayCmd,
-              displayModelId
-            );
 
             bindRecCheckbox(document.getElementById(`rec-cb-${idx}`));
             bindRecMoreBtn(document.getElementById(`rec-more-actions-${idx}`));
@@ -3982,12 +4377,30 @@
               `rec-copy-${idx}`
             ].forEach((btnId) => bindRecActionBtn(document.getElementById(btnId)));
 
+            const expandBtn = document.getElementById(`rec-expand-${idx}`);
+            if (expandBtn) {
+              expandBtn._bmadRecKey = recKey;
+              bindSingleListener(expandBtn, "click", (e) => {
+                if (typeof e?.stopPropagation === "function") e.stopPropagation();
+                const targetRecKey = expandBtn._bmadRecKey;
+                if (!targetRecKey) return;
+                openOverlay({
+                  kind: "action",
+                  targetType: "recommendation",
+                  targetKey: targetRecKey,
+                  triggerEl: expandBtn,
+                  triggerSelector: `#rec-expand-${idx}`
+                });
+              });
+            }
+
             const cardEl = document.getElementById(`rec-card-${idx}`);
             if (cardEl) {
               cardEl._bmadRecKey = recKey;
               if (!cardEl._bmadCardBound) {
                 cardEl._bmadCardBound = true;
-                const openCardOverlay = () => {
+                cardEl.addEventListener("click", (e) => {
+                  if (isInteractiveDescendantClick(e, cardEl)) return;
                   const targetRecKey = cardEl._bmadRecKey || cardEl.getAttribute("data-rec-card");
                   if (!targetRecKey) return;
                   openOverlay({
@@ -3995,19 +4408,8 @@
                     targetType: "recommendation",
                     targetKey: targetRecKey,
                     triggerEl: cardEl,
-                    triggerSelector: `[data-overlay-trigger="recommendation:${targetRecKey}"]`
+                    triggerSelector: `[data-overlay-trigger="${escapeAttrValue(`recommendation:${targetRecKey}`)}"]`
                   });
-                };
-                cardEl.addEventListener("click", (e) => {
-                  if (isInteractiveDescendantClick(e, cardEl)) return;
-                  openCardOverlay();
-                });
-                cardEl.addEventListener("keydown", (e) => {
-                  if (e.target !== cardEl) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    if (typeof e.preventDefault === "function") e.preventDefault();
-                    openCardOverlay();
-                  }
                 });
               }
             }
@@ -4089,8 +4491,10 @@
                 return;
               }
               if (data.diff !== undefined || data.preview !== undefined) {
+                artifactLoadToken++;
                 loadedArtifactData = data;
                 selectedArtifactPath = relPath;
+                loadingArtifactPath = null;
                 renderArtifactInspectorCard();
                 renderArtifactsDirectory();
               } else {
@@ -4102,11 +4506,46 @@
           }
         }
 
+        function disambiguatePhaseArtifacts(artifacts) {
+          const unique = [];
+          const seenRel = new Set();
+          for (const a of Array.isArray(artifacts) ? artifacts : []) {
+            if (!a || !a.relPath || seenRel.has(a.relPath)) continue;
+            seenRel.add(a.relPath);
+            unique.push(a);
+          }
+          const baseLabels = unique.map((a) => a.displayLabel || a.name || a.relPath);
+          const labelCounts = new Map();
+          for (const lbl of baseLabels) {
+            labelCounts.set(lbl, (labelCounts.get(lbl) || 0) + 1);
+          }
+          const splitParts = unique.map((a) => String(a.relPath || "").split("/"));
+          return unique.map((a, idx) => {
+            const base = baseLabels[idx];
+            if ((labelCounts.get(base) || 0) <= 1) {
+              return { ...a, chipLabel: base };
+            }
+            const parts = splitParts[idx];
+            let depth = Math.min(2, parts.length);
+            while (depth < parts.length) {
+              const candidate = parts.slice(-depth).join("/");
+              const collides = splitParts.some(
+                (other, j) => j !== idx && other.slice(-depth).join("/") === candidate
+              );
+              if (!collides) break;
+              depth++;
+            }
+            return { ...a, chipLabel: parts.slice(-depth).join("/") || base };
+          });
+        }
+
         function renderPhases(phases, force = false) {
           if (!currentState) return;
           const m = currentState.metrics || {};
           const phaseSig = JSON.stringify({
             phases,
+            expandedPhases: [...expandedPhases],
+            expandedPhaseChips: [...expandedPhaseChips],
             metrics: {
               reconciledStoriesCount: m.reconciledStoriesCount,
               smartDoneStories: m.smartDoneStories,
@@ -4144,14 +4583,23 @@
           const container = document.getElementById("phasesList");
           container.innerHTML = phases
             .map((p) => {
-              const pillCls = p.progressPct >= 95 ? "pill-success" : "pill-accent";
+              const pct = Math.max(0, Math.min(100, Number(p.progressPct ?? 0) || 0));
+              const pillCls = pct >= 95 ? "pill-success" : "pill-accent";
               const artCount = p.totalArtifactsCount ?? (p.artifacts || []).length;
-              const chips = (p.artifacts || [])
+              const isPhaseExpanded = expandedPhases.has(p.id);
+              const phaseArts = disambiguatePhaseArtifacts(p.artifacts || []);
+              const isChipsExpanded = expandedPhaseChips.has(p.id);
+              const visibleArts =
+                phaseArts.length > PHASE_CHIP_PREVIEW_LIMIT && !isChipsExpanded
+                  ? phaseArts.slice(0, PHASE_CHIP_PREVIEW_LIMIT)
+                  : phaseArts;
+              const hiddenCount = Math.max(0, phaseArts.length - visibleArts.length);
+              const chips = visibleArts
                 .map(
                   (a) => `
                     <span class="art-chip-group" title="${escapeHtml(a.relPath)} · Last modified: ${escapeHtml(formatTimestamp(a.mtimeMs))}">
-                      <button type="button" class="art-chip-main" data-art-diff="${escapeHtml(a.relPath)}" aria-label="View diff for ${escapeHtml(a.displayLabel || a.name)}">
-                        📄 ${escapeHtml(a.displayLabel || a.name)}
+                      <button type="button" class="art-chip-main" data-art-diff="${escapeHtml(a.relPath)}" aria-label="View diff for ${escapeHtml(a.chipLabel)}">
+                        📄 ${escapeHtml(a.chipLabel)}
                       </button>
                       <button type="button" class="art-chip-open" data-art-open="${escapeHtml(a.relPath)}" aria-label="Open ${escapeHtml(a.relPath)} in desktop editor" title="Open ${escapeHtml(a.relPath)} in desktop editor">
                         ↗
@@ -4160,26 +4608,65 @@
                   `
                 )
                 .join("");
+              const chipToggleHtml =
+                phaseArts.length > PHASE_CHIP_PREVIEW_LIMIT
+                  ? `<button type="button" class="btn disclosure-btn" data-phase-chips-toggle="${escapeHtml(p.id)}" aria-expanded="${isChipsExpanded ? "true" : "false"}" style="padding:2px 7px;">${isChipsExpanded ? "▾ Show fewer" : `▸ +${hiddenCount} more`}</button>`
+                  : "";
+              const bodyHtml = isPhaseExpanded
+                ? `
+                  <div class="phase-body">
+                    <div class="dual-bar" style="height:5px;margin-bottom:6px;">
+                      <div class="bar-smart" style="width:${pct}%"></div>
+                    </div>
+                    ${p.summary ? `<div class="text-caption">${escapeHtml(p.summary)}</div>` : ""}
+                    <div class="phase-artifacts">${chips ? `${chips}${chipToggleHtml}` : `<span class="text-caption" style="color:var(--text-muted);">No artifacts generated in this phase yet.</span>`}</div>
+                  </div>
+                `
+                : "";
 
               return `
                 <div class="phase-card" data-overlay-trigger="phase:${escapeHtml(p.id)}" tabindex="-1">
                   <div class="phase-top">
-                    <span style="font-weight:700;">${escapeHtml(p.name)}</span>
-                    <div style="display:flex;gap:4px;align-items:center;">
+                    <button type="button" class="phase-toggle-btn" aria-expanded="${isPhaseExpanded ? "true" : "false"}" data-phase-toggle="${escapeHtml(p.id)}">
+                      <span style="font-weight:700;">${isPhaseExpanded ? "▾" : "▸"} ${escapeHtml(p.name)}</span>
+                    </button>
+                    <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;flex-wrap:wrap;">
                       <span class="pill pill-purple">${escapeHtml(artCount)} files</span>
-                      <span class="pill ${pillCls}">${escapeHtml(p.progressPct)}% · ${escapeHtml(p.status)}</span>
+                      <span class="pill ${pillCls}">${escapeHtml(pct)}% · ${escapeHtml(p.status)}</span>
                       <button type="button" class="btn focus-expand-btn" data-focus-expand="phase:${escapeHtml(p.id)}" aria-label="Expand ${escapeHtml(p.name)} in Focus View" title="Expand phase in Focus View">⤢</button>
                     </div>
                   </div>
-                  <div class="dual-bar" style="height:5px;margin-bottom:6px;">
-                    <div class="bar-smart" style="width:${escapeHtml(p.progressPct)}%"></div>
-                  </div>
-                  ${p.summary ? `<div class="text-caption">${escapeHtml(p.summary)}</div>` : ""}
-                  <div class="phase-artifacts">${chips || `<span class="text-caption" style="color:var(--text-muted);">No artifacts generated in this phase yet.</span>`}</div>
+                  ${bodyHtml}
                 </div>
               `;
             })
             .join("");
+
+          container.querySelectorAll("[data-phase-toggle]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              if (typeof e?.stopPropagation === "function") e.stopPropagation();
+              const phaseId = btn.getAttribute("data-phase-toggle");
+              if (!phaseId) return;
+              const hadFocus = document.activeElement === btn;
+              if (expandedPhases.has(phaseId)) expandedPhases.delete(phaseId);
+              else expandedPhases.add(phaseId);
+              renderPhases(currentState?.phases || [], true);
+              if (hadFocus) {
+                container.querySelector(`[data-phase-toggle="${escapeAttrValue(phaseId)}"]`)?.focus?.();
+              }
+            });
+          });
+
+          container.querySelectorAll("[data-phase-chips-toggle]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              if (typeof e?.stopPropagation === "function") e.stopPropagation();
+              const phaseId = btn.getAttribute("data-phase-chips-toggle");
+              if (!phaseId) return;
+              if (expandedPhaseChips.has(phaseId)) expandedPhaseChips.delete(phaseId);
+              else expandedPhaseChips.add(phaseId);
+              renderPhases(currentState?.phases || [], true);
+            });
+          });
 
           container.querySelectorAll("[data-art-diff]").forEach((el) => {
             el.addEventListener("click", (e) => {
@@ -4482,20 +4969,26 @@
           bindFocusTriggers(list);
         }
 
+        function setArtifactModeButtons(diffBtn, contentBtn, mode) {
+          if (diffBtn) {
+            diffBtn.classList.toggle("btn-purple", mode === "diff");
+            diffBtn.setAttribute("aria-pressed", mode === "diff" ? "true" : "false");
+          }
+          if (contentBtn) {
+            contentBtn.classList.toggle("btn-purple", mode === "content");
+            contentBtn.setAttribute("aria-pressed", mode === "content" ? "true" : "false");
+          }
+        }
+
         function syncArtifactOverlayControls(relPath, mode) {
           if (!isOverlayOpen() || activeOverlay?.targetType !== "artifact" || activeOverlay.targetKey !== relPath) {
             return;
           }
-          const oDiff = document.getElementById("overlay-art-diff-btn");
-          const oContent = document.getElementById("overlay-art-content-btn");
-          if (oDiff) {
-            oDiff.classList.toggle("btn-purple", mode === "diff");
-            oDiff.setAttribute("aria-pressed", mode === "diff" ? "true" : "false");
-          }
-          if (oContent) {
-            oContent.classList.toggle("btn-purple", mode === "content");
-            oContent.setAttribute("aria-pressed", mode === "content" ? "true" : "false");
-          }
+          setArtifactModeButtons(
+            document.getElementById("overlay-art-diff-btn"),
+            document.getElementById("overlay-art-content-btn"),
+            mode
+          );
         }
 
         function renderArtifactInspectorCard() {
@@ -4511,10 +5004,7 @@
           title.textContent = loadedArtifactData.relPath;
           metaSub.textContent = `🕒 Modified: ${formatTimestamp(loadedArtifactData.mtimeMs)} · ${loadedArtifactData.diffSource || "Git Diff"}`;
 
-          btnDiff.classList.toggle("btn-purple", artifactViewMode === "diff");
-          btnContent.classList.toggle("btn-purple", artifactViewMode === "content");
-          btnDiff.setAttribute("aria-pressed", artifactViewMode === "diff" ? "true" : "false");
-          btnContent.setAttribute("aria-pressed", artifactViewMode === "content" ? "true" : "false");
+          setArtifactModeButtons(btnDiff, btnContent, artifactViewMode);
 
           if (artifactViewMode === "diff") {
             content.innerHTML = formatDiffHtml(loadedArtifactData.diff || "No diff available.");
@@ -4541,6 +5031,7 @@
         }
 
         async function loadArtifactPreview(relPath, mode = "diff") {
+          const requestToken = ++artifactLoadToken;
           selectedArtifactPath = relPath;
           artifactViewMode = mode;
           loadingArtifactPath = relPath;
@@ -4557,14 +5048,7 @@
           card.style.display = "block";
           title.textContent = relPath;
           if (metaSub) metaSub.textContent = "Loading artifact metadata…";
-          if (btnDiff) {
-            btnDiff.classList.toggle("btn-purple", mode === "diff");
-            btnDiff.setAttribute("aria-pressed", mode === "diff" ? "true" : "false");
-          }
-          if (btnContent) {
-            btnContent.classList.toggle("btn-purple", mode === "content");
-            btnContent.setAttribute("aria-pressed", mode === "content" ? "true" : "false");
-          }
+          setArtifactModeButtons(btnDiff, btnContent, mode);
           content.textContent = "Loading artifact diff & content…";
           syncArtifactOverlayControls(relPath, mode);
           if (isOverlayOpen() && activeOverlay?.targetType === "artifact" && activeOverlay.targetKey === relPath) {
@@ -4573,6 +5057,9 @@
           }
           try {
             const res = await callServerTool("bmad_inspect_artifact", { relPath });
+            if (requestToken !== artifactLoadToken || selectedArtifactPath !== relPath) {
+              return;
+            }
             if (res && res.structuredContent) {
               loadedArtifactData = res.structuredContent;
               renderArtifactInspectorCard();
@@ -4586,6 +5073,9 @@
               }
             }
           } catch (err) {
+            if (requestToken !== artifactLoadToken || selectedArtifactPath !== relPath) {
+              return;
+            }
             const errMsg = "Failed to load artifact: " + err.message;
             if (metaSub) metaSub.textContent = "";
             content.textContent = errMsg;
@@ -4594,7 +5084,7 @@
               if (oPreview) oPreview.textContent = errMsg;
             }
           } finally {
-            if (loadingArtifactPath === relPath) {
+            if (requestToken === artifactLoadToken && loadingArtifactPath === relPath) {
               loadingArtifactPath = null;
             }
           }
@@ -4603,6 +5093,7 @@
         async function runReconciliation(dryRun) {
           try {
             showToast(dryRun ? "🔍 Simulating tracker reconciliation…" : "⚡ Reconciling tracker files with reality…");
+            if (!dryRun) stateRenderEpoch++;
             const res = await callServerTool("bmad_reconcile_trackers", { dryRun, target: "all", backup: true });
             const data = res?.structuredContent;
             if (!data) throw new Error("No reconciliation data returned.");
@@ -4614,31 +5105,15 @@
             const diffContent = document.getElementById("diffCardContent");
 
             diffCard.style.display = "block";
-            diffTitle.textContent = dryRun
-              ? `🔍 Dry Run Preview (${data.changesCount} keys across ${data.updatedFiles.length} file(s))`
-              : `✅ Reconciled ${data.changesCount} keys across ${data.updatedFiles.length} file(s)!`;
-
-            if (data.changes.length === 0) {
-              diffContent.innerHTML = `<div style="color:var(--success);padding:4px 0;">✓ All tracker files are already 100% synchronized with code reality! No changes needed.</div>`;
-            } else {
-              diffContent.innerHTML = data.changes
-                .map(
-                  (c) => `
-                <div style="margin-bottom: 5px; border-bottom: 1px solid var(--border-subtle); padding-bottom: 3px;">
-                  <span style="color:var(--text-muted);">${escapeHtml(c.file)}</span><br/>
-                  <b>${escapeHtml(c.key)}</b>: <span style="color:var(--danger);">${escapeHtml(c.oldStatus)}</span> → <b style="color:var(--success);">${escapeHtml(c.newStatus)}</b>
-                  <div style="color:var(--text-secondary);">${escapeHtml(c.reason)}</div>
-                </div>
-              `
-                )
-                .join("");
-            }
+            diffTitle.textContent = formatReconciliationTitle(lastReconciliationDiff);
+            diffContent.innerHTML = renderReconciliationChangesHtml(data.changes, { forOverlay: false });
 
             if (dryRun) {
               if (isOverlayOpen() && activeOverlay?.targetType === "reconciliation-diff") {
                 reconcileActiveOverlay(currentState);
               }
             } else {
+              stateRenderEpoch++;
               showToast(`✓ Successfully reconciled ${data.changesCount} keys to match code reality!`);
               if (data.newScan) {
                 renderWorkspaceState(data.newScan);
@@ -4717,6 +5192,14 @@
           tabsNav.addEventListener("keydown", handleTabKeydown);
         }
 
+        document.getElementById("btnFocusPrev")?.addEventListener("click", () => {
+          stepCurrentFocus(-1);
+        });
+
+        document.getElementById("btnFocusNext")?.addEventListener("click", () => {
+          stepCurrentFocus(1);
+        });
+
         document.getElementById("btnSelectAllRecs")?.addEventListener("click", () => {
           const recs = currentState?.recommendations || [];
           const allKeys = recs.map((r) => getRecOverrideKey(r));
@@ -4755,8 +5238,9 @@
           );
           if (updated) {
             selectedRecKeys.clear();
-            updateRecSelectionControls(recs.length);
+            renderRecommendations(updated.recommendations || recs, true);
             switchTab("queue");
+            focusActiveTabHeading();
           }
         });
 
@@ -4875,16 +5359,9 @@
           await manageQueue({ action: "clear", onlyCompleted: false }, "🗑️ Cleared entire task queue");
         });
 
-        document.getElementById("btnRefresh").addEventListener("click", async () => {
-          await refreshState();
-          showToast("↻ Workspace BMAD artifacts & models synchronized!");
-        });
+        document.getElementById("btnRefresh").addEventListener("click", syncWorkspaceNow);
 
-        document.getElementById("btnDeepAudit").addEventListener("click", async () => {
-          const proj = currentState?.projectName || "this workspace";
-          const auditPrompt = `Please analyze the current BMAD-METHOD state of ${proj} (artifacts in _bmad-output, sprint status, epics, stories, and recent code changes) and call bmad_update_advisor to update the right-side BMAD Companion panel with your smart progress reconciliation and top 4 contextual /bmad-<skill> "<prompt>" recommendations including a recommendedModel for each.`;
-          await sendPromptToCurrentSession(auditPrompt);
-        });
+        document.getElementById("btnDeepAudit").addEventListener("click", triggerDeepAudit);
 
         document.getElementById("btnReconcileTrackers").addEventListener("click", () => runReconciliation(false));
         document.getElementById("btnPreviewReconcile").addEventListener("click", () => runReconciliation(true));
@@ -4927,9 +5404,11 @@
         });
         document.getElementById("btnCloseArtifactPreview").addEventListener("click", () => {
           const prevPath = selectedArtifactPath;
+          artifactLoadToken++;
           document.getElementById("artifactPreviewCard").style.display = "none";
           selectedArtifactPath = null;
           loadedArtifactData = null;
+          loadingArtifactPath = null;
           renderArtifactsDirectory();
           let rowBtn = null;
           if (prevPath && typeof document.querySelector === "function") {
@@ -4941,17 +5420,7 @@
         });
 
         document.getElementById("btnReviewArtifact").addEventListener("click", async () => {
-          if (!selectedArtifactPath) return;
-          const reviewModel =
-            currentState?.recommendations?.find((r) => r.skill === "/bmad-code-review")?.recommendedModel?.modelId ||
-            currentState?.recommendations?.[0]?.recommendedModel?.modelId ||
-            getFallbackModelId();
-          await launchPromptInNewSession(
-            `/bmad-review "Review the BMAD artifact ${selectedArtifactPath} for completeness, consistency with codebase reality, and verification gaps"`,
-            reviewModel,
-            "/bmad-review",
-            `Review ${selectedArtifactPath}`
-          );
+          await launchArtifactReview(selectedArtifactPath);
         });
 
         function isPanelVisible() {
@@ -4989,9 +5458,15 @@
             toggleDisclosure,
             syncWorkDisclosures,
             renderCurrentFocusHero,
+            stepCurrentFocus,
+            getCurrentFocusIndex: () => currentFocusIndex,
             getPlainRecTitle,
             getPlainRecSummary,
             stripPanelBmadJargon,
+            stripPanelMarkdown,
+            disambiguatePhaseArtifacts,
+            getExpandedPhases: () => expandedPhases,
+            getExpandedPhaseChips: () => expandedPhaseChips,
             getActiveTabId: () => activeTabId,
             focusActiveTabHeading,
             flushPendingState,
@@ -5027,7 +5502,12 @@
             renderArtifactsDirectory,
             switchTab,
             showToast,
-            handleTabKeydown
+            handleTabKeydown,
+            getPinnedHostOrigin: () => pinnedHostOrigin,
+            getSuppressNextOverlayMissingToast: () => suppressNextOverlayMissingToast,
+            getStateRenderEpoch: () => stateRenderEpoch,
+            buildModelSelectOptions,
+            buildSplitRoleSelectOptions
           };
         }
 

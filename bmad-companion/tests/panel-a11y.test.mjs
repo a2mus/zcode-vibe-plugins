@@ -13,6 +13,38 @@ import {
 
 const PANEL_HTML = readFileSync(PANEL_HTML_PATH, "utf8");
 
+function parseHtmlAttributes(attrStr) {
+  const attrs = new Map();
+  for (const m of String(attrStr || "").matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
+    attrs.set(m[1].toLowerCase(), m[2]);
+  }
+  return attrs;
+}
+
+function assertTagAttributes(html, tagName, matcherAttr, matcherVal, expectedAttrs) {
+  const tagRegex = new RegExp(`<${tagName}\\b([^>]*)>`, "gi");
+  let matchedAttrs = null;
+  for (const m of html.matchAll(tagRegex)) {
+    const attrs = parseHtmlAttributes(m[1]);
+    const val = attrs.get(matcherAttr.toLowerCase());
+    if (matcherVal instanceof RegExp ? matcherVal.test(val || "") : val === matcherVal) {
+      matchedAttrs = attrs;
+      break;
+    }
+  }
+  assert.ok(matchedAttrs, `<${tagName} ${matcherAttr}="${matcherVal}"> must exist in markup`);
+  for (const [k, v] of Object.entries(expectedAttrs)) {
+    const actual = matchedAttrs.get(k.toLowerCase());
+    assert.notEqual(actual, undefined, `<${tagName} ${matcherAttr}="${matcherVal}"> must declare attribute ${k}`);
+    if (v instanceof RegExp) {
+      assert.match(actual, v, `<${tagName} ${matcherAttr}="${matcherVal}"> attribute ${k} must match ${v}`);
+    } else if (v !== undefined) {
+      assert.equal(actual, v, `<${tagName} ${matcherAttr}="${matcherVal}"> attribute ${k} must equal "${v}"`);
+    }
+  }
+  return matchedAttrs;
+}
+
 /**
  * Read a custom property's value from the first CSS scope matching scopePattern.
  */
@@ -242,8 +274,25 @@ function createStubbedA11yEnvironment() {
       },
       dispatchEvent(evt) {
         evt.target = evt.target || el;
-        evt.currentTarget = el;
-        for (const fn of [...(listeners.get(evt.type) || [])]) fn(evt);
+        let stopped = false;
+        if (typeof evt.stopPropagation !== "function") {
+          evt.stopPropagation = () => {
+            stopped = true;
+          };
+        } else {
+          const origStop = evt.stopPropagation;
+          evt.stopPropagation = () => {
+            stopped = true;
+            origStop();
+          };
+        }
+        let cur = el;
+        while (cur) {
+          evt.currentTarget = cur;
+          for (const fn of [...(cur.listeners.get(evt.type) || [])]) fn(evt);
+          if (!evt.bubbles || stopped) break;
+          cur = cur.parentElement;
+        }
         return !evt.defaultPrevented;
       },
       closest(sel) {
@@ -305,11 +354,18 @@ function createStubbedA11yEnvironment() {
       },
       set(v) {
         innerHtmlVal = String(v ?? "");
-        for (const c of el._children || []) {
-          if (!c.id) c.isConnected = false;
-          c.parentElement = null;
-        }
-        el._children = [];
+        const detachTree = (node) => {
+          for (const c of node._children || []) {
+            c.isConnected = false;
+            c.parentElement = null;
+            if (c.id && elements.get(c.id) === c) {
+              elements.delete(c.id);
+            }
+            detachTree(c);
+          }
+          node._children = [];
+        };
+        detachTree(el);
 
         if (el._renderedTriggerKeys) {
           for (const oldKey of el._renderedTriggerKeys) {
@@ -340,7 +396,7 @@ function createStubbedA11yEnvironment() {
 
           const idMatch = attrStr.match(/\bid="([^"]+)"/i);
           const nodeId = idMatch ? idMatch[1] : "";
-          const childEl = nodeId ? (elements.get(nodeId) || makeElement(nodeId, tagNameRaw)) : makeElement("", tagNameRaw);
+          const childEl = makeElement(nodeId, tagNameRaw);
           childEl.tagName = tagUpper;
           childEl.isConnected = true;
           childEl._children = [];
@@ -349,8 +405,13 @@ function createStubbedA11yEnvironment() {
               childEl.classList.remove(cls);
             }
           }
-          childEl.disabled = /\bdisabled\b/i.test(attrStr);
-          if (/\bchecked\b/i.test(attrStr)) childEl.checked = true;
+          const bareAttrs = attrStr.replace(/([a-z0-9-]+)\s*=\s*(?:"[^"]*"|'[^']*')/gi, " ");
+          childEl.disabled =
+            /\bdisabled\b/i.test(bareAttrs) ||
+            /\bdisabled\s*=\s*(?:"(?:disabled|true|)"|'(?:disabled|true|)')/i.test(attrStr);
+          childEl.checked =
+            /\bchecked\b/i.test(bareAttrs) ||
+            /\bchecked\s*=\s*(?:"(?:checked|true|)"|'(?:checked|true|)')/i.test(attrStr);
 
           for (const attr of attrStr.matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
             const attrName = attr[1];
@@ -466,7 +527,10 @@ function createStubbedA11yEnvironment() {
       hidden: false,
       visibilityState: "visible",
       activeElement: null,
-      getElementById: (id) => elements.get(id) || makeElement(id, "div"),
+      getElementById: (id) => {
+        const found = elements.get(id);
+        return found && found.isConnected !== false ? found : null;
+      },
       createElement: (tag) => makeElement(`elem_${Math.random().toString(36).slice(2)}`, tag),
       querySelectorAll: (sel) => {
         if (sel === ".tab-btn") return tabBtns;
@@ -587,24 +651,15 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
 
   describe("AD-2: ARIA role=tablist/tab/tabpanel + aria-selected + arrow-key navigation", () => {
     it("declares landmark role='banner' on top-bar and role='main' on main-scroll", () => {
-      assert.match(
-        PANEL_HTML,
-        /<header[^>]*class="[^"]*top-bar[^"]*"[^>]*role="banner"/,
-        "Header must declare role='banner' landmark"
-      );
-      assert.match(
-        PANEL_HTML,
-        /<main[^>]*class="[^"]*main-scroll[^"]*"[^>]*role="main"/,
-        "Main must declare role='main' landmark"
-      );
+      assertTagAttributes(PANEL_HTML, "header", "class", /\btop-bar\b/, { role: "banner" });
+      assertTagAttributes(PANEL_HTML, "main", "class", /\bmain-scroll\b/, { role: "main" });
     });
 
     it("declares role='tablist' with aria-label on navigation container", () => {
-      assert.match(
-        PANEL_HTML,
-        /<nav[^>]*id="tabsNav"[^>]*role="tablist"[^>]*aria-label="[^"]+"/i,
-        "tabsNav must declare role='tablist' with descriptive aria-label"
-      );
+      assertTagAttributes(PANEL_HTML, "nav", "id", "tabsNav", {
+        role: "tablist",
+        "aria-label": /.+/
+      });
     });
 
     it("declares role='tab', aria-selected, aria-controls, aria-describedby, and roving tabindex on all 3 tabs", () => {
@@ -615,11 +670,14 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
       ];
 
       for (const t of tabs) {
-        const regex = new RegExp(
-          `<button[^>]*id="${t.id}"[^>]*role="tab"[^>]*aria-selected="${t.selected}"[^>]*aria-controls="${t.controls}"[^>]*aria-describedby="${t.describedby}"[^>]*tabindex="${t.tabindex}"[^>]*data-tab="${t.tab}"`,
-          "i"
-        );
-        assert.match(PANEL_HTML, regex, `Tab button ${t.id} must declare complete ARIA tab semantics`);
+        assertTagAttributes(PANEL_HTML, "button", "id", t.id, {
+          role: "tab",
+          "aria-selected": t.selected,
+          "aria-controls": t.controls,
+          "aria-describedby": t.describedby,
+          tabindex: t.tabindex,
+          "data-tab": t.tab
+        });
       }
     });
 
@@ -631,11 +689,11 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
       ];
 
       for (const s of sections) {
-        const regex = new RegExp(
-          `<section[^>]*id="${s.id}"[^>]*role="tabpanel"[^>]*aria-labelledby="${s.labelledby}"[^>]*tabindex="0"`,
-          "i"
-        );
-        assert.match(PANEL_HTML, regex, `Section ${s.id} must declare role='tabpanel', tabindex='0', and aria-labelledby`);
+        assertTagAttributes(PANEL_HTML, "section", "id", s.id, {
+          role: "tabpanel",
+          "aria-labelledby": s.labelledby,
+          tabindex: "0"
+        });
       }
     });
 
@@ -722,11 +780,11 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
 
   describe("AD-3: #toastBanner role=status/aria-live (polite, errors assertive)", () => {
     it("declares role='status', aria-live='polite', and aria-atomic='true' in initial markup", () => {
-      assert.match(
-        PANEL_HTML,
-        /<div[^>]*id="toastBanner"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/,
-        "toastBanner must declare role='status', aria-live='polite', aria-atomic='true'"
-      );
+      assertTagAttributes(PANEL_HTML, "div", "id", "toastBanner", {
+        role: "status",
+        "aria-live": "polite",
+        "aria-atomic": "true"
+      });
     });
 
     it("announces normal status messages with polite priority", () => {
@@ -800,30 +858,57 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
     });
 
     it("associates recommendation Action Window command textarea and model select with <label> via for/id (RD-9)", () => {
-      assert.match(
-        PANEL_HTML,
-        /<label\s+class="cmd-label"\s+for="overlay-rec-cmd">[\s\S]*?<\/label>\s*<textarea\s+class="cmd-textarea"\s+id="overlay-rec-cmd"/i,
-        "Work Action Window cmd-textarea (#overlay-rec-cmd) must be preceded by an associated label with for/id"
-      );
-      assert.match(
-        PANEL_HTML,
-        /<label\s+class="label-caps"\s+for="overlay-rec-model"[^>]*>[\s\S]*?<\/label>\s*<select\s+class="model-select"\s+id="overlay-rec-model"/i,
-        "Work Action Window model-select (#overlay-rec-model) must be preceded by an associated label with for/id"
-      );
+      const env = createStubbedA11yEnvironment();
+      const hooks = env.getTestHooks();
+      hooks.renderWorkspaceState({
+        projectName: "Label Assoc Test",
+        metrics: { totalEpics: 0, totalStories: 0, smartDoneStories: 0, smartOverallPct: 0 },
+        recommendations: [
+          {
+            title: "Task 1",
+            plainTitle: "First task",
+            plainSummary: "Summary",
+            skill: "/bmad-build",
+            fullCommand: '/bmad-build "Task 1"'
+          }
+        ]
+      });
+      hooks.openOverlay({ kind: "action", targetType: "recommendation", targetKey: "rec:/bmad-build:Task 1" });
+      const overlayBody = env.elements.get("overlayBody");
+      assert.ok(overlayBody.querySelector('label[for="overlay-rec-cmd"]'));
+      assert.ok(overlayBody.querySelector('textarea#overlay-rec-cmd'));
+      assert.ok(overlayBody.querySelector('label[for="overlay-rec-model"]'));
+      assert.ok(overlayBody.querySelector('select#overlay-rec-model'));
+      hooks.closeOverlay();
     });
 
     it("associates per-task queue assigned model and review gate <label>s with controls via for/id", () => {
-      assert.match(
-        PANEL_HTML,
-        /<label\s+for="q-model-\$\{idx\}"[^>]*>Assigned AI Model for this Task:<\/label>\s*<select\s+class="model-select"\s+id="q-model-\$\{idx\}"/i,
-        "Queue task item assigned model select must have associated label with for/id"
-      );
-
-      assert.match(
-        PANEL_HTML,
-        /<label\s+for="q-review-\$\{idx\}"[^>]*>Review & Token Gate:<\/label>\s*<select\s+class="model-select"\s+id="q-review-\$\{idx\}"/i,
-        "Queue task item review gate select must have associated label with for/id"
-      );
+      const env = createStubbedA11yEnvironment();
+      const hooks = env.getTestHooks();
+      hooks.renderWorkspaceState({
+        projectName: "Queue Label Assoc Test",
+        metrics: { totalEpics: 0, totalStories: 0, smartDoneStories: 0, smartOverallPct: 0 },
+        taskQueue: {
+          status: "idle",
+          executionMode: "separate-sessions",
+          counts: { total: 1, running: 0, queued: 1, done: 0, failed: 0, progressPct: 0 },
+          items: [
+            {
+              id: "q-lbl-1",
+              title: "Queued Task",
+              status: "queued",
+              model: "",
+              reviewMode: "none",
+              effectivePrompt: '/bmad-build "Q"'
+            }
+          ]
+        }
+      });
+      const list = env.elements.get("queueItemsList");
+      assert.ok(list.querySelector('label[for="q-model-0"]'));
+      assert.ok(list.querySelector('select#q-model-0'));
+      assert.ok(list.querySelector('label[for="q-review-0"]'));
+      assert.ok(list.querySelector('select#q-review-0'));
     });
 
     it("provides accessible aria-label attributes on filter inputs and selects", () => {
@@ -1147,11 +1232,12 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
     });
 
     it("refines progressbar ARIA, paused queue controls, honest Queue Epic states, and filter-clear buttons", () => {
-      assert.match(
-        PANEL_HTML,
-        /<div[^>]*id="progressBarTrack"[^>]*role="progressbar"[^>]*aria-labelledby="progressHeadline"[^>]*aria-valuemin="0"[^>]*aria-valuemax="100"/,
-        "Global progress bar track must declare role='progressbar' and ARIA bounds"
-      );
+      assertTagAttributes(PANEL_HTML, "div", "id", "progressBarTrack", {
+        role: "progressbar",
+        "aria-labelledby": "progressHeadline",
+        "aria-valuemin": "0",
+        "aria-valuemax": "100"
+      });
       assert.match(
         styleText,
         /\.art-chip-group\s*\{[\s\S]*?max-width:\s*100%/,
@@ -1240,11 +1326,13 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
       assert.equal(extractCssVar(styleText, rootScope, "--accent-soft"), "#74a9c914");
       assert.equal(extractCssVar(styleText, lightScope, "--accent-soft"), "#28627c1a");
 
-      // RD-1/RD-6/RD-7: the four reserved overlay roles complete the closed ramp (consumed by Story 3+).
-      assert.match(styleText, /--overlay-title-size:\s*16px/);
-      assert.match(styleText, /--overlay-body-size:\s*15px/);
-      assert.match(styleText, /--overlay-command-size:\s*14\.5px/);
-      assert.match(styleText, /--overlay-meta-size:\s*13\.5px/);
+      // RD-1/RD-6/RD-7: Work hero + larger overlay reading roles.
+      assert.match(styleText, /--focus-hero-size:\s*15px/);
+      assert.match(styleText, /--overlay-title-size:\s*19px/);
+      assert.match(styleText, /--overlay-body-size:\s*16\.5px/);
+      assert.match(styleText, /--overlay-command-size:\s*15\.5px/);
+      assert.match(styleText, /--overlay-meta-size:\s*14\.5px/);
+      assert.match(styleText, /--overlay-control-size:\s*13\.5px/);
     });
 
     it("routes the brand badge, primary button and chip-open hover labels through var(--on-primary)", () => {
@@ -1273,15 +1361,15 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
       );
     });
 
-    it("keeps every CSS font-size inside the closed ramp {16, 15, 14.5, 14, 13.5, 13, 12.5, 12}px with nothing below 12px (RD-1/RD-6)", () => {
-      const allowed = new Set([16, 15, 14.5, 14, 13.5, 13, 12.5, 12]);
+    it("keeps every CSS font-size inside the closed ramp {19, 16.5, 15.5, 15, 14.5, 14, 13.5, 13, 12.5, 12}px with nothing below 12px (RD-1/RD-6)", () => {
+      const allowed = new Set([19, 16.5, 15.5, 15, 14.5, 14, 13.5, 13, 12.5, 12]);
       const seen = new Map();
       for (const match of styleText.matchAll(/font-size\s*:\s*([\d.]+)px/g)) {
         const value = Number.parseFloat(match[1]);
         seen.set(value, (seen.get(value) || 0) + 1);
         assert.ok(
           allowed.has(value),
-          `font-size ${value}px is outside the closed ramp (allowed: 16, 15, 14.5, 14, 13.5, 13, 12.5, 12)`
+          `font-size ${value}px is outside the closed ramp (allowed: 19, 16.5, 15.5, 15, 14.5, 14, 13.5, 13, 12.5, 12)`
         );
         assert.ok(value >= 12, `font-size ${value}px is below the 12px panel floor (RD-6)`);
       }
@@ -1323,13 +1411,18 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
       );
       assert.match(
         PANEL_HTML,
+        /<div[^>]*class="[^"]*focus-hero-nav[^"]*"[^>]*id="currentFocusNav"[\s\S]*?<button[^>]*type="button"[^>]*id="btnFocusPrev"[^>]*aria-label="[^"]+"[\s\S]*?<span[^>]*id="currentFocusCounter"[\s\S]*?<button[^>]*type="button"[^>]*id="btnFocusNext"[^>]*aria-label="[^"]+"/,
+        "Work hero must declare native #btnFocusPrev / #btnFocusNext navigation buttons and #currentFocusCounter"
+      );
+      assert.match(
+        PANEL_HTML,
         /<div[^>]*id="workTabHeading"[^>]*>🚀 What to do next<\/div>/,
         "Work tab heading must read '🚀 What to do next' (RD-3)"
       );
       assert.match(
         styleText,
-        /\.focus-hero-text\s*\{[\s\S]*?font-size:\s*var\(--overlay-body-size\)/,
-        ".focus-hero-text must use var(--overlay-body-size) (15px)"
+        /\.focus-hero-text\s*\{[\s\S]*?font-size:\s*var\(--focus-hero-size\)/,
+        ".focus-hero-text must use var(--focus-hero-size) (15px)"
       );
       assert.match(
         styleText,
@@ -1884,25 +1977,19 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
     });
 
     it("verifies static + rendered #overlayLayer dialog ARIA, overlay <label for> associations, ⤢ aria-labels, and RD-8 disclosure collapse round-trips with neutral .btn weight", () => {
-      // Static dialog + close button + expand aria-label checks
-      assert.match(
-        PANEL_HTML,
-        /<div[^>]*id="overlayLayer"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-labelledby="overlayTitle"[^>]*aria-hidden="true"[^>]*style="display:\s*none;"/i
-      );
+      // Static dialog + close button + expand aria-label checks (order-independent)
+      assertTagAttributes(PANEL_HTML, "div", "id", "overlayLayer", {
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-labelledby": "overlayTitle",
+        "aria-hidden": "true",
+        style: /^display:\s*none;?$/i
+      });
       assert.match(PANEL_HTML, /<div[^>]*id="overlayTitle"[^>]*>Focus View<\/div>/);
-      assert.match(PANEL_HTML, /<button[^>]*id="overlayCloseBtn"[^>]*aria-label="Close overlay"/);
-      assert.match(PANEL_HTML, /<button[^>]*id="btnExpandInsights"[^>]*aria-label="Expand AI notes in Focus View"/);
-      assert.match(PANEL_HTML, /<button[^>]*id="btnExpandReconciliationDiff"[^>]*aria-label="Expand reconciliation diff in Focus View"/);
-      assert.match(PANEL_HTML, /<button[^>]*id="btnExpandArtifactPreview"[^>]*aria-label="Expand artifact preview in Focus View"/);
-
-      // Static overlay label associations for Queue and Story Focus Views
-      for (const id of ["overlay-q-model", "overlay-q-review", "overlay-q-prompt", "overlay-story-cmd", "overlay-story-model"]) {
-        assert.match(
-          PANEL_HTML,
-          new RegExp(`<label[^>]*for="${id}"[^>]*>[\\s\\S]*?<\\/label>[\\s\\S]*?id="${id}"`, "i"),
-          `Overlay control #${id} must have an associated <label for="${id}">`
-        );
-      }
+      assertTagAttributes(PANEL_HTML, "button", "id", "overlayCloseBtn", { "aria-label": "Close overlay" });
+      assertTagAttributes(PANEL_HTML, "button", "id", "btnExpandInsights", { "aria-label": "Expand AI notes in Focus View" });
+      assertTagAttributes(PANEL_HTML, "button", "id", "btnExpandReconciliationDiff", { "aria-label": "Expand reconciliation diff in Focus View" });
+      assertTagAttributes(PANEL_HTML, "button", "id", "btnExpandArtifactPreview", { "aria-label": "Expand artifact preview in Focus View" });
 
       // RD-8: disclosure buttons never escalate visual weight on aria-expanded="true"
       assert.doesNotMatch(
@@ -2068,11 +2155,12 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
 
     it("verifies static + rendered AD-17 §3 interactive-descendant click guard across direct and nested targets", () => {
       const scriptText = extractInlineScript(PANEL_HTML);
-      assert.match(
-        scriptText,
-        /INTERACTIVE_DESCENDANT_SELECTOR\s*=\s*['"]button,\s*a,\s*input,\s*select,\s*textarea,\s*label,\s*\[role="tab"\],\s*\.status-pill,\s*\.pill['"]/,
-        "INTERACTIVE_DESCENDANT_SELECTOR must enumerate all AD-17 §3 interactive descendant selectors"
-      );
+      const selectorMatch = scriptText.match(/INTERACTIVE_DESCENDANT_SELECTOR\s*=\s*(['"])([\s\S]*?)\1/);
+      assert.ok(selectorMatch, "INTERACTIVE_DESCENDANT_SELECTOR must be defined");
+      const selectorTokens = new Set(selectorMatch[2].split(",").map((s) => s.trim()));
+      for (const expectedTok of ["button", "a", "input", "select", "textarea", "label", '[role="tab"]', ".status-pill", ".pill"]) {
+        assert.ok(selectorTokens.has(expectedTok), `INTERACTIVE_DESCENDANT_SELECTOR must include ${expectedTok}`);
+      }
       assert.match(
         scriptText,
         /function bindFocusTriggers[\s\S]*?if\s*\(isInteractiveDescendantClick\(e,\s*el\)\)\s*return;/,
@@ -2290,6 +2378,52 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
           `${name} decorative --border (${border}) / --bg-primary (${bgPrimary}) = ${borderRatio.toFixed(2)}:1 (expected < 3.0:1 decorative)`
         );
       }
+    });
+  });
+
+  describe("Story 8.7: Refactor sweep a11y checks (rec-card expand button, bubbling stub & clean attribute checks)", () => {
+    it("uses tabindex='-1' on Work rec-card with a dedicated #rec-expand-* ⤢ <button>, supports event bubbling, and keeps stub getElementById/innerHTML faithful", () => {
+      const env = createStubbedA11yEnvironment();
+      const hooks = env.getTestHooks();
+
+      assert.equal(env.sandbox.document.getElementById("rec-cmd-0"), null);
+      assert.equal(env.sandbox.document.getElementById("missing-id-xyz"), null);
+
+      hooks.renderWorkspaceState({
+        projectName: "Story 8.7 A11y",
+        metrics: { totalEpics: 0, totalStories: 0, smartDoneStories: 0, smartOverallPct: 0 },
+        recommendations: [
+          {
+            title: "Task 1",
+            plainTitle: "First accessible task",
+            plainSummary: "Summary",
+            skill: "/bmad-build",
+            fullCommand: '/bmad-build "Task 1"'
+          }
+        ]
+      });
+
+      const card0 = env.elements.get("rec-card-0");
+      const expand0 = env.elements.get("rec-expand-0");
+      assert.equal(card0.getAttribute("tabindex"), "-1", "rec-card must not be a keyboard-focusable div wrapping interactive controls");
+      assert.equal(expand0.tagName, "BUTTON");
+      assert.match(expand0.getAttribute("aria-label") || "", /Focus View/i);
+
+      expand0.dispatchEvent({ type: "click", target: expand0, bubbles: true });
+      assert.equal(hooks.isOverlayOpen(), true);
+      hooks.closeOverlay();
+      assert.equal(env.getActiveElement()?.id, "rec-expand-0", "Closing Action Window opened via ⤢ must restore focus to #rec-expand-0");
+
+      // Verify bubbling works in a11y stub
+      const parent = env.makeElement("a11y-bubble-parent", "DIV");
+      const child = env.makeElement("a11y-bubble-child", "SPAN");
+      parent.appendChild(child);
+      let bubbled = false;
+      parent.addEventListener("click", () => {
+        bubbled = true;
+      });
+      child.dispatchEvent({ type: "click", bubbles: true });
+      assert.equal(bubbled, true, "dispatchEvent must bubble to parentElement in a11y stub");
     });
   });
 

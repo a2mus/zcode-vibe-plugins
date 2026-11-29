@@ -726,7 +726,7 @@ async function processLine(line) {
         },
         serverInfo: {
           name: "bmad-companion",
-          version: "0.5.4"
+          version: "0.6.0"
         }
       });
       return;

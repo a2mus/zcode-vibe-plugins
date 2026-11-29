@@ -2,15 +2,18 @@ import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import vm from "node:vm";
 
 import {
+  containsBmadJargon,
   openWorkspaceArtifactExternally,
   prepareNewSession,
   scanBmadWorkspace
 } from "../scripts/bmad-engine.mjs";
 import {
   PANEL_HTML_PATH,
+  REPO_ROOT,
   assertSingleJsonObjectStdout,
   assertStrictJsonRpcStdout,
   createTempWorkspaceTracker,
@@ -83,7 +86,8 @@ function parseAttributes(rawAttrs = "") {
 
 /**
  * Zero-eval DOM harness for assets/panel.html wired to real MCP stdio tool calls
- * for bmad_get_state and an injectable prepareNewSession bridge for UJ-1 launch.
+ * (bmad_get_state, bmad_queue_manage, bmad_inspect_artifact, bmad_reconcile_trackers)
+ * and an injectable prepareNewSession bridge for clean-session launch tests.
  */
 function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
   const elements = new Map();
@@ -101,8 +105,136 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
   let autoRespondGetState = true;
   let lastMcpState = null;
 
+  const VOID_TAGS = new Set([
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"
+  ]);
+
+  function unescapeAttr(v) {
+    return String(v || "").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+
+  function decodeHtmlEntities(s) {
+    return String(s || "")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, "&");
+  }
+
+  function splitSelectorList(sel) {
+    const parts = [];
+    let cur = "";
+    let bracketDepth = 0;
+    let quoteChar = "";
+    for (let i = 0; i < sel.length; i++) {
+      const ch = sel[i];
+      if (quoteChar) {
+        cur += ch;
+        if (ch === quoteChar && sel[i - 1] !== "\\") quoteChar = "";
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quoteChar = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === "[") bracketDepth++;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+      else if (ch === "," && bracketDepth === 0) {
+        if (cur.trim()) parts.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return parts;
+  }
+
+  function matchesSingleSelector(node, rawSel) {
+    if (!node || !rawSel) return false;
+    let sel = rawSel.trim();
+    if (!sel) return false;
+
+    const notClauses = [];
+    sel = sel.replace(/:not\(([^)]+)\)/g, (_, inner) => {
+      notClauses.push(inner.trim());
+      return "";
+    });
+    for (const nc of notClauses) {
+      if (matchesSingleSelector(node, nc)) return false;
+    }
+
+    let rest = sel.trim();
+    const tagMatch = rest.match(/^([a-z0-9-]+)/i);
+    if (tagMatch) {
+      if (node.tagName !== tagMatch[1].toUpperCase()) return false;
+      rest = rest.slice(tagMatch[1].length);
+    }
+
+    while (rest.length > 0) {
+      if (rest[0] === "#") {
+        const m = rest.match(/^#([a-z0-9_-]+)/i);
+        if (!m || node.id !== m[1]) return false;
+        rest = rest.slice(m[0].length);
+      } else if (rest[0] === ".") {
+        const m = rest.match(/^\.([a-z0-9_-]+)/i);
+        if (!m || !node.classList?.contains(m[1])) return false;
+        rest = rest.slice(m[0].length);
+      } else if (rest[0] === "[") {
+        const eqMatch =
+          rest.match(/^\[([a-z0-9_-]+)="((?:\\.|[^"\\])*)"\]/i) ||
+          rest.match(/^\[([a-z0-9_-]+)='((?:\\.|[^'\\])*)'\]/i);
+        if (eqMatch) {
+          const expected = unescapeAttr(eqMatch[2]);
+          if (node.getAttribute?.(eqMatch[1]) !== expected) return false;
+          rest = rest.slice(eqMatch[0].length);
+          continue;
+        }
+        const bareEqMatch = rest.match(/^\[([a-z0-9_-]+)=([^\]]+)\]/i);
+        if (bareEqMatch) {
+          if (node.getAttribute?.(bareEqMatch[1]) !== bareEqMatch[2].trim()) return false;
+          rest = rest.slice(bareEqMatch[0].length);
+          continue;
+        }
+        const presMatch = rest.match(/^\[([a-z0-9_-]+)\]/i);
+        if (presMatch) {
+          const attrName = presMatch[1];
+          if (attrName === "disabled") {
+            if (!node.disabled && !node.hasAttribute?.("disabled")) return false;
+          } else if (!node.hasAttribute?.(attrName)) {
+            return false;
+          }
+          rest = rest.slice(presMatch[0].length);
+          continue;
+        }
+        return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function matchesSelector(node, sel) {
+    if (!node || !sel || typeof sel !== "string") return false;
+    return splitSelectorList(sel).some((part) => matchesSingleSelector(node, part));
+  }
+
+  function classSetFor(target) {
+    return (target.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+  }
+
+  function classSetClear(target, attrStr) {
+    if (/\bclass="/i.test(attrStr)) {
+      for (const cls of [...classSetFor(target)]) {
+        target.classList.remove(cls);
+      }
+    }
+  }
+
   function makeElement(id, tagName = "div") {
-    const existing = elements.get(id);
+    const existing = id ? elements.get(id) : null;
     if (existing) {
       if (tagName !== "div" && existing.tagName === "DIV") {
         existing.tagName = tagName.toUpperCase();
@@ -117,16 +249,18 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
     let textContentVal = "";
     let valVal = "";
     let innerHtmlSetCount = 0;
-    let actionButtons = [];
-    let checkboxes = [];
 
     const el = {
       id,
       tagName: tagName.toUpperCase(),
+      isConnected: true,
+      disabled: false,
+      checked: false,
+      parentElement: null,
+      _children: [],
       style: { width: "", display: "" },
       listeners,
       attributes,
-      checked: false,
       classList: {
         add(...cls) {
           cls.forEach((c) => classSet.add(c));
@@ -153,6 +287,7 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
       },
       setAttribute(k, v) {
         attributes.set(k, String(v));
+        if (k === "disabled") el.disabled = true;
       },
       getAttribute(k) {
         return attributes.has(k) ? attributes.get(k) : null;
@@ -162,6 +297,7 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
       },
       removeAttribute(k) {
         attributes.delete(k);
+        if (k === "disabled") el.disabled = false;
       },
       addEventListener(type, fn) {
         if (!listeners.has(type)) listeners.set(type, []);
@@ -176,16 +312,36 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
       },
       dispatchEvent(evt) {
         evt.target = evt.target || el;
-        evt.currentTarget = el;
-        for (const fn of listeners.get(evt.type) || []) fn(evt);
+        let stopped = false;
+        if (typeof evt.stopPropagation !== "function") {
+          evt.stopPropagation = () => {
+            stopped = true;
+          };
+        } else {
+          const origStop = evt.stopPropagation;
+          evt.stopPropagation = () => {
+            stopped = true;
+            origStop();
+          };
+        }
+        let cur = el;
+        while (cur) {
+          evt.currentTarget = cur;
+          for (const fn of [...(cur.listeners.get(evt.type) || [])]) fn(evt);
+          if (!evt.bubbles || stopped) break;
+          cur = cur.parentElement;
+        }
         if (evt.type === "input" || evt.type === "change" || evt.type === "pointerdown" || evt.type === "keydown") {
           dispatchDocumentEvent(evt);
         }
         return !evt.defaultPrevented;
       },
       closest(sel) {
-        const targetTag = sel.toUpperCase();
-        if (this.tagName === targetTag) return this;
+        let cur = this;
+        while (cur) {
+          if (matchesSelector(cur, sel)) return cur;
+          cur = cur.parentElement;
+        }
         return null;
       },
       focus() {
@@ -199,15 +355,26 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
         dispatchDocumentEvent({ type: "focusout", target: el });
       },
       appendChild(child) {
+        if (child) {
+          child.parentElement = el;
+          el._children.push(child);
+        }
         return child;
       },
-      querySelectorAll(selector) {
-        if (selector === "button[data-action]") return actionButtons;
-        if (selector === "[data-rec-cb]") return checkboxes;
-        return [];
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const child of node._children || []) {
+            if (matchesSelector(child, sel)) out.push(child);
+            walk(child);
+          }
+        };
+        walk(el);
+        return out;
       },
-      querySelector() {
-        return null;
+      querySelector(sel) {
+        const list = el.querySelectorAll(sel);
+        return list.length ? list[0] : null;
       }
     };
 
@@ -236,49 +403,119 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
       set(v) {
         innerHtmlVal = String(v ?? "");
         innerHtmlSetCount++;
-        actionButtons = [];
-        checkboxes = [];
 
-        for (const match of innerHtmlVal.matchAll(/<([a-z0-9-]+)\s+([^>]*id="([^"]+)"[^>]*)>/gi)) {
-          const childEl = elements.get(match[3]) || makeElement(match[3], match[1]);
-          childEl.tagName = match[1].toUpperCase();
-          for (const [k, val] of parseAttributes(match[2])) {
-            childEl.setAttribute(k, val);
-            if (k === "class") {
-              val.split(/\s+/).filter(Boolean).forEach((c) => childEl.classList.add(c));
+        const detachTree = (node) => {
+          for (const c of node._children || []) {
+            c.isConnected = false;
+            c.parentElement = null;
+            if (c.id && elements.get(c.id) === c) {
+              elements.delete(c.id);
             }
+            detachTree(c);
+          }
+          node._children = [];
+        };
+        detachTree(el);
+
+        if (el._renderedTriggerKeys) {
+          for (const oldKey of el._renderedTriggerKeys) {
+            const prevTrig = elements.get(oldKey);
+            if (prevTrig && !prevTrig.id) prevTrig.isConnected = false;
+            elements.delete(oldKey);
+          }
+        }
+        el._renderedTriggerKeys = [];
+
+        const stack = [el];
+        const cleanMarkup = innerHtmlVal.replace(/<!--[\s\S]*?-->/g, "");
+        for (const tagMatch of cleanMarkup.matchAll(/<(\/?)([a-z0-9-]+)([^>]*)>/gi)) {
+          const isClosing = tagMatch[1] === "/";
+          const tagNameRaw = tagMatch[2];
+          const tagUpper = tagNameRaw.toUpperCase();
+          const attrStr = tagMatch[3] || "";
+
+          if (isClosing) {
+            for (let i = stack.length - 1; i >= 1; i--) {
+              if (stack[i].tagName === tagUpper) {
+                stack.length = i;
+                break;
+              }
+            }
+            continue;
+          }
+
+          const idMatch = attrStr.match(/\bid="([^"]+)"/i);
+          const nodeId = idMatch ? idMatch[1] : "";
+          const childEl = makeElement(nodeId, tagNameRaw);
+          childEl.tagName = tagUpper;
+          childEl.isConnected = true;
+          childEl._children = [];
+
+          if (nodeId) {
+            classSetClear(childEl, attrStr);
+          }
+          const bareAttrs = attrStr.replace(/([a-z0-9-]+)\s*=\s*(?:"[^"]*"|'[^']*')/gi, " ");
+          childEl.disabled =
+            /\bdisabled\b/i.test(bareAttrs) ||
+            /\bdisabled\s*=\s*(?:"(?:disabled|true|)"|'(?:disabled|true|)')/i.test(attrStr);
+          childEl.checked =
+            /\bchecked\b/i.test(bareAttrs) ||
+            /\bchecked\s*=\s*(?:"(?:checked|true|)"|'(?:checked|true|)')/i.test(attrStr);
+
+          for (const attr of attrStr.matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
+            const attrName = attr[1];
+            const attrVal = decodeHtmlEntities(attr[2]);
+            childEl.setAttribute(attrName, attrVal);
+            if (attrName === "class") {
+              attrVal.split(/\s+/).filter(Boolean).forEach((c) => childEl.classList.add(c));
+            }
+            if (attrName === "style") {
+              const dispMatch = attrVal.match(/(?:^|;)\s*display\s*:\s*([^;]+)/i);
+              if (dispMatch) childEl.style.display = dispMatch[1].trim();
+            }
+          }
+
+          const parent = stack[stack.length - 1];
+          childEl.parentElement = parent;
+          parent._children.push(childEl);
+
+          const trigVal = childEl.getAttribute("data-overlay-trigger");
+          if (trigVal !== null) {
+            const trigKey = `trigger:${trigVal}`;
+            elements.set(trigKey, childEl);
+            el._renderedTriggerKeys.push(trigKey);
+          }
+          const expVal = childEl.getAttribute("data-focus-expand");
+          if (expVal !== null) {
+            const expKey = `expand:${expVal}`;
+            elements.set(expKey, childEl);
+            el._renderedTriggerKeys.push(expKey);
+          }
+
+          const selfClosing = attrStr.trim().endsWith("/") || VOID_TAGS.has(tagNameRaw.toLowerCase());
+          if (!selfClosing) {
+            stack.push(childEl);
+          }
+        }
+
+        for (const textMatch of innerHtmlVal.matchAll(/<([a-z0-9-]+)\s+[^>]*id="([^"]+)"[^>]*>([^<]*)<\/\1>/gi)) {
+          const targetEl = elements.get(textMatch[2]);
+          if (targetEl && targetEl.tagName !== "TEXTAREA") {
+            targetEl.textContent = decodeHtmlEntities(textMatch[3]).trim();
           }
         }
         for (const taMatch of innerHtmlVal.matchAll(/<textarea\s+[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/gi)) {
           const taEl = elements.get(taMatch[1]) || makeElement(taMatch[1], "TEXTAREA");
           taEl.tagName = "TEXTAREA";
-          taEl.value = taMatch[2]
-            .replace(/&lt;/g, "<")
-            .replace(/&gt;/g, ">")
-            .replace(/&quot;/g, '"')
-            .replace(/&amp;/g, "&");
+          taEl.value = decodeHtmlEntities(taMatch[2]);
         }
         for (const selMatch of innerHtmlVal.matchAll(/<select\s+[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/gi)) {
           const selEl = elements.get(selMatch[1]) || makeElement(selMatch[1], "SELECT");
           selEl.tagName = "SELECT";
           const optMatch = selMatch[2].match(/<option\s+[^>]*value="([^"]*)"[^>]*selected/i);
           if (optMatch) {
-            selEl.value = optMatch[1];
+            selEl.value = decodeHtmlEntities(optMatch[1]);
           }
-        }
-        for (const btnMatch of innerHtmlVal.matchAll(/<button\s+([^>]*data-action="([^"]+)"[^>]*)>/gi)) {
-          const btn = makeElement("", "BUTTON");
-          for (const [k, val] of parseAttributes(btnMatch[1])) {
-            btn.setAttribute(k, val);
-          }
-          actionButtons.push(btn);
-        }
-        for (const cbMatch of innerHtmlVal.matchAll(/<input\s+([^>]*data-rec-cb="([^"]+)"[^>]*)>/gi)) {
-          const cb = makeElement("", "INPUT");
-          for (const [k, val] of parseAttributes(cbMatch[1])) {
-            cb.setAttribute(k, val);
-          }
-          checkboxes.push(cb);
         }
       }
     });
@@ -300,12 +537,17 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
   const body = makeElement("__body__", "body");
 
   const panelMarkup = PANEL_HTML.replace(/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/gi, "");
-  for (const match of panelMarkup.matchAll(/<([a-z0-9-]+)\s+([^>]*id="([^"]+)"[^>]*)>/gi)) {
-    const el = elements.get(match[3]) || makeElement(match[3], match[1]);
-    for (const [k, val] of parseAttributes(match[2])) {
-      el.setAttribute(k, val);
-      if (k === "class") {
-        val.split(/\s+/).filter(Boolean).forEach((c) => el.classList.add(c));
+  const bodyMatch = panelMarkup.match(/<body[^>]*>([\s\S]*)<\/body>/i);
+  if (bodyMatch) {
+    body.innerHTML = bodyMatch[1];
+  } else {
+    for (const match of panelMarkup.matchAll(/<([a-z0-9-]+)\s+([^>]*id="([^"]+)"[^>]*)>/gi)) {
+      const el = elements.get(match[3]) || makeElement(match[3], match[1]);
+      for (const [k, val] of parseAttributes(match[2])) {
+        el.setAttribute(k, val);
+        if (k === "class") {
+          val.split(/\s+/).filter(Boolean).forEach((c) => el.classList.add(c));
+        }
       }
     }
   }
@@ -318,19 +560,28 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
 
   function dispatchWindowMessage(data) {
     for (const fn of windowListeners.get("message") || []) {
-      fn({ data });
+      fn({ data, source: sandbox.window.parent, origin: "https://zcode.local" });
     }
   }
 
-  async function fetchRealMcpState() {
+  async function callRealMcpTool(toolName, args = {}) {
     const mcpRes = await runMcpServer({
       workspaceRoot,
-      requests: [toolCall(1, "bmad_get_state", { refresh: true })]
+      requests: [toolCall(1, toolName, args)]
     });
     assertStrictJsonRpcStdout(mcpRes);
-    const state = mcpRes.responses[0].result.structuredContent;
-    lastMcpState = state;
-    return state;
+    const result = mcpRes.responses[0].result;
+    if (toolName === "bmad_get_state" && result?.structuredContent) {
+      lastMcpState = result.structuredContent;
+    } else if (toolName === "bmad_queue_manage" && result?.structuredContent) {
+      lastMcpState = result.structuredContent;
+    }
+    return result;
+  }
+
+  async function fetchRealMcpState() {
+    const result = await callRealMcpTool("bmad_get_state", { refresh: true });
+    return result.structuredContent;
   }
 
   const sandbox = {
@@ -359,10 +610,42 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
     document: {
       documentElement,
       body,
-      getElementById: (id) => elements.get(id) || makeElement(id, "div"),
+      getElementById: (id) => {
+        const found = elements.get(id);
+        return found && found.isConnected !== false ? found : null;
+      },
       createElement: (tag) => makeElement(`elem_${Math.random().toString(36).slice(2)}`, tag),
-      querySelectorAll: () => [],
-      querySelector: () => null,
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+      querySelector: (sel) => {
+        if (!sel || typeof sel !== "string") return null;
+        if (sel.startsWith("#")) {
+          const byId = elements.get(sel.slice(1));
+          return byId && byId.isConnected !== false ? byId : null;
+        }
+        const trigMatch = sel.match(/^\[data-overlay-trigger="((?:\\.|[^"\\])*)"\]$/);
+        if (trigMatch) {
+          const val = unescapeAttr(trigMatch[1]);
+          const trig = elements.get(`trigger:${val}`);
+          if (trig && trig.isConnected !== false) return trig;
+          for (const candidate of elements.values()) {
+            if (
+              candidate &&
+              candidate.isConnected !== false &&
+              typeof candidate.getAttribute === "function" &&
+              candidate.getAttribute("data-overlay-trigger") === val
+            ) {
+              return candidate;
+            }
+          }
+        }
+        const expMatch = sel.match(/^\[data-focus-expand="((?:\\.|[^"\\])*)"\]$/);
+        if (expMatch) {
+          const val = unescapeAttr(expMatch[1]);
+          const exp = elements.get(`expand:${val}`);
+          if (exp && exp.isConnected !== false) return exp;
+        }
+        return body.querySelector(sel);
+      },
       addEventListener: (type, fn) => {
         if (!documentListeners.has(type)) documentListeners.set(type, []);
         documentListeners.get(type).push(fn);
@@ -449,6 +732,26 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
                   result: { structuredContent }
                 });
               });
+            } else if (
+              toolName === "bmad_queue_manage" ||
+              toolName === "bmad_inspect_artifact" ||
+              toolName === "bmad_reconcile_trackers"
+            ) {
+              callRealMcpTool(toolName, msg.params?.arguments || {}).then((result) => {
+                if (result?.isError) {
+                  dispatchWindowMessage({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    error: { message: result.content?.[0]?.text || "MCP tool error" }
+                  });
+                } else {
+                  dispatchWindowMessage({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result
+                  });
+                }
+              });
             }
           }
         }
@@ -461,9 +764,11 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
 
   return {
     elements,
+    outboundMessages,
     intervalCallbacks,
     scheduledTimers,
     pendingStateResolvers,
+    getActiveElement: () => activeElement,
     getLastMcpState: () => lastMcpState,
     setAutoRespondGetState: (val) => {
       autoRespondGetState = Boolean(val);
@@ -473,6 +778,7 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
       assert.ok(resolver, "expected a pending bmad_get_state request");
       await resolver(overrideState);
     },
+    dispatchDocumentEvent,
     dispatchWindowMessage,
     flushTimers() {
       const toRun = scheduledTimers.splice(0, scheduledTimers.length);
@@ -553,10 +859,35 @@ function seedAuthEpicWorkspace({ includeExtraBacklogStories = 3 } = {}) {
   return ws;
 }
 
-describe("Closing end-to-end suite (Story 6.7 — UJ-1..UJ-4 & SM-1..SM-5)", () => {
+describe("Closing end-to-end suite (Flows 1-4, 6, 7 & 0.6.0 release sync)", () => {
   it("parses assets/panel.html inline script cleanly under zero-eval strict JS (C7)", () => {
     const inlineScript = extractInlineScript(PANEL_HTML);
     assert.doesNotThrow(() => new Function(inlineScript), "panel inline script must parse cleanly without eval");
+  });
+
+  it("0.6.0 release sync across plugin.json, marketplace.json, mcp-server.mjs, and panel.html", async () => {
+    const pluginJson = readJsonFile(join(REPO_ROOT, ".zcode-plugin", "plugin.json"));
+    const marketplaceJson = readJsonFile(resolve(REPO_ROOT, "..", "marketplace.json"));
+    const marketplaceEntry = (marketplaceJson.plugins || []).find((p) => p?.name === "bmad-companion");
+
+    assert.equal(pluginJson.version, "0.6.0");
+    assert.ok(marketplaceEntry, "bmad-companion entry must exist in ../marketplace.json");
+    assert.equal(marketplaceEntry.version, "0.6.0");
+
+    const ws = workspaces.create();
+    const mcpInit = await runMcpServer({
+      workspaceRoot: ws.root,
+      requests: [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } }]
+    });
+    assertStrictJsonRpcStdout(mcpInit);
+    assert.equal(mcpInit.responses[0].result.serverInfo.version, "0.6.0");
+
+    const panel = createLivePanelHarness({ workspaceRoot: ws.root, onPrepareNewSession: async () => ({}) });
+    await panel.waitForCondition(() => panel.getLastMcpState() !== null);
+
+    const initMsg = panel.outboundMessages.find((m) => m.method === "ui/initialize");
+    assert.equal(initMsg?.params?.appInfo?.version, "0.6.0");
+    assert.match(panel.elements.get("projectTitle")?.textContent || "", /BMAD Companion v0\.6\.0$/);
   });
 
   it("UJ-1 (SM-1, SM-2, SM-4): edit mid-poll + clean-session launch across hooks, MCP stdio, and panel", async () => {
@@ -624,72 +955,77 @@ describe("Closing end-to-end suite (Story 6.7 — UJ-1..UJ-4 & SM-1..SM-5)", () 
       }
     });
 
-    await panel.waitForCondition(() => panel.getLastMcpState() !== null && panel.elements.get("rec-cmd-0"));
+    await panel.waitForCondition(() => panel.getLastMcpState() !== null && panel.elements.get("rec-card-0"));
     const hooks = panel.getTestHooks();
     const initialScan = panel.getLastMcpState();
     assertContextualRecommendations(initialScan.recommendations, initialScan.availableModels);
 
-    // 4. Focus rec-cmd-0 textarea, edit prompt, and trigger a mid-flight 5s background poll (SM-2).
+    // 4. Open Action Window (#overlay-rec-cmd / #overlay-rec-model), edit prompt/model, and verify mid-flight 5s background poll + focusout guards (SM-2).
     const recListEl = panel.elements.get("recommendationsList");
-    const cmdTa = panel.elements.get("rec-cmd-0");
-    const modelSel = panel.elements.get("rec-model-0");
-    assert.ok(cmdTa && modelSel, "panel must render rec-cmd-0 and rec-model-0");
-
-    panel.setAutoRespondGetState(false);
-    const pollInterval = panel.intervalCallbacks.find((c) => c.delay === 5000);
-    assert.ok(pollInterval, "5000ms background poll interval must be registered");
-
-    // Start a mid-flight background poll first, then focus + edit before it resolves.
-    pollInterval.fn();
-    assert.equal(hooks.getIsRefreshing(), true, "background poll must enter isRefreshing lock");
+    const recKey0 = hooks.getRecOverrideKey(initialScan.recommendations[0]);
+    hooks.openOverlay({
+      kind: "action",
+      targetType: "recommendation",
+      targetKey: recKey0,
+      triggerEl: panel.elements.get("rec-card-0")
+    });
+    const cmdTa = panel.elements.get("overlay-rec-cmd");
+    const modelSel = panel.elements.get("overlay-rec-model");
+    assert.ok(cmdTa && modelSel, "Action Window must render #overlay-rec-cmd and #overlay-rec-model");
 
     const editedPrompt = `${cmdTa.value.replace(/"$/, "")} --constraint "Keep zero npm deps"`;
     const finalizedPrompt = `${editedPrompt}"`;
-    const rendersBeforeFocus = recListEl.innerHtmlSetCount;
-
     cmdTa.focus();
     cmdTa.value = finalizedPrompt;
     cmdTa.dispatchEvent({ type: "input", target: cmdTa });
-    assert.equal(hooks.isUserInteractingWithForm(), true, "SM-2: form guard must activate while textarea is focused");
 
-    // Resolve the in-flight MCP poll while user is actively typing.
-    await panel.resolveNextGetState();
-    await new Promise((r) => setTimeout(r, 20));
+    const chosenModel = "new-provider/claude-sonnet-5-5-high";
+    modelSel.dispatchEvent({ type: "pointerdown", target: modelSel });
+    assert.equal(hooks.isUserInteractingWithForm(), true, "SM-2: select pointerdown activates 15000ms guard");
+    modelSel.value = chosenModel;
+    modelSel.dispatchEvent({ type: "change", target: modelSel });
+    assert.equal(hooks.isUserInteractingWithForm(), true, "SM-2: open Action Window keeps form guard active");
 
-    assert.ok(hooks.getPendingWorkspaceState(), "SM-2: background poll payload must stash in pendingWorkspaceState");
-    assert.equal(
-      recListEl.innerHtmlSetCount,
-      rendersBeforeFocus,
-      "SM-2: DOM must not re-render while textarea has focus"
-    );
-    assert.equal(cmdTa.value, finalizedPrompt, "SM-2: active textarea edit must never be overwritten");
-
-    // Also test an inbound tool-result notification while focused.
+    // Inbound tool-result notification while Action Window is open stashes without clobbering edits.
+    const rendersBeforePoll = recListEl.innerHtmlSetCount;
     panel.dispatchWindowMessage({
       jsonrpc: "2.0",
       method: "ui/notifications/tool-result",
       params: { structuredContent: initialScan }
     });
-    assert.equal(recListEl.innerHtmlSetCount, rendersBeforeFocus, "SM-2: tool-result must stash while focused");
+    assert.ok(hooks.getPendingWorkspaceState(), "SM-2: tool-result must stash while Action Window is open");
+    assert.equal(recListEl.innerHtmlSetCount, rendersBeforePoll, "SM-2: background DOM must not re-render while overlay is open");
 
-    // Blur textarea -> deferred flush <= 100ms, preserving userEditedPrompts.
-    cmdTa.blur();
+    // Closing Action Window flushes stashed state and preserves drafts.
+    hooks.closeOverlay();
+    assert.equal(hooks.getPendingWorkspaceState(), null, "SM-2: pendingWorkspaceState must flush on closeOverlay");
+
+    // Also verify mid-flight 5s background poll stashes during #storySearch input focus and flushes <= 100ms on blur.
+    panel.setAutoRespondGetState(false);
+    const pollInterval = panel.intervalCallbacks.find((c) => c.delay === 5000);
+    assert.ok(pollInterval, "5000ms background poll interval must be registered");
+
+    pollInterval.fn();
+    assert.equal(hooks.getIsRefreshing(), true, "background poll must enter isRefreshing lock");
+
+    const searchInput = panel.elements.get("storySearch");
+    const rendersBeforeSearchFocus = recListEl.innerHtmlSetCount;
+    searchInput.focus();
+    assert.equal(hooks.isUserInteractingWithForm(), true, "SM-2: form guard must activate while input is focused");
+
+    await panel.resolveNextGetState();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(hooks.getPendingWorkspaceState(), "SM-2: background poll payload must stash in pendingWorkspaceState");
+    assert.equal(recListEl.innerHtmlSetCount, rendersBeforeSearchFocus, "SM-2: DOM must not re-render while input has focus");
+
+    searchInput.blur();
     assert.equal(hooks.isUserInteractingWithForm(), false, "SM-2: form guard must clear after blur");
     const flushTimer = panel.scheduledTimers.find((t) => t.delay <= 100);
     assert.ok(flushTimer, "SM-2: deferred flush timer must schedule within <= 100ms");
     panel.flushTimers();
     assert.equal(hooks.getPendingWorkspaceState(), null, "SM-2: pendingWorkspaceState must flush after focusout");
-    assert.equal(panel.elements.get("rec-cmd-0").value, finalizedPrompt, "SM-2: userEditedPrompts preserved after flush");
-
-    // Open model dropdown and change model mid-poll window; guard activates for 15000ms on pointerdown.
-    const chosenModel = "new-provider/claude-sonnet-5-5-high";
-    const selectEl = panel.elements.get("rec-model-0");
-    selectEl.dispatchEvent({ type: "pointerdown", target: selectEl });
-    assert.equal(hooks.isUserInteractingWithForm(), true, "SM-2: select pointerdown activates 15000ms guard");
-    selectEl.value = chosenModel;
-    selectEl.dispatchEvent({ type: "change", target: selectEl });
-    panel.flushTimers();
-    assert.equal(panel.elements.get("rec-model-0").value, chosenModel, "SM-2: userSelectedModels preserved");
+    assert.equal(hooks.resolveUserPrompt(recKey0, initialScan.recommendations[0].fullCommand), finalizedPrompt, "SM-2: userEditedPrompts preserved after flush");
+    assert.equal(hooks.resolveUserModel(recKey0, hooks.getRecommendationBaseModelId(initialScan.recommendations[0])), chosenModel, "SM-2: userSelectedModels preserved");
 
     // 5. Click the rendered Launch in New Session button (SM-4).
     const launchBtn = recListEl
@@ -1047,5 +1383,332 @@ describe("Closing end-to-end suite (Story 6.7 — UJ-1..UJ-4 & SM-1..SM-5)", () 
     assert.equal(execCalls.length, 1);
     assert.equal(execCalls[0].cmd, "xdg-open");
     assert.equal(execCalls[0].args[0], ws.path(prdRel));
+  });
+
+  it("Flow 6 (RD-7, AD-10, AD-17): Focus View on long queued task across 5s poll, in-place model edit, Escape restore & missing-item failure", async () => {
+    const ws = seedAuthEpicWorkspace({ includeExtraBacklogStories: 2 });
+    const longPrompt =
+      '/bmad-build-auto "Implement end-to-end session token rotation with strict workspace confinement, zero external npm dependencies, deterministic rollback checks, complete audit logging, and full unit plus integration regression coverage across all edge cases."';
+
+    const seedRes = await runMcpServer({
+      workspaceRoot: ws.root,
+      requests: [
+        toolCall(1, "bmad_update_advisor", { hostModels: E2E_HOST_MODELS }),
+        toolCall(2, "bmad_queue_manage", {
+          action: "add",
+          splitPlanBuild: false,
+          items: [
+            {
+              title: "Long Prompt Auth Security Task",
+              skill: "/bmad-build-auto",
+              prompt: longPrompt,
+              model: "new-provider/gemini-4-argon-high"
+            }
+          ]
+        })
+      ]
+    });
+    assertStrictJsonRpcStdout(seedRes);
+
+    const seededQueue = seedRes.responses[1].result.structuredContent.queueActionResult.taskQueue;
+    assert.equal(seededQueue.items.length, 1);
+    const longTask = seededQueue.items[0];
+
+    const panel = createLivePanelHarness({
+      workspaceRoot: ws.root,
+      onPrepareNewSession: async () => ({})
+    });
+    await panel.waitForCondition(
+      () => panel.getLastMcpState() !== null && panel.elements.get("queueItemsList")?.innerHtmlSetCount > 0
+    );
+
+    const hooks = panel.getTestHooks();
+    const tabBtnQueue = panel.elements.get("tabBtnQueue");
+    tabBtnQueue.dispatchEvent({ type: "click", target: tabBtnQueue, bubbles: true });
+    assert.equal(hooks.getActiveTabId(), "queue");
+    assert.equal(panel.elements.get("tab-queue").style.display, "block");
+    assert.equal(panel.elements.get("tab-work").style.display, "none");
+
+    const queueListEl = panel.elements.get("queueItemsList");
+    const queueCard = queueListEl.querySelector(`[data-overlay-trigger="queue-item:${longTask.id}"]`);
+    const expandBtn = queueListEl.querySelector(`[data-focus-expand="queue-item:${longTask.id}"]`);
+    assert.ok(queueCard, "Flow 6: Queue card must render with data-overlay-trigger");
+    assert.ok(expandBtn, "Flow 6: Queue card must render ⤢ Focus View button");
+
+    // Interactive descendant guard: clicking a <select> inside the Queue card keeps normal behavior without opening Focus View.
+    const qReviewSel = panel.elements.get("q-review-0");
+    assert.ok(qReviewSel, "Flow 6: #q-review-0 must exist inside Queue card");
+    qReviewSel.dispatchEvent({ type: "click", target: qReviewSel, bubbles: true });
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 6: clicking interactive child must not open Focus View");
+
+    // Clicking the Queue card opens Focus View inside the unified overlay at reading sizes.
+    queueCard.dispatchEvent({ type: "click", target: queueCard, bubbles: true });
+    assert.equal(hooks.isOverlayOpen(), true, "Flow 6: Focus View must open on Queue card click");
+    const activeOv = hooks.getActiveOverlay();
+    assert.equal(activeOv.kind, "focus");
+    assert.equal(activeOv.targetType, "queue-item");
+    assert.equal(activeOv.targetKey, longTask.id);
+    assert.equal(panel.elements.get("overlayLayer").getAttribute("aria-hidden"), "false");
+    assert.equal(panel.elements.get("overlayTitle").textContent, longTask.title);
+    assert.equal(panel.elements.get("overlay-q-prompt").value, longPrompt);
+    assert.match(PANEL_HTML, /--overlay-title-size:\s*19px/);
+    assert.match(PANEL_HTML, /--overlay-body-size:\s*16\.5px/);
+    assert.match(PANEL_HTML, /--overlay-command-size:\s*15\.5px/);
+    assert.match(PANEL_HTML, /--overlay-meta-size:\s*14\.5px/);
+    assert.match(PANEL_HTML, /--overlay-control-size:\s*13\.5px/);
+    assert.ok(
+      panel.getActiveElement() && String(panel.getActiveElement().id || "").startsWith("overlay"),
+      "Flow 6: focus must land inside the open Focus View overlay"
+    );
+
+    // 5s background poll while Focus View is open:
+    // (a) starting a new poll skips RPC while overlay is open;
+    // (b) an inbound tool-result notification stashes in pendingWorkspaceState without jumping Focus View DOM;
+    // (c) a mid-flight 5s poll that resolves after Focus View opens also stashes without re-rendering.
+    const overlayBodyEl = panel.elements.get("overlayBody");
+    const queueRendersBeforePoll = queueListEl.innerHtmlSetCount;
+    const overlayRendersBeforePoll = overlayBodyEl.innerHtmlSetCount;
+    panel.setAutoRespondGetState(false);
+    const pollInterval = panel.intervalCallbacks.find((c) => c.delay === 5000);
+    assert.ok(pollInterval, "5000ms poll interval must exist");
+
+    pollInterval.fn();
+    assert.equal(panel.pendingStateResolvers.length, 0, "Flow 6: background poll skips new RPC while Focus View is open");
+
+    panel.dispatchWindowMessage({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: panel.getLastMcpState() }
+    });
+    assert.equal(hooks.isUserInteractingWithForm(), true, "Flow 6: isOverlayOpen() must hold AD-10 form guard");
+    assert.ok(hooks.getPendingWorkspaceState(), "Flow 6: tool-result must stash in pendingWorkspaceState while Focus View is open");
+    assert.equal(overlayBodyEl.innerHtmlSetCount, overlayRendersBeforePoll, "Flow 6: Focus View text must not jump during poll");
+    assert.equal(queueListEl.innerHtmlSetCount, queueRendersBeforePoll, "Flow 6: Queue DOM must not re-render during poll");
+
+    // Also prove mid-flight 5s poll started right before opening Focus View stashes cleanly on resolve.
+    hooks.closeOverlay({ skipFocusRestore: true });
+    pollInterval.fn();
+    assert.equal(hooks.getIsRefreshing(), true, "Flow 6: mid-flight 5s poll enters isRefreshing");
+    const cardBeforeMidFlight = queueListEl.querySelector(`[data-overlay-trigger="queue-item:${longTask.id}"]`);
+    cardBeforeMidFlight.dispatchEvent({ type: "click", target: cardBeforeMidFlight, bubbles: true });
+    const midFlightOvRenders = overlayBodyEl.innerHtmlSetCount;
+    const midFlightQueueRenders = queueListEl.innerHtmlSetCount;
+    await panel.resolveNextGetState();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(hooks.getPendingWorkspaceState(), "Flow 6: mid-flight 5s poll stashes once Focus View is open");
+    assert.equal(overlayBodyEl.innerHtmlSetCount, midFlightOvRenders, "Flow 6: mid-flight poll does not re-render Focus View");
+    assert.equal(queueListEl.innerHtmlSetCount, midFlightQueueRenders, "Flow 6: mid-flight poll does not re-render Queue");
+
+    // Adjust task model inside Focus View -> explicit action clears pending state, updates Queue card, and reconciles overlay in place.
+    panel.setAutoRespondGetState(true);
+    const updatedModel = "new-provider/claude-opus-5-5-high";
+    const ovModelSel = panel.elements.get("overlay-q-model");
+    ovModelSel.value = updatedModel;
+    ovModelSel.dispatchEvent({ type: "change", target: ovModelSel });
+
+    await panel.waitForCondition(() =>
+      (panel.elements.get("overlay-q-meta")?.textContent || "").includes(updatedModel)
+    );
+    assert.equal(hooks.getPendingWorkspaceState(), null, "Flow 6: explicit model change clears pendingWorkspaceState");
+    assert.equal(hooks.isOverlayOpen(), true, "Flow 6: Focus View remains open and reconciled in place");
+    assert.equal(panel.elements.get("overlay-q-model").value, updatedModel);
+    assert.equal(panel.elements.get("q-model-0").value, updatedModel, "Flow 6: underlying Queue card reflects updated model");
+
+    // Queue another background poll stash before closing so we also prove flush on close.
+    panel.dispatchWindowMessage({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: panel.getLastMcpState() }
+    });
+    assert.ok(hooks.getPendingWorkspaceState(), "Flow 6: stashed poll queued before Escape");
+
+    // Capture-phase Escape closes Focus View, flushes pending poll, and restores focus to the updated Queue card.
+    panel.dispatchDocumentEvent({
+      type: "keydown",
+      key: "Escape",
+      preventDefault() {},
+      stopPropagation() {}
+    });
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 6: Escape closes Focus View");
+    assert.equal(panel.elements.get("overlayLayer").getAttribute("aria-hidden"), "true");
+    assert.equal(hooks.getPendingWorkspaceState(), null, "Flow 6: stashed poll flushes cleanly on overlay close");
+    assert.equal(
+      panel.getActiveElement()?.getAttribute?.("data-overlay-trigger"),
+      `queue-item:${longTask.id}`,
+      "Flow 6: focus restores cleanly to live Queue card trigger"
+    );
+    assert.equal(panel.elements.get("q-model-0").value, updatedModel);
+
+    // Failure mode: task disappears from fresh scan while Focus View is open -> closes with toast and focuses tab heading.
+    const liveCard = queueListEl.querySelector(`[data-overlay-trigger="queue-item:${longTask.id}"]`);
+    liveCard.dispatchEvent({ type: "click", target: liveCard, bubbles: true });
+    assert.equal(hooks.isOverlayOpen(), true);
+
+    const rmRes = await runMcpServer({
+      workspaceRoot: ws.root,
+      requests: [toolCall(1, "bmad_queue_manage", { action: "remove", taskId: longTask.id })]
+    });
+    assertStrictJsonRpcStdout(rmRes);
+
+    await hooks.refreshState();
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 6 failure: missing task closes Focus View");
+    assert.equal(panel.elements.get("toastText").textContent, "That item is no longer available");
+    assert.equal(panel.getActiveElement()?.id, "queueTabHeading", "Flow 6 failure: focus returns to Queue tab heading");
+  });
+
+  it("Flow 7 (RD-3, RD-4, RD-8, RD-9, AD-8, AD-18): new-user Work hero -> Action Window -> Queue -> Project", async () => {
+    const ws = workspaces.create();
+    const briefRel = "_bmad-output/planning-artifacts/product-brief-portal.md";
+    ws.write(
+      briefRel,
+      "---\ntitle: Customer Portal Brief\nstatus: complete\n---\n\n# Customer Portal Brief\n\nInitial outline for the customer portal.\n"
+    );
+    ws.write(
+      "_bmad-output/initiative-portal/tickets/tickets.toml",
+      ['[[epic]]', "id = 1", 'slug = "epic-portal"', 'title = "Portal Onboarding"', 'covers = ["R1"]'].join("\n") + "\n"
+    );
+    ws.write(
+      "_bmad-output/initiative-portal/tickets/epic-portal/tickets/tickets.toml",
+      [
+        "[[entry]]",
+        "id = 1",
+        'v6_key = "1-1-portal-setup"',
+        'title = "Portal Workspace Setup"',
+        'status = "in-progress"',
+        'description = "Set up initial customer portal landing experience."',
+        'verify = "Run node --test tests/"',
+        'covers = ["R1"]'
+      ].join("\n") + "\n"
+    );
+
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "E2E Tester",
+      GIT_AUTHOR_EMAIL: "e2e@example.com",
+      GIT_COMMITTER_NAME: "E2E Tester",
+      GIT_COMMITTER_EMAIL: "e2e@example.com"
+    };
+    const runGit = (args) => execFileSync("git", ["-C", ws.root, ...args], { env: gitEnv, stdio: "pipe" });
+    runGit(["init"]);
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "Initial portal workspace"]);
+
+    // Modify brief in working tree so Project -> Recently changed files shows a live git diff inline.
+    ws.write(
+      briefRel,
+      "---\ntitle: Customer Portal Brief\nstatus: complete\n---\n\n# Customer Portal Brief\n\nInitial outline for the customer portal.\n\n- Added onboarding checklist goal.\n"
+    );
+
+    const plainFocus = "You started outlining the customer portal and are ready to shape its requirements.";
+    const advisorRes = await runMcpServer({
+      workspaceRoot: ws.root,
+      requests: [
+        toolCall(1, "bmad_update_advisor", {
+          hostModels: E2E_HOST_MODELS,
+          focusSummary: plainFocus
+        })
+      ]
+    });
+    assertStrictJsonRpcStdout(advisorRes);
+
+    const launchCalls = [];
+    const panel = createLivePanelHarness({
+      workspaceRoot: ws.root,
+      onPrepareNewSession: async (args) => {
+        launchCalls.push(args);
+        return {
+          copied: true,
+          openedDirectly: true,
+          pasted: true,
+          prompt: args.prompt,
+          model: args.model
+        };
+      }
+    });
+    await panel.waitForCondition(() => panel.getLastMcpState() !== null && panel.elements.get("rec-card-0"));
+
+    const hooks = panel.getTestHooks();
+    // 1. Work tab is active by default, accessible descriptions exist on all 3 tabs, and Focus Hero + Action cards are jargon-free.
+    assert.equal(hooks.getActiveTabId(), "work");
+    assert.equal(panel.elements.get("tabBtnWork").getAttribute("aria-selected"), "true");
+    assert.equal(panel.elements.get("tabBtnWork").getAttribute("aria-describedby"), "tabDescWork");
+    assert.equal(panel.elements.get("tabBtnQueue").getAttribute("aria-describedby"), "tabDescQueue");
+    assert.equal(panel.elements.get("tabBtnProject").getAttribute("aria-describedby"), "tabDescProject");
+    assert.match(panel.elements.get("tabDescWork").textContent, /what to do next/i);
+
+    const focusBasisText = panel.elements.get("currentFocusBasis").textContent;
+    const focusBodyText = panel.elements.get("currentFocusText").textContent;
+    assert.equal(focusBasisText, "Current focus");
+    assert.equal(focusBodyText, plainFocus);
+    assert.equal(containsBmadJargon(focusBodyText), false, "Flow 7: Focus Hero must avoid BMAD jargon");
+
+    const recTitle0 = panel.elements.get("rec-title-0").textContent;
+    const recSummary0 = panel.elements.get("rec-summary-0").textContent;
+    assert.ok(recTitle0.length > 0 && recSummary0.length > 0);
+    assert.equal(containsBmadJargon(recTitle0), false, "Flow 7: Work action title must be plain language");
+    assert.equal(containsBmadJargon(recSummary0), false, "Flow 7: Work action summary must be plain language");
+    assert.equal(panel.elements.get("btnDisclosureAiNotes").getAttribute("aria-expanded"), "false");
+    assert.equal(panel.elements.get("btnDisclosureModelsProviders").getAttribute("aria-expanded"), "false");
+
+    // 2. Click first action card -> Action Window opens inside unified overlay; adjust prompt and launch.
+    const recCard0 = panel.elements.get("rec-card-0");
+    recCard0.dispatchEvent({ type: "click", target: recCard0, bubbles: true });
+    assert.equal(hooks.isOverlayOpen(), true, "Flow 7: clicking action card opens Action Window");
+    assert.equal(hooks.getActiveOverlay().kind, "action");
+    assert.equal(hooks.getActiveOverlay().targetType, "recommendation");
+    assert.ok(panel.elements.get("overlay-rec-summary").textContent.length > 0);
+
+    const cmdTa = panel.elements.get("overlay-rec-cmd");
+    const adjustedPrompt = `${cmdTa.value.replace(/"$/, "")} --focus "Onboarding checklist"`;
+    const finalizedPrompt = `${adjustedPrompt}"`;
+    cmdTa.value = finalizedPrompt;
+    cmdTa.dispatchEvent({ type: "input", target: cmdTa });
+
+    const launchBtn = panel.elements.get("overlay-btn-launch");
+    launchBtn.dispatchEvent({ type: "click", target: launchBtn, bubbles: true });
+    await panel.waitForCondition(() => launchCalls.length === 1);
+    assert.equal(launchCalls[0].prompt, finalizedPrompt);
+    await panel.waitForCondition(() =>
+      /New conversation opened & prompt pasted/.test(panel.elements.get("toastText")?.textContent || "")
+    );
+    assert.match(panel.elements.get("toastText").textContent, /New conversation opened & prompt pasted/);
+
+    // 3. Queue from Action Window -> switches to Queue tab and shows queued task with controls & options.
+    const queueFromOverlayBtn = panel.elements.get("overlay-btn-queue");
+    queueFromOverlayBtn.dispatchEvent({ type: "click", target: queueFromOverlayBtn, bubbles: true });
+    await panel.waitForCondition(
+      () => hooks.getActiveTabId() === "queue" && (hooks.getCurrentState()?.taskQueue?.items?.length || 0) >= 1
+    );
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 7: queuing from Action Window closes overlay via switchTab('queue')");
+    assert.equal(panel.getActiveElement()?.id, "queueTabHeading");
+    assert.equal(panel.elements.get("tab-queue").style.display, "block");
+    assert.ok(panel.elements.get("q-model-0") && panel.elements.get("q-review-0"), "Flow 7: Queue renders task controls");
+    assert.ok(
+      panel.elements.get("queueItemsList").innerHTML.includes("Onboarding checklist"),
+      "Flow 7: Queue card preserves adjusted prompt from Action Window"
+    );
+
+    // 4. Switch to Project tab -> flat phases, epics/tickets, and inline Recently changed files + git diff.
+    const tabBtnProject = panel.elements.get("tabBtnProject");
+    tabBtnProject.dispatchEvent({ type: "click", target: tabBtnProject, bubbles: true });
+    assert.equal(hooks.getActiveTabId(), "project");
+    assert.equal(panel.elements.get("tab-project").style.display, "block");
+    assert.ok(panel.elements.get("phasesList").innerHTML.includes("Planning"), "Flow 7: Project renders flat phases");
+    assert.ok(panel.elements.get("epicsList").innerHTML.includes("Portal Onboarding"), "Flow 7: Project renders epics");
+    assert.ok(
+      panel.elements.get("artifactsDirectoryList").innerHTML.includes(briefRel),
+      "Flow 7: Project renders recently changed files inline"
+    );
+
+    const diffBtn = panel.elements
+      .get("artifactsDirectoryList")
+      .querySelector(`[data-open-art="${briefRel}"]`);
+    assert.ok(diffBtn, "Flow 7: Diff button must exist in Recently changed files");
+    diffBtn.dispatchEvent({ type: "click", target: diffBtn, bubbles: true });
+    await panel.waitForCondition(() =>
+      (panel.elements.get("artifactPreviewContent")?.innerHTML || "").includes("Added onboarding checklist goal")
+    );
+    assert.equal(panel.elements.get("artifactPreviewCard").style.display, "block");
+    assert.equal(hooks.getActiveTabId(), "project", "Flow 7: inspecting diff stays inline on Project tab");
   });
 });

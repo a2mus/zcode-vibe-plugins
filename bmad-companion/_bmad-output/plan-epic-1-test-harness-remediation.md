@@ -3,7 +3,7 @@ title: 'Epic 1 Retrospective Test-Harness Remediation'
 type: bugfix
 ticket: ''
 created: '2026-11-23'
-status: built
+status: done
 baseline_revision: '799747aee28ac2f608a60dd54d4ef29b7d35ebc9'
 route: oneshot
 route_source: auto

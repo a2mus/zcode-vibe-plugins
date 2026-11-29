@@ -2246,18 +2246,48 @@ export function scanBmadWorkspace(workspaceRoot) {
   }
 
   const combinedArtifactFiles = [...rootContextCandidates, ...allDiscoveredFiles];
+  const uniqueArtifactFiles = [];
   const seenRelPaths = new Set();
-  const nameCounts = new Map();
   for (const f of combinedArtifactFiles) {
-    nameCounts.set(f.name, (nameCounts.get(f.name) || 0) + 1);
+    if (seenRelPaths.has(f.relPath)) continue;
+    seenRelPaths.add(f.relPath);
+    uniqueArtifactFiles.push(f);
+  }
+
+  // Disambiguate files sharing the same basename by finding the shortest unique
+  // trailing path suffix (so e.g. epic-a/tickets/tickets.toml and
+  // epic-b/tickets/tickets.toml never collide as identical "tickets/tickets.toml").
+  const filesByName = new Map();
+  for (const f of uniqueArtifactFiles) {
+    if (!filesByName.has(f.name)) filesByName.set(f.name, []);
+    filesByName.get(f.name).push(f);
+  }
+  const displayLabelByRelPath = new Map();
+  for (const [name, group] of filesByName.entries()) {
+    if (group.length === 1) {
+      displayLabelByRelPath.set(group[0].relPath, name);
+      continue;
+    }
+    const splitParts = group.map((f) => f.relPath.split("/"));
+    for (let i = 0; i < group.length; i++) {
+      const parts = splitParts[i];
+      let depth = Math.min(2, parts.length);
+      while (depth < parts.length) {
+        const candidate = parts.slice(-depth).join("/");
+        const collides = splitParts.some(
+          (otherParts, j) => j !== i && otherParts.slice(-depth).join("/") === candidate
+        );
+        if (!collides) break;
+        depth++;
+      }
+      displayLabelByRelPath.set(group[i].relPath, parts.slice(-depth).join("/"));
+    }
   }
 
   const phaseShortNameById = Object.fromEntries(BMAD_PHASES.map((p) => [p.id, p.shortName]));
   const allArtifactsSorted = [];
 
-  for (const f of combinedArtifactFiles) {
-    if (seenRelPaths.has(f.relPath)) continue;
-    seenRelPaths.add(f.relPath);
+  for (const f of uniqueArtifactFiles) {
 
     const lower = f.relPath.toLowerCase();
     let phaseId = null;
@@ -2307,12 +2337,7 @@ export function scanBmadWorkspace(workspaceRoot) {
 
     if (!phaseId) continue;
 
-    const parts = f.relPath.split("/");
-    const parentFolder = parts.length > 1 ? parts[parts.length - 2] : "";
-    const displayLabel =
-      (nameCounts.get(f.name) || 0) > 1 && parentFolder
-        ? `${parentFolder}/${f.name}`
-        : f.name;
+    const displayLabel = displayLabelByRelPath.get(f.relPath) || f.name;
 
     const artItem = {
       name: f.name,
@@ -2720,6 +2745,7 @@ function buildTurnHeadline(lastUserPrompt, lastAssistantMessage, projectName, sm
 
 const BMAD_JARGON_PATTERN = [
   "\\/bmad-[a-z0-9-]+", // slash commands
+  "\\$bmad(?:-[a-z0-9-]+)?\\b", // $bmad skill mentions
   "\\bbmad(?:-[a-z0-9-]+)?\\b", // bare BMAD / bmad-* tokens
   "\\b[1-4]-(?:analysis|planning|solutioning|implementation)\\b", // phase codes
   "\\bsprint-status\\.ya?ml\\b", // tracker filenames
@@ -2732,6 +2758,42 @@ const BMAD_JARGON_TEST_RE = new RegExp(BMAD_JARGON_PATTERN, "i");
 
 export function containsBmadJargon(text) {
   return BMAD_JARGON_TEST_RE.test(String(text || ""));
+}
+
+export function stripMarkdown(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?(?:```|$)/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)\s\n]*(?=\s|$)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)\s\n]*(?=\s|$)/g, "$1")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/`+/g, "")
+    .replace(/\\([`*_{}\[\]()#~|])/g, "$1")
+    .replace(/^\s*[-*_]{3,}\s*$/gm, " ")
+    .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{0,}:?\s*\|?\s*$/gm, " ")
+    .replace(/\|\s*(?::?-{3,}:?\s*\|)+/g, " ")
+    .replace(/(?:^|\s)\|\s*(?=\S)/g, " ")
+    .replace(/\s*\|(?=\s|$)/g, " ")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/(^|\s)#{1,6}\s+(?=\S)/g, "$1")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/(^|\s)>\s+(?=\*\*|__|#{1,6}\s)/g, "$1")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/(^|\s)-\s+(?=(?:\*\*|__|[A-Z][^:\n]{1,40}:|\[[ xX]\]\s))/g, "$1")
+    .replace(/(^|\s)[*+]\s+(?=(?:\*\*|__|[A-Za-z"'`(\[]))/g, "$1")
+    .replace(/(^|\s)\[[ xX]\]\s+/g, "$1")
+    .replace(/\*\*([^*\n]+?)\*\*/g, "$1")
+    .replace(/__([^_\n]+?)__/g, "$1")
+    .replace(/~~([^~\n]+?)~~/g, "$1")
+    .replace(/~~/g, "")
+    .replace(/(^|[\s(\["'\-])\*([^*\n\s](?:[^*\n]*?[^*\n\s])?)\*(?=[\s.,;:!?)\]"'—–…]|$)/g, "$1$2")
+    .replace(/(^|[\s(\["'\-])_([^_\n\s](?:[^_\n]*?[^_\n\s])?)_(?=[\s.,;:!?)\]"'—–…]|$)/g, "$1$2")
+    .replace(/(^|[\s(\["'])\*(?=[A-Za-z"'(][^*\n]*$)/g, "$1")
+    .replace(/\*{2,}|_{2,}/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function stripBmadJargon(text) {
@@ -2747,7 +2809,7 @@ export function stripBmadJargon(text) {
 // Collapse a raw snippet into one plain sentence bounded to maxChars, cutting
 // at a word boundary so the hero never shows a mid-word truncation.
 function plainSentenceFrom(text, maxChars) {
-  const clean = stripBmadJargon(String(text || "").replace(/\s+/g, " "));
+  const clean = stripBmadJargon(stripMarkdown(text));
   if (!clean) return "";
   if (clean.length <= maxChars) return clean;
   const cut = clean.slice(0, maxChars);
@@ -2805,20 +2867,39 @@ function plainSentencesFrom(text, maxChars) {
 // Plain-language recommendation copy (AD-8): derived from the existing
 // title/rationale as whole jargon-free sentences; original fields stay untouched.
 function buildPlainRecCopy(rec) {
+  const isCodeReview = /^\/?bmad-(?:code-review|review)\b/i.test(String(rec?.skill || "").trim());
+  const cleanTitleFallback = plainSentenceFrom(String(rec?.title || "").replace(ARTIFACT_FILENAME_PAREN_RE, " "), 90);
+  const cleanRationaleFallback = plainSentenceFrom(String(rec?.rationale || "").replace(ARTIFACT_FILENAME_PAREN_RE, " "), 200);
   const plainTitle =
     plainSentencesFrom(rec.title, 90) ||
+    cleanTitleFallback ||
     plainSentencesFrom(rec.rationale, 90) ||
-    "Suggested next step for your project";
+    (isCodeReview ? "Review recent code changes" : "Suggested next step for your project");
   const plainSummary =
     plainSentencesFrom(rec.rationale, 200) ||
     plainSentencesFrom(rec.title, 200) ||
-    "A concrete next step tailored to your workspace.";
+    cleanRationaleFallback ||
+    cleanTitleFallback ||
+    (isCodeReview
+      ? "Check recent code and document changes for edge cases, regressions, and missing tests."
+      : "A concrete next step tailored to your workspace.");
   return { plainTitle, plainSummary };
+}
+
+function buildConversationFocusText(conv) {
+  if (!conv || typeof conv !== "object") return "";
+  const outcome = plainSentenceFrom(conv.outcomeSnippet, 220);
+  const prompt = plainSentenceFrom(conv.promptSnippet, 160);
+  if (!outcome && !prompt) return "";
+  const parts = [];
+  if (outcome) parts.push(ensureSentenceEnding(outcome));
+  if (prompt) parts.push(`You asked: ${ensureSentenceEnding(prompt)}`);
+  return firstTwoSentences(parts.join(" "));
 }
 
 // Deterministic jargon-free current-focus synthesis (AD-18). Priority:
 // 1. fresh advisor/stop focusSummary override (jargon-validated),
-// 2. recorded conversation snippets (newest first),
+// 2. recorded conversation snippets (newest first, up to 3 navigable items),
 // 3. last prompt/assistant text,
 // 4. plain ready-state sentence.
 // Never reuses buildTurnHeadline strings or aiSummaryHeadline.
@@ -2826,6 +2907,18 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
   const conversations = Array.isArray(persisted.recentConversations) ? persisted.recentConversations : [];
   const conversationCount = conversations.length;
   const base = { basisLabel: "Current focus", conversationCount };
+
+  const convItems = [];
+  for (const conv of conversations) {
+    const convText = buildConversationFocusText(conv);
+    if (!convText) continue;
+    convItems.push({
+      text: convText,
+      source: "deterministic",
+      ...(conv.sessionId ? { sessionId: conv.sessionId } : {}),
+      ...(conv.updatedAt ? { updatedAt: conv.updatedAt } : {})
+    });
+  }
 
   const overrideFocus =
     activeAdvisorOverride && typeof activeAdvisorOverride.focusSummary === "string"
@@ -2835,17 +2928,24 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
   if (overrideText && !containsBmadJargon(overrideFocus)) {
     const source =
       activeAdvisorOverride.focusSummarySource === "stop-synthesis" ? "stop-synthesis" : "advisor-override";
-    return { ...base, text: firstTwoSentences(overrideText), source };
+    const text = firstTwoSentences(overrideText);
+    const overrideSessionId = String(activeAdvisorOverride.focusSummarySessionId || "").trim();
+    const overrideItem = {
+      text,
+      source,
+      ...(overrideSessionId ? { sessionId: overrideSessionId } : {}),
+      ...(activeAdvisorOverride.updatedAt ? { updatedAt: activeAdvisorOverride.updatedAt } : {})
+    };
+    const remaining = overrideSessionId
+      ? convItems.filter((item) => item.sessionId !== overrideSessionId)
+      : convItems;
+    const items = [overrideItem, ...remaining].slice(0, CONVERSATION_LIMITS.maxConversations);
+    return { ...base, text, source, items };
   }
 
-  const newest = conversations[0] || null;
-  const outcome = plainSentenceFrom(newest?.outcomeSnippet, 220);
-  const prompt = plainSentenceFrom(newest?.promptSnippet, 160);
-  if (outcome || prompt) {
-    const parts = [];
-    if (outcome) parts.push(ensureSentenceEnding(outcome));
-    if (prompt) parts.push(`You asked: ${ensureSentenceEnding(prompt)}`);
-    return { ...base, text: firstTwoSentences(parts.join(" ")), source: "deterministic" };
+  if (convItems.length > 0) {
+    const items = convItems.slice(0, CONVERSATION_LIMITS.maxConversations);
+    return { ...base, text: items[0].text, source: "deterministic", items };
   }
 
   const lastPrompt = plainSentenceFrom(persisted.lastUserPrompt, 160);
@@ -2854,13 +2954,28 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
     const parts = [];
     if (lastAssistant) parts.push(ensureSentenceEnding(lastAssistant));
     if (lastPrompt) parts.push(`You asked: ${ensureSentenceEnding(lastPrompt)}`);
-    return { ...base, text: firstTwoSentences(parts.join(" ")), source: "deterministic" };
+    const text = firstTwoSentences(parts.join(" "));
+    return {
+      ...base,
+      text,
+      source: "deterministic",
+      items: [
+        {
+          text,
+          source: "deterministic",
+          ...(persisted.lastTurnAnalyzedAt ? { updatedAt: persisted.lastTurnAnalyzedAt } : {})
+        }
+      ]
+    };
   }
 
+  const readyText =
+    "This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.";
   return {
     ...base,
-    text: "This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.",
-    source: "deterministic"
+    text: readyText,
+    source: "deterministic",
+    items: [{ text: readyText, source: "deterministic" }]
   };
 }
 
@@ -3029,8 +3144,8 @@ function buildRecommendations({
     addRec({
       skill: "/bmad-code-review",
       fullCommand: `/bmad-code-review "Review ${touchedLabel} for edge cases, architectural compliance, and verification gaps"`,
-      title: "Run Multi-Lens BMAD Code Review on Recent Changes",
-      rationale: "After code or artifact changes, BMAD-METHOD recommends running /bmad-code-review in a clean session before closing the story or starting the next epic.",
+      title: "Run Multi-Lens Code Review on Recent Changes",
+      rationale: "Review recent code and document changes for edge cases, regressions, and verification gaps in a fresh conversation before wrapping up.",
       phase: "4-implementation",
       priority: "high",
       badge: "Quality Gate"

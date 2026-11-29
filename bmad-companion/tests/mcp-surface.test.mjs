@@ -13,7 +13,9 @@ import {
   resolveWorkspaceArtifactPath,
   runCommandAsync,
   savePersistedState,
-  stripBmadJargon
+  scanBmadWorkspace,
+  stripBmadJargon,
+  stripMarkdown
 } from "../scripts/bmad-engine.mjs";
 import {
   PANEL_HTML_PATH,
@@ -1567,5 +1569,152 @@ describe("Epic 7: focus hero engine surface (AD-8 / AD-14 / AD-18)", () => {
       assert.ok(!FILENAME_PAREN_RE.test(rec.plainTitle), `plainTitle filename parenthetical: ${rec.plainTitle}`);
       assert.ok(!FILENAME_PAREN_RE.test(rec.plainSummary), `plainSummary filename parenthetical: ${rec.plainSummary}`);
     }
+  });
+
+  it("strips raw Markdown from Current focus fallbacks, replaces generic code-review copy, and disambiguates nested duplicate displayLabels", () => {
+    const ws = workspaces.create({
+      files: {
+        "_bmad-output/initiative-demo/tickets/epic-alpha/tickets/tickets.toml": '[[entry]]\nid = 1\ntitle = "Alpha"\nstatus = "in-progress"\n',
+        "_bmad-output/initiative-demo/tickets/epic-beta/tickets/tickets.toml": '[[entry]]\nid = 1\ntitle = "Beta"\nstatus = "done"\n'
+      }
+    });
+
+    // 1. Raw Markdown in recentConversations[0] outcomeSnippet/promptSnippet
+    savePersistedState(ws.root, {
+      lastUserPrompt: "build **feature** with `bmad_get_state`",
+      lastAssistantMessage: "### Summary\n- **Done:** updated [panel](assets/panel.html).",
+      recentConversations: [
+        {
+          sessionId: "sess-md",
+          promptSnippet: "Check `bmad_get_state` in **Work**",
+          outcomeSnippet: "### What passes - **Version & live state:** The header shows **`BMAD Companion v0.6.0`** across **Work**,",
+          completedAt: "2026-11-27T12:00:00.000Z"
+        }
+      ],
+      recentTouchedFiles: ["assets/panel.html"]
+    });
+
+    const scan1 = scanBmadWorkspace(ws.root);
+    const focus1 = scan1.turnAnalysis.currentFocus.text;
+    assert.ok(!/###|\*\*|`/.test(focus1), `currentFocus must strip raw Markdown: ${focus1}`);
+    assert.ok(!containsBmadJargon(focus1), `currentFocus must remain jargon-free: ${focus1}`);
+
+    // Fallback path (no recentConversations) also strips raw Markdown while preserving snake_case identifiers
+    const wsFallback = workspaces.create({
+      files: {
+        "_bmad-output/initiative-demo/tickets/epic-alpha/tickets/tickets.toml": '[[entry]]\nid = 1\ntitle = "Alpha"\nstatus = "in-progress"\n'
+      }
+    });
+    savePersistedState(wsFallback.root, {
+      lastUserPrompt: "fix `bmad_get_state` and [links](https://example.com)",
+      lastAssistantMessage: "### What changed\n- **Updated** `panel.html` with _clean_ spacing."
+    });
+    const scanFallback = scanBmadWorkspace(wsFallback.root);
+    const focusFallback = scanFallback.turnAnalysis.currentFocus.text;
+    assert.ok(!/###|\*\*|`|\[links\]|\(https:/.test(focusFallback), `fallback currentFocus must strip Markdown: ${focusFallback}`);
+    assert.ok(focusFallback.includes("bmad_get_state"), `snake_case identifier preserved: ${focusFallback}`);
+    assert.equal(stripMarkdown("### **Hello** `world` _test_ bmad_get_state"), "Hello world test bmad_get_state");
+
+    // 2. Deterministic /bmad-code-review recommendation never uses generic "Suggested next step"
+    const codeReviewRec = scan1.recommendations.find((r) => r.skill === "/bmad-code-review");
+    assert.ok(codeReviewRec, "code-review recommendation emitted after recent build/touch activity");
+    assert.ok(!/Suggested next step/i.test(codeReviewRec.plainTitle), `code-review plainTitle not generic: ${codeReviewRec.plainTitle}`);
+    assert.ok(!/A concrete next step tailored/i.test(codeReviewRec.plainSummary), `code-review plainSummary not generic: ${codeReviewRec.plainSummary}`);
+
+    // 3. Nested files sharing basename + parent folder ("tickets/tickets.toml") get unique displayLabels
+    const tomlArts = scan1.artifacts.filter((a) => a.name === "tickets.toml");
+    assert.equal(tomlArts.length, 2);
+    const labels = tomlArts.map((a) => a.displayLabel);
+    assert.equal(new Set(labels).size, 2, `duplicate displayLabels collapsed/disambiguated: ${JSON.stringify(labels)}`);
+    assert.ok(labels.includes("epic-alpha/tickets/tickets.toml"));
+    assert.ok(labels.includes("epic-beta/tickets/tickets.toml"));
+  });
+
+  it("strips bold+quotes, backticks, truncated links, tables, checkboxes, em-dash italics, and $bmad prefixes from Current focus", () => {
+    const ws = workspaces.create({ files: {} });
+    savePersistedState(ws.root, {
+      lastUserPrompt: "what is vnext ?",
+      lastAssistantMessage: "ignored",
+      recentConversations: [
+        {
+          sessionId: "sess-edge-md",
+          promptSnippet: "[$bmad](C:\\\\repo\\\\SKILL.md) what is *vNext*—and [guide](https://example.com/long",
+          outcomeSnippet: '**vNext** is simply shorthand for **"the next major version"**—a temporary placeholder name (like `v0.5.0` or `v1.0.0`). In our session, **"Vibe Debrief',
+          completedAt: "2026-11-29T16:00:38.233Z"
+        }
+      ]
+    });
+
+    const scan = scanBmadWorkspace(ws.root);
+    const focus = scan.turnAnalysis.currentFocus.text;
+    assert.ok(!/\*\*|`|\[guide\]|https:\/\/|\$bmad|\*vNext\*/.test(focus), `edge Markdown leaked into Current focus: ${focus}`);
+    assert.ok(focus.includes('vNext is simply shorthand for "the next major version"—'), `clean plain copy expected: ${focus}`);
+    assert.ok(focus.includes("v0.5.0"), `code version kept cleanly: ${focus}`);
+
+    assert.equal(
+      stripMarkdown("Summary. # Overview Details in #1 with *vNext*—ready (*Why → Concrete"),
+      "Summary. Overview Details in #1 with vNext—ready (Why → Concrete"
+    );
+    assert.equal(
+      stripMarkdown("| Col A | Col B |\n| --- | --- |\n| Auth | Done |\n- [x] Shipped\n- [ ] Next ~~old"),
+      "Col A Col B Auth Done Shipped Next old"
+    );
+    assert.equal(stripMarkdown("Keep *.mjs, _bmad-output, bmad_get_state, and 2 * 3"), "Keep *.mjs, _bmad-output, bmad_get_state, and 2 * 3");
+  });
+
+  it("exposes up to 3 navigable currentFocus.items across recentConversations and merges fresh overrides without duplicating matching sessions", () => {
+    const ws = workspaces.create({ files: {} });
+    savePersistedState(ws.root, {
+      recentConversations: [
+        {
+          sessionId: "conv-1",
+          promptSnippet: "seed initial layout",
+          outcomeSnippet: "First conversation created the `focus-hero` card.",
+          updatedAt: "2026-11-29T10:00:00.000Z"
+        },
+        {
+          sessionId: "conv-2",
+          promptSnippet: "check dark contrast",
+          outcomeSnippet: "## Second conversation verified dark theme contrast.",
+          updatedAt: "2026-11-29T11:00:00.000Z"
+        },
+        {
+          sessionId: "conv-3",
+          promptSnippet: "polish work hero arrows",
+          outcomeSnippet: "**Third** conversation wrapped up the focus arrow layout.",
+          updatedAt: "2026-11-29T12:00:00.000Z"
+        }
+      ]
+    });
+
+    const detScan = scanBmadWorkspace(ws.root);
+    const detFocus = detScan.turnAnalysis.currentFocus;
+    assert.equal(detFocus.conversationCount, 3);
+    assert.equal(detFocus.items.length, 3);
+    assert.equal(detFocus.text, detFocus.items[0].text);
+    assert.match(detFocus.items[0].text, /Third conversation/);
+    assert.match(detFocus.items[1].text, /Second conversation/);
+    assert.match(detFocus.items[2].text, /First conversation/);
+    for (const item of detFocus.items) {
+      assert.ok(!/\*\*|##|`/.test(item.text), `item text stripped Markdown: ${item.text}`);
+      assert.ok(!containsBmadJargon(item.text), `item text jargon-free: ${item.text}`);
+    }
+
+    // Fresh advisor override bound to conv-3 replaces conv-3 in slot 0 while retaining conv-2 and conv-1
+    savePersistedState(ws.root, {
+      agentAdvisorOverride: {
+        focusSummary: "Advisor override refined the latest focus card summary.",
+        focusSummarySource: "advisor-override",
+        focusSummarySessionId: "conv-3",
+        updatedAt: "2026-11-29T12:05:00.000Z"
+      }
+    });
+    const ovScan = scanBmadWorkspace(ws.root);
+    const ovFocus = ovScan.turnAnalysis.currentFocus;
+    assert.equal(ovFocus.items.length, 3);
+    assert.equal(ovFocus.items[0].source, "advisor-override");
+    assert.match(ovFocus.items[0].text, /Advisor override refined/);
+    assert.match(ovFocus.items[1].text, /Second conversation/);
+    assert.match(ovFocus.items[2].text, /First conversation/);
   });
 });

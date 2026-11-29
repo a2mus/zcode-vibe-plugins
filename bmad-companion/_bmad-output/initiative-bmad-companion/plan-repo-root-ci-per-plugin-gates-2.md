@@ -3,7 +3,7 @@ title: 'Wire per-plugin gates into repo-root CI'
 type: chore
 ticket: ''
 created: '2026-11-24'
-status: built
+status: done
 baseline_revision: '2de794524456865aa44ce7791cef2ff3647b5449'
 route: oneshot
 route_source: pinned
