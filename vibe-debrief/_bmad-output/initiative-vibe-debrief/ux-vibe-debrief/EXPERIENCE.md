@@ -7,7 +7,7 @@ sources:
   - ../brainstorm-ui-ux-diagram-plugins/brainstorm-ui-ux-diagram-plugins.md
   - ./mockups/cockpit-hud.html
   - ../../../../assets/panel.html
-updated: 2026-11-25
+updated: 2026-11-29
 ---
 
 # Vibe Debrief — Experience Spine
@@ -95,7 +95,7 @@ Behavioral rules for every component defined in [DESIGN.md](./DESIGN.md#componen
 | History snapshot active | HUD | Selecting a `{components.history-item}` swaps `currentDebrief` locally, marks `.active-snapshot`, and pins `{components.snapshot-banner}` (`"Viewing Turn Snapshot (<time>) · Return to Latest"`) above `radar-card` so the user never confuses a past turn with live state. |
 | Reduced motion active | Visual / HUD | `prefers-reduced-motion: reduce` halts `.dash-flow` stroke animation, drawer slide transitions, and continuous Canvas `requestAnimationFrame` loops, rendering static highlighted frames instead. |
 | Multi-intent hybrid reply | HUD | Composes multiple Micro-Blocks in one scroll (e.g., `radar-card` + `svg-stage` + `proof-pill` row + `choice-grid` + `concept-pill` row) without truncating to a single Bug/Build template. |
-| Low-confidence / unclear turn | HUD | Replaces speculative synthesis with `unclear-box` + raw quote + `Clarify (Fast / Cheapest Model)` button (resolving cheapest enabled model dynamically via `discoverLightweightGeminiModels` / host active model). |
+| Low-confidence / unclear turn | HUD | Replaces speculative synthesis with `unclear-box` + raw quote + `Clarify (Fast / Cheapest Model)` button (resolving cheapest enabled model dynamically via `discoverCheapestEnabledModels` / `discoverLightweightGeminiModels` alias / host active model). |
 | Stage 1 Concept active | HUD | Renders inline `stage1-drawer` directly beneath `concept-pill` strip (`<100ms`); zero external plugin calls until user clicks `Deep Dive & Pop Out ↗`. |
 | Stage 2 target plugin installed | Stage 2 Pop-Out | Sends Diagram Spec + prompt via `ui/message` to `excalidraw` / `visualize` / `vectorcraft`; HUD shows confirmation toast (`Sent to <Plugin>`). |
 | Stage 2 target plugin missing | Stage 2 Pop-Out | Mandatory fallback: opens Built-in Standalone HTML Explainer and displays `missing-banner` naming the missing plugin + `Install <plugin>` trigger. |

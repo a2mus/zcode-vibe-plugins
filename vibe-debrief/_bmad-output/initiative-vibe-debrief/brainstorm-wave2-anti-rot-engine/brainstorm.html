@@ -1,0 +1,2267 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="field-desk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wave 2 Anti-Rot Engine — Cartographic Brainstorm Atlas</title>
+<style>
+  :root {
+    --paper: #f6f1e6;
+    --paper-card: #fcf9f2;
+    --paper-deep: #ece4d3;
+    --paper-mist: #e5dccb;
+    --ink: #1c242b;
+    --ink-soft: #4c5863;
+    --ink-faint: #7b8690;
+    --rule: #d5cbb8;
+    --rule-strong: #b9ac94;
+    --brass: #b5651d;
+    --brass-bright: #d47b2a;
+    --brass-bg: rgba(181, 101, 29, 0.11);
+    --sage: #2b6a52;
+    --sage-bg: rgba(43, 106, 82, 0.11);
+    --alpine: #3e6b89;
+    --alpine-bg: rgba(62, 107, 137, 0.12);
+    --fog-fill: rgba(226, 214, 192, 0.78);
+    --fog-stroke: #a69882;
+    --shadow: 0 10px 30px rgba(28, 36, 43, 0.08);
+    --shadow-sm: 0 3px 10px rgba(28, 36, 43, 0.06);
+    --font-serif: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+    --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    --radius: 10px;
+  }
+
+  [data-theme="dark-hud"] {
+    --paper: #12171d;
+    --paper-card: #181f27;
+    --paper-deep: #0e1318;
+    --paper-mist: #212b36;
+    --ink: #e8e3d8;
+    --ink-soft: #a5b0ba;
+    --ink-faint: #73808c;
+    --rule: #2a3440;
+    --rule-strong: #3d4b5a;
+    --brass: #dfa055;
+    --brass-bright: #f0b267;
+    --brass-bg: rgba(223, 160, 85, 0.14);
+    --sage: #5eb38f;
+    --sage-bg: rgba(94, 179, 143, 0.14);
+    --alpine: #78add0;
+    --alpine-bg: rgba(120, 173, 208, 0.15);
+    --fog-fill: rgba(45, 56, 68, 0.78);
+    --fog-stroke: #607080;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    --shadow-sm: 0 3px 12px rgba(0, 0, 0, 0.25);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.58;
+    -webkit-font-smoothing: antialiased;
+    transition: background 0.25s ease, color 0.25s ease;
+  }
+
+  /* Subtle topographic hairline grid across the folio */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.28;
+    background-image:
+      linear-gradient(to right, var(--rule) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--rule) 1px, transparent 1px);
+    background-size: 64px 64px;
+    mask-image: radial-gradient(circle at 50% 15%, rgba(0,0,0,0.45), transparent 78%);
+    -webkit-mask-image: radial-gradient(circle at 50% 15%, rgba(0,0,0,0.45), transparent 78%);
+    z-index: 0;
+  }
+
+  .wrap {
+    position: relative;
+    z-index: 1;
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 0 24px 96px;
+  }
+
+  /* Top Instrument Bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    backdrop-filter: blur(10px);
+    background: color-mix(in srgb, var(--paper) 88%, transparent);
+    border-bottom: 1px solid var(--rule);
+  }
+  .topbar-inner {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-serif);
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    font-size: 1rem;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+  }
+  .nav-links {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .nav-links a {
+    text-decoration: none;
+    color: var(--ink-soft);
+    font-size: 0.84rem;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 6px;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-links a:hover {
+    background: var(--paper-deep);
+    color: var(--ink);
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--rule-strong);
+    background: var(--paper-card);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: transform 0.12s ease, background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .btn:hover {
+    background: var(--paper-deep);
+    border-color: var(--brass);
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary {
+    background: var(--brass);
+    border-color: var(--brass);
+    color: #fffaf3;
+  }
+  .btn-primary:hover {
+    background: var(--brass-bright);
+    border-color: var(--brass-bright);
+    color: #fffaf3;
+  }
+  .btn-sage {
+    background: var(--sage-bg);
+    border-color: var(--sage);
+    color: var(--sage);
+  }
+  .btn-sage:hover {
+    background: var(--sage);
+    color: #fff;
+  }
+  .btn-ghost {
+    background: transparent;
+    border-color: var(--rule);
+    color: var(--ink-soft);
+  }
+  .btn-active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper-card);
+  }
+  .btn-active:hover {
+    background: var(--ink);
+    color: var(--paper-card);
+  }
+
+  /* Hero Plate */
+  .hero {
+    position: relative;
+    margin: 32px 0 40px;
+    padding: 40px 40px 36px;
+    background: var(--paper-card);
+    border: 1px solid var(--rule-strong);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .hero-contours {
+    position: absolute;
+    right: -40px;
+    top: -30px;
+    width: 460px;
+    height: 360px;
+    opacity: 0.18;
+    pointer-events: none;
+  }
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--brass);
+    font-weight: 700;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .eyebrow-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--brass);
+    display: inline-block;
+  }
+  .hero h1 {
+    font-family: var(--font-serif);
+    font-size: clamp(1.9rem, 3.3vw, 2.75rem);
+    line-height: 1.15;
+    margin: 0 0 14px;
+    max-width: 780px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .hero-sub {
+    color: var(--ink-soft);
+    font-size: 1.04rem;
+    max-width: 740px;
+    margin: 0 0 26px;
+  }
+  .stats-ribbon {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    padding-top: 22px;
+    border-top: 1px dashed var(--rule-strong);
+  }
+  .stat-cell {
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 9px;
+    padding: 12px 14px;
+  }
+  .stat-num {
+    font-family: var(--font-serif);
+    font-size: 1.55rem;
+    font-weight: 700;
+    line-height: 1.1;
+    color: var(--ink);
+  }
+  .stat-label {
+    font-size: 0.76rem;
+    color: var(--ink-soft);
+    margin-top: 3px;
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  /* Oath strip */
+  .oath-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 12px;
+    margin-bottom: 44px;
+  }
+  .oath-card {
+    background: var(--paper-card);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--sage);
+    border-radius: 8px;
+    padding: 12px 15px;
+    font-size: 0.87rem;
+  }
+  .oath-card strong {
+    display: block;
+    font-family: var(--font-serif);
+    font-size: 0.94rem;
+    margin-bottom: 3px;
+  }
+
+  /* Section Headers */
+  .section {
+    margin: 56px 0;
+    scroll-margin-top: 76px;
+  }
+  .section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--rule-strong);
+  }
+  .section-num {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--brass);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    display: block;
+    margin-bottom: 4px;
+  }
+  .section-head h2 {
+    font-family: var(--font-serif);
+    font-size: clamp(1.38rem, 2.2vw, 1.85rem);
+    margin: 0;
+    line-height: 1.2;
+  }
+  .section-desc {
+    color: var(--ink-soft);
+    font-size: 0.93rem;
+    max-width: 720px;
+    margin: 6px 0 0;
+  }
+
+  /* Panels & Interactive Instruments */
+  .instrument-frame {
+    background: var(--paper-card);
+    border: 1px solid var(--rule-strong);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .instrument-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 18px;
+    background: var(--paper-deep);
+    border-bottom: 1px solid var(--rule);
+  }
+  .instrument-title {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--ink-soft);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .hud-pill {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--rule-strong);
+    background: var(--paper-card);
+    color: var(--ink-soft);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .hud-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--brass);
+    transition: opacity 0.25s, background 0.25s;
+  }
+  .hud-dot.quiet {
+    background: var(--sage);
+    opacity: 0.35;
+  }
+
+  /* Atlas Simulator Layout */
+  .atlas-grid {
+    display: grid;
+    grid-template-columns: 1.55fr 1fr;
+    min-height: 500px;
+  }
+  @media (max-width: 960px) {
+    .atlas-grid { grid-template-columns: 1fr; }
+  }
+  .atlas-canvas-wrap {
+    position: relative;
+    background: var(--paper);
+    border-right: 1px solid var(--rule);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  @media (max-width: 960px) {
+    .atlas-canvas-wrap { border-right: none; border-bottom: 1px solid var(--rule); }
+  }
+  .atlas-svg {
+    width: 100%;
+    height: 410px;
+    display: block;
+    user-select: none;
+  }
+  .atlas-legend {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding-top: 10px;
+    border-top: 1px dashed var(--rule);
+    font-size: 0.75rem;
+    color: var(--ink-soft);
+    font-family: var(--font-mono);
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .swatch {
+    width: 14px;
+    height: 10px;
+    border-radius: 3px;
+    display: inline-block;
+  }
+  .swatch-lit { background: var(--paper-card); border: 1.8px solid var(--ink); }
+  .swatch-fog { background: var(--fog-fill); border: 1.4px dashed var(--brass); }
+  .swatch-team { background: var(--alpine-bg); border: 1.4px dashed var(--alpine); }
+  .swatch-uncharted { background: var(--paper-deep); border: 1px solid var(--rule-strong); opacity: 0.7; }
+  .swatch-pin { width: 9px; height: 9px; border-radius: 50%; background: var(--brass); }
+
+  .atlas-node { cursor: pointer; transition: opacity 0.25s ease; }
+  .atlas-node.dimmed { opacity: 0.26; }
+  .atlas-node-rect { transition: fill 0.3s ease, stroke 0.25s ease, stroke-width 0.2s; }
+  .atlas-node:hover .atlas-node-rect { stroke: var(--brass); }
+  .atlas-node.selected .atlas-node-rect { stroke: var(--brass); stroke-width: 2.4; }
+  .freshness-pulse {
+    animation: pulseDash 0.9s ease 2;
+  }
+  @keyframes pulseDash {
+    0%, 100% { stroke-dasharray: 5 4; stroke: var(--brass); }
+    50% { stroke-dasharray: 5 4; stroke: var(--brass-bright); stroke-width: 2.8; }
+  }
+  .fog-clear-ring {
+    pointer-events: none;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: clearWave 0.55s ease-out forwards;
+  }
+  @keyframes clearWave {
+    0% { opacity: 0.75; transform: scale(0.4); }
+    100% { opacity: 0; transform: scale(1.65); }
+  }
+  .twin-bridge {
+    fill: none;
+    stroke: var(--brass);
+    stroke-width: 2;
+    stroke-dasharray: 5 4;
+    opacity: 0;
+    transition: opacity 0.22s ease;
+    pointer-events: none;
+  }
+  .twin-bridge.visible { opacity: 0.92; }
+
+  .atlas-inspector {
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    background: var(--paper-card);
+  }
+  .inspector-file {
+    font-family: var(--font-mono);
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--ink);
+    word-break: break-all;
+  }
+  .chip-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .chip {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border: 1px solid transparent;
+  }
+  .chip-lit { background: var(--sage-bg); color: var(--sage); border-color: color-mix(in srgb, var(--sage) 40%, transparent); }
+  .chip-fog { background: var(--brass-bg); color: var(--brass); border-color: color-mix(in srgb, var(--brass) 45%, transparent); }
+  .chip-team { background: var(--alpine-bg); color: var(--alpine); border-color: color-mix(in srgb, var(--alpine) 45%, transparent); }
+  .chip-neutral { background: var(--paper-deep); color: var(--ink-soft); border-color: var(--rule-strong); }
+  .chip-human { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); border-color: var(--rule-strong); }
+
+  .curator-box {
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 9px;
+    padding: 13px 14px;
+    font-size: 0.88rem;
+  }
+  .curator-label {
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-faint);
+    margin-bottom: 5px;
+  }
+  .event-log {
+    margin-top: auto;
+    padding: 10px 12px;
+    background: var(--paper-deep);
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--ink-soft);
+    border-left: 3px solid var(--brass);
+    min-height: 46px;
+  }
+  .sim-controls {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 12px 18px;
+    background: var(--paper);
+    border-top: 1px solid var(--rule);
+    align-items: center;
+  }
+  .sim-controls-label {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-faint);
+    margin-right: 4px;
+  }
+
+  /* Reuse & Regret Inspector */
+  .regret-layout {
+    display: grid;
+    grid-template-columns: 290px 1fr;
+  }
+  @media (max-width: 900px) {
+    .regret-layout { grid-template-columns: 1fr; }
+  }
+  .catch-list {
+    border-right: 1px solid var(--rule);
+    background: var(--paper);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  @media (max-width: 900px) {
+    .catch-list { border-right: none; border-bottom: 1px solid var(--rule); }
+  }
+  .catch-item {
+    text-align: left;
+    background: var(--paper-card);
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--brass);
+    border-radius: 9px;
+    padding: 11px 12px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+    color: var(--ink);
+  }
+  .catch-item:hover { background: var(--paper-deep); }
+  .catch-item.active {
+    border-color: var(--brass);
+    box-shadow: var(--shadow-sm);
+    background: var(--paper-card);
+  }
+  .catch-item.resolved {
+    border-left-color: var(--sage);
+    opacity: 0.72;
+  }
+  .catch-item-title {
+    font-weight: 700;
+    font-size: 0.87rem;
+    margin-bottom: 4px;
+  }
+  .catch-item-meta {
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
+    color: var(--ink-soft);
+  }
+
+  .regret-detail {
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .zoom-dial {
+    display: inline-flex;
+    background: var(--paper-deep);
+    border: 1px solid var(--rule-strong);
+    border-radius: 8px;
+    padding: 3px;
+    gap: 3px;
+  }
+  .zoom-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-soft);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 6px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .zoom-btn.active {
+    background: var(--paper-card);
+    color: var(--ink);
+    box-shadow: var(--shadow-sm);
+  }
+  .diff-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 780px) {
+    .diff-grid { grid-template-columns: 1fr; }
+  }
+  .code-pane {
+    background: var(--paper);
+    border: 1px solid var(--rule-strong);
+    border-radius: 9px;
+    overflow: hidden;
+  }
+  .code-pane-head {
+    padding: 7px 12px;
+    background: var(--paper-deep);
+    border-bottom: 1px solid var(--rule);
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .code-pre {
+    margin: 0;
+    padding: 12px;
+    font-family: var(--font-mono);
+    font-size: 0.77rem;
+    line-height: 1.55;
+    overflow-x: auto;
+    color: var(--ink);
+  }
+  .hl-twin {
+    background: var(--brass-bg);
+    border-bottom: 1px dashed var(--brass);
+    padding: 0 2px;
+    border-radius: 2px;
+  }
+  .hl-guess {
+    background: rgba(181, 101, 29, 0.22);
+    font-weight: 700;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  .hl-human {
+    background: var(--sage-bg);
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+
+  .guardrail-drawer {
+    background: var(--paper);
+    border: 1px solid var(--brass);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .guardrail-drawer.open { display: flex; }
+  .guardrail-input {
+    width: 100%;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    padding: 9px 11px;
+    border-radius: 7px;
+    border: 1px solid var(--rule-strong);
+    background: var(--paper-card);
+    color: var(--ink);
+  }
+  .guardrail-meter {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    color: var(--ink-soft);
+    flex-wrap: wrap;
+  }
+  .guardrail-pill-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .guardrail-saved-item {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: var(--sage-bg);
+    border: 1px solid color-mix(in srgb, var(--sage) 40%, transparent);
+    color: var(--ink);
+  }
+
+  /* Latency Gauge Section */
+  .budget-grid {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr;
+    gap: 20px;
+  }
+  @media (max-width: 900px) {
+    .budget-grid { grid-template-columns: 1fr; }
+  }
+  .budget-card {
+    background: var(--paper-card);
+    border: 1px solid var(--rule-strong);
+    border-radius: 12px;
+    padding: 22px;
+    box-shadow: var(--shadow-sm);
+  }
+  .waterfall-row {
+    margin-bottom: 14px;
+  }
+  .waterfall-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.83rem;
+    margin-bottom: 5px;
+    gap: 8px;
+  }
+  .waterfall-ms {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--brass);
+    white-space: nowrap;
+  }
+  .waterfall-track {
+    height: 11px;
+    border-radius: 999px;
+    background: var(--paper-deep);
+    overflow: hidden;
+    position: relative;
+  }
+  .waterfall-bar {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--brass);
+    transition: width 0.3s ease;
+  }
+  .waterfall-bar.tier0 { background: var(--alpine); }
+  .waterfall-bar.tier1 { background: var(--brass); }
+  .waterfall-bar.tier2 { background: var(--sage); }
+  .budget-total-bar {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px dashed var(--rule-strong);
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .budget-big {
+    font-family: var(--font-serif);
+    font-size: 2rem;
+    font-weight: 700;
+    color: var(--sage);
+  }
+  .slider-wrap {
+    margin: 14px 0 18px;
+    padding: 12px 14px;
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 9px;
+  }
+  .slider-wrap input[type="range"] {
+    width: 100%;
+    accent-color: var(--brass);
+    margin-top: 8px;
+  }
+
+  /* Synthesis Blueprint Cards */
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    gap: 16px;
+  }
+  .theme-card {
+    background: var(--paper-card);
+    border: 1px solid var(--rule-strong);
+    border-radius: 12px;
+    padding: 20px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .theme-tag {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--brass);
+    font-weight: 700;
+  }
+  .theme-card h3 {
+    font-family: var(--font-serif);
+    font-size: 1.12rem;
+    margin: 0;
+  }
+  .theme-card p {
+    margin: 0;
+    font-size: 0.89rem;
+    color: var(--ink-soft);
+  }
+
+  .moscow-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 16px;
+    margin-top: 20px;
+  }
+  .moscow-col {
+    background: var(--paper-card);
+    border: 1px solid var(--rule-strong);
+    border-top: 4px solid var(--sage);
+    border-radius: 10px;
+    padding: 18px;
+  }
+  .moscow-col.should { border-top-color: var(--brass); }
+  .moscow-col.wont { border-top-color: var(--ink-soft); }
+  .moscow-col h3 {
+    font-family: var(--font-serif);
+    margin: 0 0 10px;
+    font-size: 1.05rem;
+  }
+  .moscow-col ul {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 0.88rem;
+    color: var(--ink-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  /* Architecture Storage Split */
+  .arch-split {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 14px;
+    margin-top: 20px;
+  }
+  .arch-box {
+    background: var(--paper);
+    border: 1px solid var(--rule-strong);
+    border-radius: 10px;
+    padding: 15px 16px;
+  }
+  .arch-box code {
+    font-family: var(--font-mono);
+    font-size: 0.79rem;
+    color: var(--brass);
+    font-weight: 700;
+  }
+  .arch-box p {
+    margin: 6px 0 0;
+    font-size: 0.85rem;
+    color: var(--ink-soft);
+  }
+
+  /* Filterable Idea Catalog */
+  .catalog-controls {
+    background: var(--paper-card);
+    border: 1px solid var(--rule-strong);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .search-row {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .search-input {
+    flex: 1;
+    min-width: 240px;
+    padding: 9px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--rule-strong);
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 0.9rem;
+  }
+  .filter-pills {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    border: 1px solid var(--rule-strong);
+    background: var(--paper);
+    color: var(--ink-soft);
+    font-family: var(--font-mono);
+    font-size: 0.73rem;
+    padding: 5px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .pill:hover { border-color: var(--brass); color: var(--ink); }
+  .pill.active {
+    background: var(--brass);
+    border-color: var(--brass);
+    color: #fffaf3;
+  }
+  .idea-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    gap: 12px;
+  }
+  .idea-card {
+    background: var(--paper-card);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    padding: 14px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 0.15s, transform 0.15s;
+  }
+  .idea-card:hover {
+    border-color: var(--brass);
+    transform: translateY(-1px);
+  }
+  .idea-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--ink-faint);
+  }
+  .idea-lens {
+    color: var(--brass);
+    font-weight: 700;
+  }
+  .idea-text {
+    font-size: 0.87rem;
+    color: var(--ink);
+    line-height: 1.5;
+  }
+  .idea-theme-tag {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--paper-deep);
+    color: var(--ink-soft);
+  }
+
+  .footer-colophon {
+    margin-top: 64px;
+    padding-top: 22px;
+    border-top: 1px solid var(--rule-strong);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--ink-faint);
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.45"/>
+        <circle cx="16" cy="16" r="9" fill="none" stroke="var(--brass)" stroke-width="1.2" stroke-dasharray="3 2"/>
+        <path d="M16 4 L19 15 L16 28 L13 15 Z" fill="var(--brass)"/>
+        <circle cx="16" cy="16" r="2.2" fill="var(--paper-card)"/>
+      </svg>
+      <span>Vibe Debrief · Wave 2 Anti-Rot Atlas</span>
+    </div>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#atlas-sim">1. Lit-vs.-Fogged Atlas</a>
+      <a href="#regret-sim">2. Reuse &amp; Regret</a>
+      <a href="#latency-budget">3. &lt;50ms Budget</a>
+      <a href="#blueprint">4. Wave 2 Blueprint</a>
+      <a href="#catalog">5. All 126 Ideas</a>
+      <button type="button" class="btn btn-ghost" id="themeToggleBtn">Theme: Field Desk</button>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <svg class="hero-contours" viewBox="0 0 400 320" aria-hidden="true">
+      <g fill="none" stroke="var(--brass)" stroke-width="1.1">
+        <ellipse cx="260" cy="140" rx="170" ry="120"/>
+        <ellipse cx="260" cy="140" rx="135" ry="92"/>
+        <ellipse cx="260" cy="140" rx="100" ry="66"/>
+        <ellipse cx="260" cy="140" rx="64" ry="42"/>
+        <ellipse cx="260" cy="140" rx="30" ry="19"/>
+        <path d="M20 260 Q140 210 260 140 T390 40" stroke-dasharray="4 4"/>
+      </g>
+    </svg>
+    <div class="eyebrow">
+      <span class="eyebrow-dot"></span>
+      <span>Autonomous Deep-Dive Brainstorm · Survey Folio</span>
+      <span>·</span>
+      <span>2026-11-29</span>
+    </div>
+    <h1>Wave 2 Anti-Rot Engine: Reuse &amp; Regret Check + Lit-vs.-Fogged Cartography</h1>
+    <p class="hero-sub">
+      A zero-clutter, zero-lag Wave 2 architecture for Vibe Debrief vNext that catches reinvented helpers, exposes hidden blast radii, separates human decisions from silent AI guesses, and illuminates unreviewed code — all inside v1's Calm HUD with zero npm dependencies, zero background daemons, and zero hot-path LLM calls.
+    </p>
+    <div class="stats-ribbon">
+      <div class="stat-cell">
+        <div class="stat-num" id="statIdeaCount">126</div>
+        <div class="stat-label">Distinct Ideas Logged</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-num">9 Lenses</div>
+        <div class="stat-label">Creative Domain Shifts</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-num">~30.5 ms</div>
+        <div class="stat-label">Tier 0+1 Local Budget</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-num">$0.00</div>
+        <div class="stat-label">Hot-Path LLM Cost</div>
+      </div>
+      <div class="stat-cell">
+        <div class="stat-num">Max 3</div>
+        <div class="stat-label">Active Regret Catches</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="oath-strip" aria-label="Locked v1 Product Oaths">
+    <div class="oath-card">
+      <strong>Oath 1 · Never Lie About the Code</strong>
+      Every duplicate twin, fog veil, and blast ring is anchored to live git blob SHAs and exact file+line proof.
+    </div>
+    <div class="oath-card">
+      <strong>Oath 2 · Never Waste a Read</strong>
+      Aviation Dark Cockpit: zero red badges, zero warning tables, zero % coverage guilt. Invisible when clean.
+    </div>
+    <div class="oath-card">
+      <strong>Oath 3 · Leave You Smarter</strong>
+      Turns caught regrets into 18-word anchored project scars and illuminates only your active working set.
+    </div>
+  </section>
+
+  <!-- SECTION 1: INTERACTIVE LIT-VS-FOGGED ATLAS SIMULATOR -->
+  <section class="section" id="atlas-sim">
+    <div class="section-head">
+      <div>
+        <span class="section-num">Instrument 01 · Interactive Cartography Prototype</span>
+        <h2>Lit-vs.-Fogged Codebase Atlas Simulator</h2>
+        <p class="section-desc">
+          Click any fogged node to inspect its Museum Audio Guide and clear its mist passively (zero manual checkboxes). Hover a node with a brass compass pin to unfurl its Mycorrhizal duplicate-twin bridge. Trigger live edits below to watch semantic re-fogging vs. Prettier formatter immunity.
+        </p>
+      </div>
+      <div class="hud-pill" id="atlasHudPill">
+        <span class="hud-dot" id="atlasHudDot"></span>
+        <span id="atlasHudText">Calm HUD · 2 fogged · 1 twin pin</span>
+      </div>
+    </div>
+
+    <div class="instrument-frame">
+      <div class="instrument-bar">
+        <div class="instrument-title">Wide Canvas · Orthogonal Visual Grammar (30-Second Mute Test)</div>
+        <div class="filter-pills" id="atlasLensPills">
+          <button type="button" class="pill active" data-atlas-lens="all">All Map</button>
+          <button type="button" class="pill" data-atlas-lens="fogged">Fogged Only</button>
+          <button type="button" class="pill" data-atlas-lens="regret">Regret Watch</button>
+        </div>
+      </div>
+
+      <div class="atlas-grid">
+        <div class="atlas-canvas-wrap">
+          <svg class="atlas-svg" id="atlasSvg" viewBox="0 0 720 410" role="img" aria-label="Interactive Lit versus Fogged Codebase Atlas">
+            <defs>
+              <pattern id="warmMistPattern" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+                <line x1="0" y1="0" x2="0" y2="8" stroke="var(--brass)" stroke-width="1.2" opacity="0.22"/>
+              </pattern>
+              <pattern id="coolMistPattern" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-32)">
+                <line x1="0" y1="0" x2="0" y2="8" stroke="var(--alpine)" stroke-width="1.2" opacity="0.22"/>
+              </pattern>
+            </defs>
+
+            <!-- Directory Archipelagos -->
+            <rect x="18" y="18" width="235" height="370" rx="14" fill="var(--paper-deep)" fill-opacity="0.45" stroke="var(--rule-strong)" stroke-dasharray="4 4"/>
+            <text x="32" y="40" font-family="var(--font-mono)" font-size="11" fill="var(--ink-faint)" font-weight="700">ARCHIPELAGO · scripts/ (core)</text>
+
+            <rect x="275" y="18" width="245" height="240" rx="14" fill="var(--paper-deep)" fill-opacity="0.45" stroke="var(--rule-strong)" stroke-dasharray="4 4"/>
+            <text x="290" y="40" font-family="var(--font-mono)" font-size="11" fill="var(--ink-faint)" font-weight="700">ARCHIPELAGO · features/billing/</text>
+
+            <rect x="275" y="274" width="426" height="114" rx="14" fill="var(--paper-deep)" fill-opacity="0.35" stroke="var(--rule-strong)" stroke-dasharray="4 4"/>
+            <text x="290" y="295" font-family="var(--font-mono)" font-size="11" fill="var(--ink-faint)" font-weight="700">ARCHIPELAGO · ui/ &amp; checkout/</text>
+
+            <!-- Import edges (desire paths thicker) -->
+            <g stroke="var(--rule-strong)" fill="none" stroke-linecap="round">
+              <path d="M196 112 C240 112, 260 112, 304 112" stroke-width="2.2" opacity="0.65"/>
+              <path d="M196 226 C248 226, 255 190, 304 190" stroke-width="1.5" opacity="0.5"/>
+              <path d="M196 226 C250 250, 270 330, 310 336" stroke-width="2.4" opacity="0.7"/>
+              <path d="M485 112 C560 112, 560 300, 560 314" stroke-width="1.5" opacity="0.5"/>
+              <path d="M135 262 L135 314" stroke-width="1.3" opacity="0.45"/>
+            </g>
+
+            <!-- Topographic Blast-Radius Under-Rings (rendered dynamically behind hubs) -->
+            <g id="atlasContours"></g>
+
+            <!-- Hover-only Mycorrhizal Duplicate Twin Bridge -->
+            <path id="twinBridgePath" class="twin-bridge" d="M 196 98 C 258 46, 330 46, 392 84"/>
+            <g id="twinBridgeLabel" opacity="0" style="transition: opacity 0.22s ease; pointer-events:none;">
+              <rect x="228" y="47" width="136" height="20" rx="5" fill="var(--brass)"/>
+              <text x="296" y="61" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="#fffaf3" font-weight="700">TWIN · 88% CALL MATCH</text>
+            </g>
+
+            <!-- Nodes container -->
+            <g id="atlasNodes"></g>
+            <!-- Clearing wave layer -->
+            <g id="atlasEffects"></g>
+          </svg>
+
+          <div class="atlas-legend">
+            <span class="legend-item"><span class="swatch swatch-lit"></span>Lit (ink)</span>
+            <span class="legend-item"><span class="swatch swatch-fog"></span>AI Fogged (warm mist)</span>
+            <span class="legend-item"><span class="swatch swatch-team"></span>Teammate Pull (cool mist)</span>
+            <span class="legend-item"><span class="swatch swatch-uncharted"></span>Uncharted</span>
+            <span class="legend-item"><span class="swatch swatch-pin"></span>Hover Twin Pin</span>
+            <span class="legend-item">◎ Rings = Blast Radius</span>
+            <span class="legend-item">◸ Dog-Ear = AI Guess</span>
+          </div>
+        </div>
+
+        <aside class="atlas-inspector" id="atlasInspector">
+          <div class="curator-label">Museum Audio Guide · Selected Node</div>
+          <div class="inspector-file" id="inspFile">features/billing/retry.mjs</div>
+          <div class="chip-row" id="inspChips"></div>
+          <div class="curator-box">
+            <div class="curator-label">Plain Why (20-Second Curator Story)</div>
+            <div id="inspStory"></div>
+          </div>
+          <div class="curator-box">
+            <div class="curator-label">Provenance &amp; Blast-Radius Signal</div>
+            <div id="inspSignals"></div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;" id="inspActions"></div>
+          <div class="event-log" id="atlasEventLog">
+            Ready. Click any node on the Atlas, hover the brass pin on retry.mjs or net.mjs, or trigger a live disk event below.
+          </div>
+        </aside>
+      </div>
+
+      <div class="sim-controls">
+        <span class="sim-controls-label">Simulate Disk Event:</span>
+        <button type="button" class="btn" id="simAiEditBtn">AI Logic Edit (Re-Fogs Selected)</button>
+        <button type="button" class="btn" id="simPrettierBtn">Prettier Format Run (Zero Fog Storm)</button>
+        <button type="button" class="btn" id="simHumanEditBtn">Human IDE Edit (Clears Fog + Ink)</button>
+        <button type="button" class="btn btn-ghost" id="simResetAtlasBtn">Reset Atlas</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: INTERACTIVE REUSE & REGRET CHECK INSPECTOR -->
+  <section class="section" id="regret-sim">
+    <div class="section-head">
+      <div>
+        <span class="section-num">Instrument 02 · Proof-First Anti-Rot Inspector</span>
+        <h2>Reuse &amp; Regret Check + 1-Click Guardrail Alchemy</h2>
+        <p class="section-desc">
+          Hard-capped at max 3 high-confidence catches (&gt;=0.82). Every catch passes the Delete-or-Merge Proof Test with exact file+line evidence, flows through v1's 3-Notch Zoom Dial, and lets you Ratify, Immunize (Clonal Tolerance), or compile an 18-word anchored Guardrail in one click.
+        </p>
+      </div>
+    </div>
+
+    <div class="instrument-frame">
+      <div class="instrument-bar">
+        <div class="instrument-title">Active Branch Regret Queue (Bounded: 3 / 3 Max)</div>
+        <div class="zoom-dial" role="tablist" aria-label="3-Notch Zoom Dial">
+          <button type="button" class="zoom-btn" data-zoom="1">1 · Plain Why</button>
+          <button type="button" class="zoom-btn" data-zoom="2">2 · Concrete Flow</button>
+          <button type="button" class="zoom-btn active" data-zoom="3">3 · Exact Code Diff</button>
+        </div>
+      </div>
+
+      <div class="regret-layout">
+        <div class="catch-list" id="catchList"></div>
+        <div class="regret-detail" id="regretDetail"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: ZERO-LAG LATENCY & COST BUDGET -->
+  <section class="section" id="latency-budget">
+    <div class="section-head">
+      <div>
+        <span class="section-num">Instrument 03 · Zero-Lag Firewall (&lt;50ms Ceiling)</span>
+        <h2>Deterministic Tier 0/1 Budget vs. On-Demand Tier 2 Decoder</h2>
+        <p class="section-desc">
+          Zero npm packages. Zero file-watcher daemons. Zero hot-path LLM calls. Blob-SHA caching makes untouched files cost 0.0ms, and a strict 40ms Hot Ring deadline keeps monorepos flat and snappy. Drag the repository size slider to test the scaling physics.
+        </p>
+      </div>
+    </div>
+
+    <div class="budget-grid">
+      <div class="budget-card">
+        <div class="slider-wrap">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong style="font-size:0.86rem;">Simulated Repository Scale</strong>
+            <span class="waterfall-ms" id="repoScaleLabel">300 files (typical app · 6 dirty)</span>
+          </div>
+          <input type="range" id="repoScaleSlider" min="0" max="3" step="1" value="1" aria-label="Repository scale">
+          <div style="display:flex; justify-content:space-between; font-family:var(--font-mono); font-size:0.69rem; color:var(--ink-faint); margin-top:4px;">
+            <span>50 files</span><span>300 files</span><span>1,500 files</span><span>4,000 monorepo</span>
+          </div>
+        </div>
+
+        <div id="waterfallContainer"></div>
+
+        <div class="budget-total-bar">
+          <div>
+            <div class="curator-label">Hot-Path Total (50ms Hard Ceiling)</div>
+            <div style="font-size:0.82rem; color:var(--ink-soft);" id="budgetNote">Hot Ring active: 0 untouched files re-parsed.</div>
+          </div>
+          <div class="budget-big" id="budgetTotalMs">30.5 ms</div>
+        </div>
+      </div>
+
+      <div class="budget-card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
+        <div>
+          <span class="theme-tag">3-Tier Architectural Firewall</span>
+          <h3 style="font-family:var(--font-serif); margin:6px 0 10px;">Why Wave 2 Never Lags or Burns Tokens</h3>
+          <div class="curator-box" style="margin-bottom:10px;">
+            <div class="curator-label">Hook Boundary · PostToolUse (&lt;2ms)</div>
+            Records only <code>(relPath, sha256AfterEdit, ts)</code> to the Hook-Window Attribution Ledger. Zero AST scanning mid-turn.
+          </div>
+          <div class="curator-box" style="margin-bottom:10px;">
+            <div class="curator-label">Tier 0 + Tier 1 · Local Node 20+ ESM (&lt;40ms)</div>
+            Single batched <code>git status -z</code> + <code>git diff --raw</code>, 120-line positional lexical normalizer, Winnowing k=7/w=5 FNV-1a clones, behavioral call-signatures, transitive reverse-import blast radius, and Big-5 AI-Guess regex.
+          </div>
+          <div class="curator-box">
+            <div class="curator-label">Tier 2 · On-Demand Cheap Flash Decoder (0ms hot path)</div>
+            Invoked <strong>strictly</strong> when the human clicks "Explain Trade-off" or opens Private Ask the Decoder on a flagged twin. Defaults to cheapest enabled Gemini Flash model.
+          </div>
+        </div>
+        <div class="guardrail-meter" style="padding-top:10px; border-top:1px dashed var(--rule-strong);">
+          <span>External npm deps: <strong>0</strong></span>
+          <span>Background daemons: <strong>0</strong></span>
+          <span>Hot-path LLM tokens: <strong>0</strong></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: SYNTHESIZED WAVE 2 BLUEPRINT -->
+  <section class="section" id="blueprint">
+    <div class="section-head">
+      <div>
+        <span class="section-num">Synthesis &amp; Convergence · Architectural Blueprint</span>
+        <h2>Six Convergent Themes &amp; Wave 2 MoSCoW Plan</h2>
+        <p class="section-desc">
+          Distilled from all 126 divergent ideas across 9 creative lenses into an actionable, zero-bloat specification harmonized with Vibe Debrief v1's locked foundation.
+        </p>
+      </div>
+    </div>
+
+    <div class="theme-grid" id="synthesisThemes"></div>
+
+    <div class="arch-split">
+      <div class="arch-box">
+        <code>scripts/anti-rot-engine.mjs</code>
+        <p>Pure, stdio-free Node 20+ ESM engine: <code>indexHotRing</code>, <code>detectReuseAndRegrets</code>, <code>computeBlastRadius</code>, <code>updateFogLedger</code>, <code>synthesizeGuardrailRule</code>.</p>
+      </div>
+      <div class="arch-box">
+        <code>.zcode/vibe-debrief-index.json</code>
+        <p><strong>Volatile cache:</strong> git-blob-SHA keyed Winnowing fingerprints, call signatures, and reverse-import edges. 100% rebuildable in &lt;40ms if cleared.</p>
+      </div>
+      <div class="arch-box">
+        <code>.zcode/vibe-debrief-atlas.json</code>
+        <p><strong>Durable human intent:</strong> Lit blob-SHA 500-entry LRU, ratified Human-Decided anchors, Clonal Immune Tolerance pairs, and EWMA precision weights. Gitignored &amp; local-only.</p>
+      </div>
+      <div class="arch-box">
+        <code>2 Focused MCP Tools</code>
+        <p><code>vibe_debrief_atlas_scan</code> (Tier 0/1 local snapshot) + <code>vibe_debrief_guardrail_action</code> (clear-fog / ratify / immunize / save-guardrail). Zero tool sprawl.</p>
+      </div>
+    </div>
+
+    <div class="moscow-grid" id="moscowGrid"></div>
+  </section>
+
+  <!-- SECTION 5: FILTERABLE CATALOG OF ALL 126 IDEAS -->
+  <section class="section" id="catalog">
+    <div class="section-head">
+      <div>
+        <span class="section-num">Complete Canonical Archive · Sourced Directly from .memlog.md</span>
+        <h2>Filterable Catalog of All <span id="catalogTotal">126</span> Ideas</h2>
+        <p class="section-desc">
+          Every single idea generated across all 9 creative lenses, indexed verbatim from the session's append-only memlog. Search keywords or filter by creative lens and synthesis theme.
+        </p>
+      </div>
+    </div>
+
+    <div class="catalog-controls">
+      <div class="search-row">
+        <input type="search" class="search-input" id="ideaSearch" placeholder="Search 126 ideas (e.g. Winnowing, Prettier, barrel, dog-ear, MEMORY.md, rebase)...">
+        <span class="hud-pill" id="catalogMatchCount">Showing 126 of 126 ideas</span>
+      </div>
+      <div>
+        <div class="curator-label" style="margin-bottom:6px;">Filter by Creative Lens</div>
+        <div class="filter-pills" id="lensFilterPills"></div>
+      </div>
+      <div>
+        <div class="curator-label" style="margin-bottom:6px;">Filter by Synthesis Theme</div>
+        <div class="filter-pills" id="themeFilterPills"></div>
+      </div>
+    </div>
+
+    <div class="idea-grid" id="ideaGrid"></div>
+  </section>
+
+  <footer class="footer-colophon">
+    <span>Vibe Debrief vNext · Wave 2 Anti-Rot Engine Survey Folio</span>
+    <span>100% Self-Contained HTML · Zero External Assets · Strict CSP Safe</span>
+    <span>Source: brainstorm-wave2-anti-rot-engine/.memlog.md</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  const MEMLOG_DATA = {"lenses": ["First Principles Deconstruction", "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "Biomimicry & Cartographic Analogies", "SCAMPER on the v1 Calm HUD + Wide Canvas", "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "Provenance Forensics (Human-Decided vs. AI-Guessed)", "The 30-Second Mute Test & Silent Visual Encoding", "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis"], "ideas": [{"num": 1, "lens": "First Principles Deconstruction", "theme": "Orthogonal Calm Cartography", "text": "Define code rot empirically as divergent twin logic: two functions implementing the same input-to-output intent that will silently drift on the next bug fix, not merely identical syntax"}, {"num": 2, "lens": "First Principles Deconstruction", "theme": "Anti-Annoyance Firewall", "text": "Separate benign boilerplate (test setup, config schemas, JSX wrappers) from regret-bearing logic (branching rules, date/money math, retry loops, parsers, auth checks) by weighting control-flow density before flagging duplication"}, {"num": 3, "lens": "First Principles Deconstruction", "theme": "Self-Healing Fog Physics", "text": "Measure Fog as a pure function of unverified byte-delta since the human last inspected a file or authored a commit touching it — zero manual checkboxes, zero self-reporting"}, {"num": 4, "lens": "First Principles Deconstruction", "theme": "Orthogonal Calm Cartography", "text": "Treat Blast Radius as how many unrelated user features break if a symbol contract changes, computed from reverse import edges weighted by cross-directory boundary crossings rather than raw reference count"}, {"num": 5, "lens": "First Principles Deconstruction", "theme": "Forensic Provenance", "text": "Define AI-Guessed strictly as code behaviors present in the diff that have zero lexical or conceptual anchor in the triggering user prompt or existing repo conventions (new magic numbers, silent fallbacks, unrequested dependencies, invented env vars)"}, {"num": 6, "lens": "First Principles Deconstruction", "theme": "Anti-Annoyance Firewall", "text": "Anchor every Reuse and Regret finding to a concrete Regret Horizon: 1 hour (broken sibling), 1 week (drifting duplicate), or 1 month (architectural lock-in), and only surface 1-hour and 1-week regrets unprompted"}, {"num": 7, "lens": "First Principles Deconstruction", "theme": "Orthogonal Calm Cartography", "text": "Never flag a duplicate unless an existing canonical helper actually lives in the repo with a clickable file+line link — zero abstract advice like consider abstracting this"}, {"num": 8, "lens": "First Principles Deconstruction", "theme": "Forensic Provenance", "text": "Treat Human-Decided as immutable architectural bedrock: once a human edits lines directly, writes a commit message explaining why, or clicks Intentional, downstream AI turns are measured against that bedrock for drift"}, {"num": 9, "lens": "First Principles Deconstruction", "theme": "Self-Healing Fog Physics", "text": "Model Mental-Model Coverage not as 0-100% file count (which creates homework anxiety) but as active working-set illumination — only files touched in the last 14 days or on the active branch call path participate in fog"}, {"num": 10, "lens": "First Principles Deconstruction", "theme": "Zero-Lag <40ms Engine", "text": "Replace tech debt score with next-refactor tripwires — concrete physical seams like 3 separate retry loops or 2 incompatible date parsers that directly predict a painful Friday refactor"}, {"num": 11, "lens": "First Principles Deconstruction", "theme": "Self-Healing Fog Physics", "text": "Distinguish Shadow Reuse (AI copied an internal utility because it missed the export) from Parallel Evolution (human intentionally split v1/v2) using file proximity and export visibility"}, {"num": 12, "lens": "First Principles Deconstruction", "theme": "1-Click Guardrail Alchemy", "text": "Treat every guardrail rule as a repo scar: a rule only earns a slot when it prevents a real regret that actually happened once in this codebase, never generic best-practice templates"}, {"num": 13, "lens": "First Principles Deconstruction", "theme": "Orthogonal Calm Cartography", "text": "Compute Cognitive Unfamiliarity per file from three zero-config local signals: AI-authored line ratio, days since human last inspected or edited it, and symbol-churn velocity"}, {"num": 14, "lens": "First Principles Deconstruction", "theme": "Anti-Annoyance Firewall", "text": "Make every Wave 2 finding pass the Delete-or-Merge Test: if the check cannot point to an exact existing target function or exact file+line to inspect, suppress it completely"}, {"num": 15, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Build a zero-dep JS/TS/Python/Go lexical normalizer in ~120 lines of pure Node ESM that strips comments, collapses whitespace, and replaces local identifiers with positional slots ($v0, $v1) while preserving operators, keywords, and API calls"}, {"num": 16, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Run Winnowing k-gram fingerprinting (k=7 normalized tokens, window=5) over function bodies to produce 6-12 compact 32-bit FNV-1a hashes per function, enabling O(1) inverted-index duplicate lookup in under 4ms"}, {"num": 17, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Cache per-file function fingerprints and import edges keyed by git blob SHA (from a single git ls-files -s or git diff --raw call) in .zcode/vibe-debrief-index.json so untouched files cost 0.0ms to re-analyze"}, {"num": 18, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Use a single batched git status --porcelain=v1 -z plus git diff --numstat --raw subprocess (~12ms) to feed both the v1 Freshness Pulse and Wave 2 dirty-file delta scanner simultaneously"}, {"num": 19, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Compute exact reverse-import Blast Radius in under 3ms by maintaining an incremental directed adjacency list of static import/require/from specifiers updated only for changed git blobs"}, {"num": 20, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Detect Reinvented Utility in under 8ms by comparing a new function normalized call-signature (e.g. fetch -> AbortSignal.timeout -> json or readFileSync -> tmp -> renameSync) against existing exported helpers in the index"}, {"num": 21, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Detect Silent Magic Constant Drift in under 2ms via regex extraction of numeric, timeout, regex, or URL literals added in the diff that already exist with slightly different values elsewhere (e.g. 4500 vs 5000)"}, {"num": 22, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Use Node native zlib.crc32 (Node 22+) with FNV-1a fallback on structural control-flow skeletons (if-for-try-catch-return sequences) to catch renamed copy-paste clones in under 5ms with zero external parsers"}, {"num": 23, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Enforce a strict two-tier latency firewall: Tier 0/1 local deterministic checks (<35ms total, zero network, runs on milestone or canvas-open) and Tier 2 optional cheap Flash LLM verifier (on-demand only when user clicks a flagged twin)"}, {"num": 24, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Short-circuit scanning inside PostToolUse completely: only record touched file paths and edit byte offsets in <2ms, deferring all fingerprint and blast-radius indexing until the canvas opens or a milestone Stop hook fires"}, {"num": 25, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Cap local scan scope on large repos with a Hot Ring budget: scan touched files + 1-hop/2-hop importers + utility/lib/shared folders first under a strict 40ms wall-clock deadline with graceful partial flag"}, {"num": 26, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Detect Shadow Dependency Bloat in under 1ms by diffing package manifests or newly added bare module specifiers against the cached import set, flagging unrequested new libraries instantly"}, {"num": 27, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Compute Cyclomatic Complexity Delta with a 15-line branch-token counter on added vs removed diff hunks to catch sudden complexity spikes in under 1ms"}, {"num": 28, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Zero-Lag <40ms Engine", "text": "Store the Lit-vs-Fogged ledger as a tiny { relPath: { litBlobSha, litAtMs, inspectedSymbols, aiChurnSinceLit } } dictionary in .zcode/ so atlas rendering needs zero extra git log walks (<5ms)"}, {"num": 29, "lens": "Extreme Latency Budget (<50ms Zero-Dep Local Engine)", "theme": "Self-Healing Fog Physics", "text": "Use git diff -M -C --summary on demand to detect file renames and moves so Lit status migrates automatically to the new path instead of falsely re-fogging renamed files"}, {"num": 30, "lens": "Biomimicry & Cartographic Analogies", "theme": "Self-Healing Fog Physics", "text": "Strategy-Game Fog of War (StarCraft/Civ model): three natural states — Uncharted (never touched/opened, neutral paper), Lit (inspected or human-authored, crisp dark ink), and Fogged (AI modified since last look, soft parchment mist)"}, {"num": 31, "lens": "Biomimicry & Cartographic Analogies", "theme": "Self-Healing Fog Physics", "text": "Passive Proximity Clearing: like moving a scout clears map fog, clicking a file node on the Wide Canvas, reading its 15-second Museum Audio Guide, or editing it directly in your IDE lifts the fog automatically — zero Mark-as-Read checkboxes"}, {"num": 32, "lens": "Biomimicry & Cartographic Analogies", "theme": "Self-Healing Fog Physics", "text": "Cartographic Re-Fogging by Churn Severity: a 2-line typo or formatter pass keeps a node Lit (micro-ripple only); adding a branch, new dependency, or rewriting >20% of logic rolls soft fog back over that node until skimmed"}, {"num": 33, "lens": "Biomimicry & Cartographic Analogies", "theme": "Self-Healing Fog Physics", "text": "Adaptive Immune Memory (Clonal Tolerance): when a dev dismisses a Reuse alert as Intentional split, store the pair structural hash in .zcode/anti-rot-tolerance.json so the engine permanently tolerates that exact twin without muting other checks"}, {"num": 34, "lens": "Biomimicry & Cartographic Analogies", "theme": "Orthogonal Calm Cartography", "text": "Topographic Elevation Contours for Blast Radius: render high-fan-in hub files with subtle concentric contour rings under the node — 1 ring local, 2 rings cross-module, 3 rings repo-wide foundation — legible instantly with zero numbers"}, {"num": 35, "lens": "Biomimicry & Cartographic Analogies", "theme": "Self-Healing Fog Physics", "text": "Bronze Patina & Architectural Ink: fresh uninspected AI code renders in soft graphite sketch lines; human-verified code settles into crisp ink; long-stable untouched modules take on a warm archival patina"}, {"num": 36, "lens": "Biomimicry & Cartographic Analogies", "theme": "Self-Healing Fog Physics", "text": "Desire Paths (Campus Footpaths): subtly thicken edges between files the human frequently inspects or navigates together in the Canvas, revealing the developer real mental pathways vs unvisited AI corridors"}, {"num": 37, "lens": "Biomimicry & Cartographic Analogies", "theme": "Orthogonal Calm Cartography", "text": "Invasive Species Radar: flag when an AI introduces a second competing pattern against an established repo norm (e.g. adding axios where native fetch is standard, or a second date parser) like an ecologist spotting a non-native species"}, {"num": 38, "lens": "Biomimicry & Cartographic Analogies", "theme": "Orthogonal Calm Cartography", "text": "Mycorrhizal Root Tethers: when two distant files contain duplicate logic, draw a subtle curved subterranean dotted tether connecting them ONLY when either node is hovered or focused — keeping the idle map visually pristine"}, {"num": 39, "lens": "Biomimicry & Cartographic Analogies", "theme": "Anti-Annoyance Firewall", "text": "Aviation Dark Cockpit Philosophy: when zero high-confidence regrets exist, the Reuse and Regret indicator stays completely dark and absent — no green checkmarks, no 0 issues found trophy banners wasting pixels"}, {"num": 40, "lens": "Biomimicry & Cartographic Analogies", "theme": "Forensic Provenance", "text": "Archaeological Stratigraphy: clicking a file Provenance strip reveals thin horizontal strata (Human Foundation -> AI Expansion -> Human Override -> AI Patch) like soil layers in an excavation trench"}, {"num": 41, "lens": "Biomimicry & Cartographic Analogies", "theme": "Self-Healing Fog Physics", "text": "Half-Life Memory Decay (Gentle Twilight): instead of staying permanently Lit forever, files understood 60+ days ago that have not been touched gently soften into Dusty Twilight — signaling quick 10s refresher available rather than alarm"}, {"num": 42, "lens": "Biomimicry & Cartographic Analogies", "theme": "Zero-Lag <40ms Engine", "text": "Lighthouse Beam Focus: when a Reuse or Blast-Radius warning fires on a milestone, the Canvas softly dims unrelated modules by 30% and aims a warm beam exclusively at the new file, its existing twin, and 1-hop callers"}, {"num": 43, "lens": "Biomimicry & Cartographic Analogies", "theme": "Zero-Lag <40ms Engine", "text": "Seismic Aftershock Preview: hovering a high-blast-radius hub triggers a single calm 400ms ripple along its downstream import edges so the developer viscerally sees what shakes if this contract changes"}, {"num": 44, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Orthogonal Calm Cartography", "text": "SUBSTITUTE a separate Issues tab with an in-situ Canvas Lens toggle: Reuse & Regret findings appear directly on the exact file nodes and twin edges of the existing v1 Wide Canvas — zero new sidebar panels"}, {"num": 45, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Self-Healing Fog Physics", "text": "COMBINE the v1 Visual Freshness Pulse with Fog-of-War into a single unified border-and-fill grammar: border sharpness = disk freshness (solid vs dashed), node surface clarity = human comprehension (lit ink vs soft fog)"}, {"num": 46, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Orthogonal Calm Cartography", "text": "ADAPT the v1 3-Notch Zoom Dial to scale Anti-Rot depth automatically: Plain Why shows 1-line regret risk, Concrete Flow draws the twin-helper tether and blast-radius contours, Exact Code Diff shows side-by-side duplicate hunks"}, {"num": 47, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Orthogonal Calm Cartography", "text": "MODIFY the v1 Museum Audio Guide card so every inspected file includes a single quiet footer chip only when relevant: 1 twin helper found or 2 AI assumptions unconfirmed — clickable in place, absent when clean"}, {"num": 48, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Orthogonal Calm Cartography", "text": "PUT TO ANOTHER USE the v1 Private Ask the Decoder drawer as a 1-click Merge-or-Keep Sandbox: clicking a Reuse twin opens Decoder pre-loaded with both functions so the dev can ask Should I merge these or keep them separate? without polluting coding chat"}, {"num": 49, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Self-Healing Fog Physics", "text": "ELIMINATE numeric quality scores, letter grades (A/B/C), and percentage coverage bars forever — replace all numeric judgment with spatial state (fogged vs lit, tethered vs clean)"}, {"num": 50, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Orthogonal Calm Cartography", "text": "REVERSE the traditional linter flow: instead of blocking or listing 20 warnings after an AI turn, surface at most ONE highest-regret catch in the calm milestone footer (e.g. Heads up: retryFetch duplicates scripts/net.mjs:42) with 1-click inspect"}, {"num": 51, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Self-Healing Fog Physics", "text": "COMBINE Cold-Start / Resume Recaps with Fog Clearing: when returning to a repo after a weekend, the Atlas opens directly to the 2-3 most recently fogged modules as a 60-second Guided Fog-Clear Walk"}, {"num": 52, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Orthogonal Calm Cartography", "text": "ADAPT the v1 Calm HUD ambient pill (which stays tiny during routine work) to show a single subtle amber compass dot ONLY when a high-confidence duplicate or high-blast-radius AI guess lands — never a badge count"}, {"num": 53, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Zero-Lag <40ms Engine", "text": "SUBSTITUTE manual Mark-as-Reviewed buttons with Dwell-and-Skim Clearing: scrolling through a file Exact Code Diff notch or reading its Plain Why card for >4 seconds smoothly dissolves the fog veil with a calm 300ms transition"}, {"num": 54, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "1-Click Guardrail Alchemy", "text": "MODIFY the v1 Project Study Guide concept cards so when a human promotes a caught regret into a 1-Click Guardrail, it also links to the exact concept card explaining WHY this repo uses that pattern"}, {"num": 55, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Self-Healing Fog Physics", "text": "PUT TO ANOTHER USE the Lit-vs-Fogged state as a smart filter for Ask the Decoder: automatically prioritize explaining Fogged symbols more gently while speaking concisely about Lit modules the dev already owns"}, {"num": 56, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "1-Click Guardrail Alchemy", "text": "ELIMINATE modal dialogs for 1-Click Guardrail creation: clicking Save as Guardrail expands an inline 2-line editable rule preview right inside the node card with Confirm / Edit / Cancel — done in 2 seconds"}, {"num": 57, "lens": "SCAMPER on the v1 Calm HUD + Wide Canvas", "theme": "Self-Healing Fog Physics", "text": "REVERSE passive alerts into pull-on-commit verification: offer a silent optional Pre-PR Fog & Regret Glance in the Wide Canvas that lets the dev skim only the still-fogged AI lines and twins before opening a PR"}, {"num": 58, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Anti-Annoyance Firewall", "text": "Anti-Annoyance Inversion 1 (Kill Boilerplate Noise): flag 4-line getters, test fixtures, or React prop types as duplicates -> INVERT: enforce a minimum 12-token + >=2-branch or >=3-call complexity floor AND automatically exempt tests/, fixtures/, migrations/, and generated/ directories from reuse warnings"}, {"num": 59, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Zero-Lag <40ms Engine", "text": "Anti-Annoyance Inversion 2 (Kill Formatter Fog Storms): re-fog 40 files after Prettier, ESLint --fix, or whitespace-only edits -> INVERT: compare normalized AST-lite token hashes before and after edit; if normalized tokens are identical, treat as zero semantic delta and keep all 40 files Lit"}, {"num": 60, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Zero-Lag <40ms Engine", "text": "Anti-Annoyance Inversion 3 (Kill Mid-Thought Interruptions): pop up a Reuse warning while the AI is mid-edit or running a half-finished refactor -> INVERT: run Wave 2 checks strictly after Stop / Milestone stability or explicit user pull, never on PostToolUse or dirty mid-turn states"}, {"num": 61, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Anti-Annoyance Firewall", "text": "Anti-Annoyance Inversion 4 (Kill Alert Fatigue & Wall-of-Warnings): show 14 warnings in a scrollable table -> INVERT: hard cap at max 3 active Regret Catches visible on canvas, ranked by (confidence * blastRadius * regretHorizon), hiding everything below 0.82 confidence"}, {"num": 62, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Zero-Lag <40ms Engine", "text": "Anti-Annoyance Inversion 5 (Kill Red-Badge Anxiety): plaster crimson warning triangles and exclamation icons over every AI file -> INVERT: reserve warm muted amber exclusively for verified high-regret duplicates/blast risks; render Fog as calm low-contrast mist, never red/error styling"}, {"num": 63, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Self-Healing Fog Physics", "text": "Anti-Annoyance Inversion 6 (Kill Guilt-Trip Progress Bars): show You only understand 34% of your repo! -> INVERT: never show a global percentage or denominator; only illuminate the active working set around the current task so fog feels like a helpful flashlight, not a failing grade"}, {"num": 64, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Forensic Provenance", "text": "Anti-Annoyance Inversion 7 (Kill Nagging After Dismissal): re-flag the same intentional duplicate on the next turn -> INVERT: 1-click Intentional / Keep Separate immediately hashes both function signatures + file pair into a permanent quiet-list AND captures an optional 5-word why-note that becomes Human-Decided provenance"}, {"num": 65, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Anti-Annoyance Firewall", "text": "Anti-Annoyance Inversion 8 (Kill Vague Hallucinated Advice): say Consider refactoring this helper for better modularity -> INVERT: enforce strict Proof-First Display — every Reuse alert MUST show Side-by-Side Line Proofs (New: auth.mjs:88 vs Existing: session.mjs:31) and exact shared call-chain tokens"}, {"num": 66, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Anti-Annoyance Firewall", "text": "Anti-Annoyance Inversion 9 (Kill Self-Calibration Failure): keep firing categories the dev always dismisses -> INVERT: maintain a local per-category precision EWMA in .zcode/state; if the user dismisses 3 consecutive alerts of a pattern (e.g. magic-constant-drift), silently raise that detector confidence threshold automatically"}, {"num": 67, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "1-Click Guardrail Alchemy", "text": "Anti-Annoyance Inversion 10 (Kill False AI-Guessed Accusations): label a human-requested timeout as AI-Guessed -> INVERT: extract every noun, number, identifier, and library name from the last 3 user prompts + repo AGENTS.md; if the new token appears there, classify as Prompt-Anchored (Human-Decided), never AI-Guessed"}, {"num": 68, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Anti-Annoyance Firewall", "text": "Anti-Annoyance Inversion 11 (Kill Lock-Step Blocking): block commits or refuse to dismiss until checked -> INVERT: Wave 2 is 100% advisory and non-blocking; zero git pre-commit hooks, zero forced clicks, zero friction on shipping"}, {"num": 69, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Zero-Lag <40ms Engine", "text": "Anti-Annoyance Inversion 12 (Kill Stale Ghost Alerts): keep showing a duplicate warning after the user already merged the functions -> INVERT: bind every alert to both files current blob SHAs; the millisecond either file changes on disk, re-verify in <5ms and auto-evaporate resolved catches with zero manual cleanup"}, {"num": 70, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Anti-Annoyance Firewall", "text": "Anti-Annoyance Inversion 13 (Kill Cross-Session Clutter): accumulate 60 unresolved catches from last month -> INVERT: scope Reuse & Regret strictly to the active branch/working-tree delta against base HEAD (or last 7 days), letting old merged history fade peacefully into the Project Study Guide"}, {"num": 71, "lens": "Reverse Brainstorming (How to Make Devs Rage-Mute Wave 2 in 48 Hours)", "theme": "Anti-Annoyance Firewall", "text": "Anti-Annoyance Inversion 14 (Kill Jargon Overload): display Cyclomatic Delta +7, MinHash Jaccard 0.84 -> INVERT: translate every signal into plain craft language (Near-twin of retryRequest in net.mjs:42; 5 features depend on this file) while hiding raw metrics behind an optional technical tooltip"}, {"num": 72, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Hook-Window Attribution Ledger: record exact (filePath, contentHashAfterEdit, timestamp) inside PostToolUse Edit/Write hooks; any file modification on disk whose hash does NOT match a PostToolUse output hash is automatically classified as Human-Edited directly in IDE or terminal"}, {"num": 73, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Prompt-to-Diff Lexical Grounding: tokenize the triggering UserPromptSubmit text (identifiers, numbers, domain nouns, library names) and match against newly added diff hunks; added logic grounded in prompt tokens gets Human-Requested provenance, while unprompted additions get AI-Guessed"}, {"num": 74, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Orthogonal Calm Cartography", "text": "Silent Assumption Detector (The Big 5 AI Guesses): scan added AI hunks specifically for the 5 highest-regret unprompted AI inventions — (1) invented timeouts/retries/limits, (2) silent catch-and-fallback defaults, (3) new third-party dependencies, (4) schema/storage key names, and (5) security/auth/CORS relaxations"}, {"num": 75, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Git Commit & Co-Author Forensics: parse recent git log commits for Co-authored-by trailers, commit message rationale lines, and human-authored commits outside active ZCode sessions to seed Human-Decided bedrock on Day 1 for existing repos"}, {"num": 76, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Human-Override Elevation: when a human manually edits even 3 lines inside a previously AI-written function (detected via hash delta between Stop and next UserPromptSubmit), promote that hunk to Human-Decided and pin it as a soft-protected anchor against accidental future AI reversion"}, {"num": 77, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "AI-Reversion Alarm (Stepping on Human Bedrock): if a subsequent AI turn overwrites or deletes lines previously tagged Human-Override or documented in a human commit message without the user explicitly mentioning that symbol, surface a high-priority Regret Catch immediately"}, {"num": 78, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "1-Click Guardrail Alchemy", "text": "Comment & ADR Intent Mining: detect inline WHY comments (e.g. // intentionally..., // MUST keep..., // workaround for...) and AGENTS.md rules as high-signal Human-Decided markers that transfer provenance to the surrounding block"}, {"num": 79, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Three-State Provenance Taxonomy (Honest & Calibrated): never force a false binary — use (1) Human-Decided (direct edit, prompt-anchored, or confirmed), (2) AI-Proposed / Unconfirmed (standard AI scaffolding aligned with repo patterns), and (3) AI-Guessed Assumption (unprompted magic value, fallback, or new pattern needing a 5-second glance)"}, {"num": 80, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "One-Click Ratify (Promote Guess to Decision): inside the node inspector, any AI-Guessed Assumption chip has a single quiet Ratify action that flips it to Human-Decided with optional 1-line rationale, instantly clearing uncertainty and feeding the Study Guide"}, {"num": 81, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Orthogonal Calm Cartography", "text": "Edit-Cadence Fingerprinting for Unhooked Sessions: when scanning repos modified outside ZCode hooks, use git blame line-burst heuristics (200-line single-commit function dumps with uniform JSDoc vs incremental 5-line human tweaks across commits) as a low-confidence soft prior clearly labeled inferred"}, {"num": 82, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Default-Value Drift Check: when an AI invents a fallback default (e.g. process.env.PORT || 3000 or timeout = 4500), cross-check every other occurrence of that env var or option key in the repo; mismatched defaults instantly surface as AI-Guessed Drift"}, {"num": 83, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Test-Assertion Provenance Mirror: check whether an AI-added behavior has a corresponding test assertion written or requested by the human vs an AI-invented mock; behaviors covered only by AI-mocked tests carry a subtle soft assumption tag"}, {"num": 84, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Orthogonal Calm Cartography", "text": "Dependency Origin Stamp: when a new package or built-in module enters the codebase, stamp whether it appeared in the user prompt (Human-Chosen) or was introduced autonomously by the agent (AI-Introduced), preventing silent stack sprawl"}, {"num": 85, "lens": "Provenance Forensics (Human-Decided vs. AI-Guessed)", "theme": "Forensic Provenance", "text": "Provenance Expiry on Major Rewrite: if >60% of a Human-Decided function is later rewritten by AI, downgrade its provenance badge to Mixed / Human Intent Mutated so the developer sees that their original decision was silently altered"}, {"num": 86, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Forensic Provenance", "text": "Zero-Prose Canvas Grammar: encode all 4 Wave 2 signals orthogonally without a single word — Fill Clarity = Lit vs Fogged, Concentric Under-Rings = Blast Radius, Stroke Ink vs Graphite Sketch = Human vs AI Provenance, Hover-Only Dotted Arc = Duplicate Twin"}, {"num": 87, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Self-Healing Fog Physics", "text": "Warm Parchment Mist Filter for Fogged Nodes: instead of ugly blur (which hurts legibility), overlay a soft translucent warm-mist stipple/haze pattern over Fogged nodes at 72% opacity so file names stay 100% readable while feeling unmistakably uninspected"}, {"num": 88, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Forensic Provenance", "text": "Ink-Weight Provenance Cue: Human-Decided nodes render with a crisp 1.75px solid architectural-ink border; AI-Proposed uses a clean 1.25px slate hairline; AI-Guessed Assumptions add a subtle 4px corner dog-ear fold like a sticky note waiting to be smoothed flat"}, {"num": 89, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Zero-Lag <40ms Engine", "text": "Tactile Fog-Dissolve Animation: when a user clicks a fogged node and skims it, render a calm radial clearing wave (280ms ease-out) that turns mist into crisp bright parchment — giving genuine micro-satisfaction without confetti or gamified badges"}, {"num": 90, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Orthogonal Calm Cartography", "text": "Hover-Revealed Twin Bridges: keep duplicate-helper arcs completely invisible at rest except for a tiny 5px brass compass pin on the corner of affected nodes; hovering either node unfurls a graceful curved amber bridge straight to its twin with matching call-chain highlights"}, {"num": 91, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Orthogonal Calm Cartography", "text": "Blast-Radius Contour Halos: draw 1 to 3 ultra-thin topographic elevation rings (opacity 0.14 to 0.28) strictly behind high-fan-in hub nodes — immediately exposing load-bearing pillars without adding a single number or label"}, {"num": 92, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Self-Healing Fog Physics", "text": "Calm Legend Strip (Collapsed by Default): place a 1-line minimalist map key along the bottom margin (Lit ink / Fogged mist / Twin pin / Blast rings) that auto-hides after the user third session so the Wide Canvas stays pure cartography"}, {"num": 93, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Self-Healing Fog Physics", "text": "Split-File Fog Gradient (Sub-File Precision): when a human owns 80% of a large file and AI just appended one unreviewed function at the bottom, render a subtle fog gradient only along the lower edge of the node instead of fogging the entire file"}, {"num": 94, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Self-Healing Fog Physics", "text": "Focal Lens Filter Pills (Max 3 Quiet Toggles): allow instant canvas decluttering via three whisper-quiet spatial lenses — All Map, Fogged Only (show what AI changed since I looked), and Regret Watch (show only twins, hubs, and AI guesses)"}, {"num": 95, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Self-Healing Fog Physics", "text": "Dual-Theme Parity (Field Desk Light + Dark HUD): calibrate Fog mist, Topographic contours, and Amber twin-pins across both v1 themes (warm vellum mist + burnt ochre in Light; cool slate fog + muted gold in Dark) preserving WCAG AA contrast"}, {"num": 96, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Forensic Provenance", "text": "Spatial Zoom Semantic Progression: at Wide Atlas zoom, nodes show pure cartographic state (lit/fogged/rings/pin); zooming in smoothly reveals exported helper names and provenance dog-ears without abrupt layout jumps"}, {"num": 97, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Orthogonal Calm Cartography", "text": "Zero-Overlap Force-Relaxed Neighborhoods: group nodes by real directory boundaries (soft rounded archipelago outlines) so cross-archipelago duplicate tethers visibly scream You reinvented something from utils/ over in features/billing/"}, {"num": 98, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Self-Healing Fog Physics", "text": "Quiet Freshness + Fog Synergy: if a file is modified on disk while the canvas is open, its border softly pulses dashed (v1 Freshness Lock) and if the change was an AI write, mist gently rolls back in from the edges in real time"}, {"num": 99, "lens": "The 30-Second Mute Test & Silent Visual Encoding", "theme": "Self-Healing Fog Physics", "text": "1-Second Print/Export Parity: ensure the standalone HTML export freezes the exact Lit-vs-Fogged Atlas and interactive twin-tether inspector so developers can drop a living architecture snapshot into PR descriptions or onboarding docs"}, {"num": 100, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "1-Click Guardrail Alchemy", "text": "Failure Mode 1 (AGENTS.md Guardrail Bloat): after 40 clicks of Save as Guardrail, AGENTS.md turns into a 400-line prompt soup that slows AI turns -> DEFENSE: enforce a strict 12-rule active guardrail cap inside a dedicated managed block with automatic deduplication, merging similar scars, and pruning rules that had 0 near-misses in 60 days"}, {"num": 101, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Self-Healing Fog Physics", "text": "Failure Mode 2 (Git Rebase / Branch Switch Fog Explosion): switching from feature-A to main rewrites 80 files and fogs the whole atlas -> DEFENSE: key Lit states by (relPath + gitBlobSha) AND keep a rolling LRU of the last 500 seen (relPath, blobSha) pairs, so switching back to main instantly restores Lit status with zero re-fogging"}, {"num": 102, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Self-Healing Fog Physics", "text": "Failure Mode 3 (Teammate Pull vs AI Churn Confusion): git pull brings in 15 teammate files and marks them as AI-Fogged -> DEFENSE: inspect commit author/committer metadata on pulled commits; render teammate changes as Cool Mist (Teammate Updated) distinct from Warm Mist (AI Unreviewed)"}, {"num": 103, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Orthogonal Calm Cartography", "text": "Failure Mode 4 (Multi-Language Regex Parser Blind Spots): naive JS-centric tokenizers break on Python indentation, Rust macros, or SQL -> DEFENSE: build a tiny language-profile table (6 profiles: JS/TS, Python, Go, Rust, Java/C#, Generic-Braced) covering comment syntax, string delimiters, and block boundaries in <80 lines total"}, {"num": 104, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Zero-Lag <40ms Engine", "text": "Failure Mode 5 (Index Corruption / Windows File Locks): parallel hook invocations corrupt .zcode/vibe-debrief-index.json -> DEFENSE: reuse Vibe Debrief atomic sibling-.tmp + renameSync with Windows EPERM/EACCES retry, and treat the entire fingerprint index as a 100% rebuildable cache (if corrupt, silently rebuild Hot Ring in <40ms)"}, {"num": 105, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Zero-Lag <40ms Engine", "text": "Failure Mode 6 (Monorepo Cold-Start Lag): opening a 4,000-file monorepo freezes the panel -> DEFENSE: never scan the full repo eagerly; lazily index only git-modified files + git-log top-30 recent files + explicit import targets, maintaining a strict 40ms frame budget"}, {"num": 106, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "1-Click Guardrail Alchemy", "text": "Failure Mode 7 (Stale Guardrail Contradictions): a guardrail says Always use retryFetch in net.mjs, then net.mjs gets deleted 2 months later -> DEFENSE: attach a verified anchor path+symbol to every guardrail; when the anchor disappears from disk, auto-flag the guardrail as Broken Anchor and offer 1-click retire"}, {"num": 107, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Forensic Provenance", "text": "Failure Mode 8 (False Provenance on Copy-Paste from External Docs): human pastes a 60-line snippet in IDE and Wave 2 calls it AI-Written -> DEFENSE: trust the Hook-Window Attribution Ledger above all heuristics — if ZCode PostToolUse did not write that blob SHA, never label it AI-Written"}, {"num": 108, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Zero-Lag <40ms Engine", "text": "Failure Mode 9 (Barrel File / index.ts Blast-Radius Inflation): a barrel re-export file gets 40 fan-in edges and triggers false Blast-Radius panic -> DEFENSE: detect pure re-export barrel files (export * from / export { ... } from with zero local logic) and resolve blast-radius edges transitively to the actual defining symbol file"}, {"num": 109, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Zero-Lag <40ms Engine", "text": "Failure Mode 10 (Vendor / Dist / Minified File Indexing Poison): minified bundles explode Winnowing fingerprints and hang tokenization -> DEFENSE: automatically skip binary files, files >150KB, lines >500 chars avg, and gitignored/dist/build/vendor paths before reading"}, {"num": 110, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "1-Click Guardrail Alchemy", "text": "Failure Mode 11 (Session-Start Hook Context Bloat): injecting all Wave 2 state into SessionStart wastes agent tokens every turn -> DEFENSE: inject ZERO atlas/fog data into SessionStart; only surface active concise Guardrails (<= 8 lines max) and keep all Reuse & Fog data strictly inside the local engine and panel"}, {"num": 111, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Zero-Lag <40ms Engine", "text": "Failure Mode 12 (Semantic Duplicate Misses Across Paradigms): regex Winnowing misses two functions doing the exact same thing with totally different idioms (loop vs reduce) -> DEFENSE: add a lightweight behavioral-signature vector (external API calls + error codes + URL/regex patterns + return shape) so idiom-different twins still match on side-effect profile"}, {"num": 112, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Self-Healing Fog Physics", "text": "Failure Mode 13 (Uncalibrated Fog Decay Annoyance): aggressive time-based decay re-fogs stable files every week -> DEFENSE: default re-fogging strictly to real semantic code mutation (new diff delta), making 60-day Twilight a whisper-subtle archival tint rather than active fog"}, {"num": 113, "lens": "Pre-Mortem & Failure Mode Analysis (Day-60 Rot of the Anti-Rot Engine Itself)", "theme": "Forensic Provenance", "text": "Failure Mode 14 (Privacy & Telemetry Suspicion): devs worry Provenance tracking is surveillance -> DEFENSE: keep 100% of Lit-vs-Fogged and Provenance ledgers strictly inside gitignored .zcode/ local storage (never committed to git, never sent off-machine), and state this explicitly in 1 plain line"}, {"num": 114, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Dual-Destination 1-Click Guardrail Routing: let 1-click Save as Guardrail write a crisp 1-line imperative rule to BOTH the repo managed guardrail block (AGENTS.md between <!-- vibe-debrief:guardrails --> markers, opt-in) AND personal ZCode MEMORY.md (default, zero repo diff)"}, {"num": 115, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Canonical-Helper Pointer Format: every Reuse guardrail compiles into a standardized 18-word template: Reuse <symbol> in <path> for <intent>; do not reimplement locally (anchored: <symbol>@<path>) — maximal signal for coding AIs in minimal tokens"}, {"num": 116, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Zero-LLM Guardrail Synthesis: generate the editable 1-line guardrail directly from deterministic AST-lite metadata (canonical file, exported symbol, duplicated behavior verb, or ratified AI-guess value) in <2ms without calling any LLM"}, {"num": 117, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Guardrail Hit Counter & Self-Pruning: whenever the local Tier 1 scanner detects that an AI turn actually imported a Guardrail canonical helper instead of duplicating it, increment a silent saved-once counter so high-value rules stay pinned while unused rules retire cleanly"}, {"num": 118, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "Zero-Lag <40ms Engine", "text": "Tier 0 / Tier 1 / Tier 2 Architecture Split: Tier 0 (<10ms, git status/blob SHA + Hot Ring cache check) runs on panel open; Tier 1 (<35ms, Winnowing clones + call-signature match + reverse-import blast radius + Big-5 AI-guess regex) runs locally on milestones/pull; Tier 2 (on-demand cheap Flash LLM) runs ONLY when the human clicks Explain Trade-off or Merge Plan"}, {"num": 119, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Pure-Function Engine Modularity: house Wave 2 in a new zero-dep module scripts/anti-rot-engine.mjs with pure functions (indexHotRing, detectReuseAndRegrets, computeBlastRadius, updateFogLedger, synthesizeGuardrailRule) — keeping scripts/debrief-engine.mjs clean and strictly stdio-free"}, {"num": 120, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Minimal MCP Tool Surface Expansion: avoid tool bloat by adding at most 2 focused MCP tools (vibe_debrief_atlas_scan for on-demand Tier 0/1 local scan and vibe_debrief_guardrail_action for ratify/dismiss/save-guardrail/clear-fog) instead of 8 granular endpoints"}, {"num": 121, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "Self-Healing Fog Physics", "text": "Zero-Config Onboarding on Existing Repos: on first run in an older codebase, seed the Atlas by marking files committed by git config user.email in the last 30 days as Lit, untouched older files as Neutral/Uncharted, and only future AI-edited files as Fogged — zero fake fog wall on Day 1"}, {"num": 122, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Prompt-Injection-Free Guardrail Replay: during SessionStart, only inject Guardrails whose anchor files are inside the active Hot Ring or mentioned in recent git history, preventing prompt bloat in multi-service repos"}, {"num": 123, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "1-Click Copy Refactor Prompt (Human-in-the-Loop): next to Save as Guardrail, offer Copy 1-Line Fix Prompt (Replace duplicate parseRetry in billing.mjs:44 with canonical retryFetch from scripts/net.mjs:18) so the human decides whether to refactor now or later — never auto-editing code behind their back"}, {"num": 124, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "Self-Healing Fog Physics", "text": "Interactive Diff-Twin Split View Inside Zoom Notch 3: clicking a Reuse Twin opens both the newly added function and its canonical twin side-by-side at Zoom Notch 3 with matching structural tokens highlighted in warm ochre and divergent lines highlighted in slate"}, {"num": 125, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Unified State Schema Discipline: separate volatile rebuildable index cache (.zcode/vibe-debrief-index.json) from durable human intent (.zcode/vibe-debrief-atlas.json holding Lit blob SHAs, ratified decisions, and immune-tolerance pairs) so clearing cache never erases human understanding"}, {"num": 126, "lens": "1-Click Guardrail Alchemy & Architectural Trade-off Synthesis", "theme": "1-Click Guardrail Alchemy", "text": "Regret Catch Lifecycle States: every catch lives in a clean 4-state machine (Active -> Resolved-On-Disk | Ratified-Intentional | Promoted-to-Guardrail) with automatic disk reconciliation so nothing ever lingers as stale homework"}], "insights": ["Theme 1 (Orthogonal Calm Cartography): Wave 2 adds zero new tabs, lists, or red badges — all 4 signals live natively on the v1 Wide Canvas via orthogonal visual channels (fill clarity=Fog, ink/dog-ear=Provenance, under-rings=Blast Radius, hover-only amber bridge=Duplicate Twin) governed by Aviation Dark Cockpit silence when clean", "Theme 2 (Zero-Lag 3-Tier Engine <40ms): Split strictly into PostToolUse Attribution Ledger (<2ms, no scanning), Tier 0+1 Local Deterministic Analyzer (<35ms Hot Ring using git blob-SHA caching, 120-line lexical normalizer, Winnowing k-gram clones, behavioral call-signatures, and transitive reverse-import blast radius), and Tier 2 On-Demand Cheap Flash Decoder (zero hot-path LLM tokens)", "Theme 3 (Self-Healing Zero-Upkeep Fog Physics): Passive clearing on dwell/inspect/IDE-edit, semantic-only re-fogging immune to Prettier/formatters via normalized token hashing, (relPath+blobSha) 500-entry LRU for branch-switch immunity, teammate Cool Mist vs AI Warm Mist, and Day-1 warm-start from git user.email", "Theme 4 (Forensic Provenance Without Tagging): Combine the PostToolUse Hook-Window Attribution Ledger (ground truth for IDE vs AI edits), Prompt-to-Diff lexical grounding, and the Big-5 Silent AI-Guess detector into an honest 3-state taxonomy (Human-Decided, AI-Proposed, AI-Guessed Assumption) with Human-Override reversion protection", "Theme 5 (Anti-Annoyance Precision Firewall): Enforce Delete-or-Merge Proof Test (exact existing file+line required), >=12-token complexity floor, max 3 visible catches above 0.82 confidence, Adaptive Immune Tolerance hashes for Intentional dismissals, auto-evaporation on disk resolution, and per-category EWMA self-calibration", "Theme 6 (Bounded 1-Click Guardrail Alchemy): Compile caught regrets in <2ms into 18-word anchored rules routed to ZCode MEMORY.md by default (or opt-in managed AGENTS.md block), capped at 12 active rules with broken-anchor auto-retirement and Hot-Ring-scoped SessionStart replay"], "decisions": ["Wave 2 Must-Have Core: (1) scripts/anti-rot-engine.mjs Tier 0+1 local analyzer (<40ms Hot Ring), (2) Hook-Window Attribution Ledger + 3-state Provenance, (3) Lit-vs-Fogged self-healing Atlas overlay on v1 Wide Canvas, (4) Proof-First Reuse Twin + Transitive Blast-Radius contours (max 3 catches), (5) 1-Click Ratify / Immune Tolerance / Guardrail Alchemy", "Wave 2 Should-Have: (1) Teammate Cool Mist vs AI Warm Mist distinction, (2) Zoom-Notch-3 side-by-side Diff Twin split view, (3) 1-Click Copy Refactor Prompt, (4) Standalone HTML export parity for Atlas + Twin Inspector, (5) Self-calibrating EWMA precision tuning", "Wave 2 Won-t-Do / Guardrails Against Bloat: No global percentage understanding scores, no red error badges or warning tables, no blocking git pre-commit hooks, no background watcher daemons, no hot-path LLM calls, and no unbounded AGENTS.md dumping"]};
+
+  /* ---------------- THEME TOGGLE (Field Desk Light / Dark HUD Parity) ---------------- */
+  const themeBtn = document.getElementById("themeToggleBtn");
+  themeBtn.addEventListener("click", () => {
+    const html = document.documentElement;
+    const next = html.getAttribute("data-theme") === "dark-hud" ? "field-desk" : "dark-hud";
+    html.setAttribute("data-theme", next);
+    themeBtn.textContent = next === "dark-hud" ? "Theme: Dark HUD" : "Theme: Field Desk";
+  });
+
+  /* ---------------- 1. INTERACTIVE LIT-VS-FOGGED ATLAS SIMULATOR ---------------- */
+  const INITIAL_NODES = [
+    {
+      id: "net",
+      file: "scripts/net.mjs",
+      short: "net.mjs",
+      x: 42, y: 80, w: 154, h: 64,
+      state: "lit", // lit | fogged | team | uncharted
+      provenance: "human", // human | ai-proposed | ai-guess
+      blastRings: 2,
+      twinWith: "retry",
+      story: "Canonical HTTP fetch wrapper with jittered exponential backoff (5000ms base timeout) and AbortSignal cleanup.",
+      signals: "Human-Decided bedrock (authored 9 days ago). 4 downstream modules import retryWithBackoff. Twin pin: duplicated by features/billing/retry.mjs.",
+      blobSha: "a41c9e2"
+    },
+    {
+      id: "store",
+      file: "scripts/state-store.mjs",
+      short: "state-store.mjs",
+      x: 42, y: 194, w: 154, h: 64,
+      state: "lit",
+      provenance: "human",
+      blastRings: 3,
+      twinWith: null,
+      story: "Atomic state persistence using sibling .tmp write + renameSync with Windows EPERM/EACCES retry.",
+      signals: "Repo-wide pillar (3 elevation rings · 5 features across 3 directories depend on its JSON contract). Human-Decided bedrock.",
+      blobSha: "9f20be1"
+    },
+    {
+      id: "date",
+      file: "scripts/format-date.mjs",
+      short: "format-date.mjs",
+      x: 42, y: 314, w: 154, h: 54,
+      state: "uncharted",
+      provenance: "human",
+      blastRings: 0,
+      twinWith: null,
+      story: "Stable ISO-8601 UTC date formatting utility untouched in 45 days.",
+      signals: "Uncharted / Quiet: outside the 14-day active working set, so it creates zero fog anxiety.",
+      blobSha: "1108fa4"
+    },
+    {
+      id: "retry",
+      file: "features/billing/retry.mjs",
+      short: "billing/retry.mjs",
+      x: 304, y: 80, w: 182, h: 64,
+      state: "fogged",
+      provenance: "ai-guess",
+      blastRings: 1,
+      twinWith: "net",
+      story: "AI-created retry loop for Stripe invoice polling. Reimplements fetch + AbortSignal.timeout + loop instead of calling scripts/net.mjs:retryWithBackoff.",
+      signals: "AI Fogged (written 6 min ago via PostToolUse). 88% call-signature match to scripts/net.mjs:42. Corner dog-ear: AI-Guessed 4500ms timeout + silent catch {}.",
+      blobSha: "7c94d10"
+    },
+    {
+      id: "tax",
+      file: "features/billing/tax-rules.mjs",
+      short: "billing/tax-rules.mjs",
+      x: 304, y: 170, w: 182, h: 64,
+      state: "team",
+      provenance: "human",
+      blastRings: 1,
+      twinWith: null,
+      story: "EU VAT rounding table updated by teammate Clara in commit c82f11a.",
+      signals: "Cool Mist (Teammate Updated via git pull — never confused with AI churn). Click Skim to bring into your mental model.",
+      blobSha: "c82f11a"
+    },
+    {
+      id: "canvas",
+      file: "ui/canvas-bridge.mjs",
+      short: "ui/canvas-bridge.mjs",
+      x: 304, y: 310, w: 172, h: 58,
+      state: "lit",
+      provenance: "ai-proposed",
+      blastRings: 1,
+      twinWith: null,
+      story: "MCP Apps window.parent.postMessage JSON-RPC 2.0 bridge with strict CSP hygiene.",
+      signals: "Lit (skimmed during last milestone). AI-Proposed scaffolding aligned with repo conventions.",
+      blobSha: "5e31a09"
+    },
+    {
+      id: "checkout",
+      file: "features/checkout/flow.mjs",
+      short: "checkout/flow.mjs",
+      x: 506, y: 310, w: 176, h: 58,
+      state: "fogged",
+      provenance: "ai-proposed",
+      blastRings: 0,
+      twinWith: null,
+      story: "Orchestrates cart lock -> billing retry -> receipt state write when user confirms payment.",
+      signals: "AI Fogged (42 lines added in last milestone, uninspected). Imports billing/retry.mjs.",
+      blobSha: "8b40e31"
+    }
+  ];
+
+  let atlasNodes = INITIAL_NODES.map(n => ({ ...n }));
+  let selectedNodeId = "retry";
+  let hoveredNodeId = null;
+  let activeAtlasLens = "all";
+
+  const atlasNodesG = document.getElementById("atlasNodes");
+  const atlasContoursG = document.getElementById("atlasContours");
+  const atlasEffectsG = document.getElementById("atlasEffects");
+  const twinBridgePath = document.getElementById("twinBridgePath");
+  const twinBridgeLabel = document.getElementById("twinBridgeLabel");
+  const atlasEventLog = document.getElementById("atlasEventLog");
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    return el;
+  }
+
+  function updateAtlasHud() {
+    const fogCount = atlasNodes.filter(n => n.state === "fogged").length;
+    const teamCount = atlasNodes.filter(n => n.state === "team").length;
+    const twinActive = atlasNodes.some(n => n.twinWith && n.state !== "lit");
+    const hudText = document.getElementById("atlasHudText");
+    const hudDot = document.getElementById("atlasHudDot");
+    if (fogCount === 0 && !twinActive) {
+      hudDot.classList.add("quiet");
+      hudText.textContent = teamCount > 0
+        ? "Dark Cockpit · 0 AI fog · " + teamCount + " teammate update"
+        : "Dark Cockpit · All active territory lit & calm";
+    } else {
+      hudDot.classList.remove("quiet");
+      const parts = [];
+      if (fogCount > 0) parts.push(fogCount + " AI fogged");
+      if (twinActive) parts.push("1 twin pin");
+      hudText.textContent = "Calm HUD · " + parts.join(" · ");
+    }
+  }
+
+  function nodeMatchesLens(node) {
+    if (activeAtlasLens === "all") return true;
+    if (activeAtlasLens === "fogged") return node.state === "fogged" || node.state === "team";
+    if (activeAtlasLens === "regret") return Boolean(node.twinWith || node.provenance === "ai-guess" || node.blastRings >= 3);
+    return true;
+  }
+
+  function updateTwinBridge() {
+    const show = hoveredNodeId === "retry" || hoveredNodeId === "net" || selectedNodeId === "retry";
+    twinBridgePath.classList.toggle("visible", show);
+    twinBridgeLabel.setAttribute("opacity", show ? "1" : "0");
+  }
+
+  function triggerClearWave(node) {
+    const cx = node.x + node.w / 2;
+    const cy = node.y + node.h / 2;
+    const c = svgEl("circle", {
+      cx, cy, r: 34,
+      fill: "none",
+      stroke: "var(--sage)",
+      "stroke-width": 2.2,
+      class: "fog-clear-ring"
+    });
+    atlasEffectsG.appendChild(c);
+    setTimeout(() => c.remove(), 600);
+  }
+
+  function renderAtlas() {
+    atlasContoursG.innerHTML = "";
+    atlasNodesG.innerHTML = "";
+
+    // Topographic Blast-Radius Under-Rings
+    atlasNodes.forEach(node => {
+      if (node.blastRings <= 0) return;
+      const cx = node.x + node.w / 2;
+      const cy = node.y + node.h / 2;
+      const dim = !nodeMatchesLens(node);
+      for (let i = 1; i <= node.blastRings; i++) {
+        const rx = node.w / 2 + i * 11;
+        const ry = node.h / 2 + i * 9;
+        atlasContoursG.appendChild(svgEl("ellipse", {
+          cx, cy, rx, ry,
+          fill: "none",
+          stroke: "var(--brass)",
+          "stroke-width": 1,
+          opacity: dim ? 0.05 : (0.30 - i * 0.06)
+        }));
+      }
+    });
+
+    // Nodes
+    atlasNodes.forEach(node => {
+      const g = svgEl("g", {
+        class: "atlas-node" + (node.id === selectedNodeId ? " selected" : "") + (!nodeMatchesLens(node) ? " dimmed" : ""),
+        "data-id": node.id
+      });
+
+      const fill = node.state === "lit"
+        ? "var(--paper-card)"
+        : node.state === "fogged"
+          ? "var(--fog-fill)"
+          : node.state === "team"
+            ? "var(--alpine-bg)"
+            : "var(--paper-deep)";
+
+      const stroke = node.provenance === "human"
+        ? "var(--ink)"
+        : node.provenance === "ai-guess"
+          ? "var(--brass)"
+          : "var(--ink-faint)";
+
+      const strokeWidth = node.provenance === "human" ? 1.85 : 1.25;
+      const dash = node.state === "fogged" || node.state === "team" ? "5 3" : "none";
+
+      const rect = svgEl("rect", {
+        x: node.x, y: node.y, width: node.w, height: node.h, rx: 9,
+        fill, stroke, "stroke-width": strokeWidth,
+        "stroke-dasharray": dash,
+        class: "atlas-node-rect" + (node._pulsing ? " freshness-pulse" : "")
+      });
+      g.appendChild(rect);
+
+      // Warm or Cool Mist Stipple Overlay
+      if (node.state === "fogged" || node.state === "team") {
+        g.appendChild(svgEl("rect", {
+          x: node.x + 1, y: node.y + 1, width: node.w - 2, height: node.h - 2, rx: 8,
+          fill: node.state === "fogged" ? "url(#warmMistPattern)" : "url(#coolMistPattern)",
+          "pointer-events": "none"
+        }));
+      }
+
+      // 4px Corner Dog-Ear Fold for AI-Guessed Assumptions
+      if (node.provenance === "ai-guess") {
+        const fx = node.x + node.w;
+        const fy = node.y;
+        g.appendChild(svgEl("polygon", {
+          points: (fx - 14) + "," + fy + " " + fx + "," + (fy + 14) + " " + (fx - 14) + "," + (fy + 14),
+          fill: "var(--brass)",
+          opacity: 0.85
+        }));
+      }
+
+      // Brass Compass Pin for Duplicate Twins
+      if (node.twinWith) {
+        g.appendChild(svgEl("circle", {
+          cx: node.x + 11, cy: node.y + 11, r: 4.5,
+          fill: "var(--brass)",
+          stroke: "var(--paper-card)",
+          "stroke-width": 1.3
+        }));
+      }
+
+      // File label
+      const title = svgEl("text", {
+        x: node.x + (node.twinWith ? 22 : 12),
+        y: node.y + 26,
+        "font-family": "var(--font-mono)",
+        "font-size": 11.5,
+        "font-weight": 700,
+        fill: "var(--ink)"
+      });
+      title.textContent = node.short;
+      g.appendChild(title);
+
+      // Subtle state line
+      const sub = svgEl("text", {
+        x: node.x + 12,
+        y: node.y + 45,
+        "font-family": "var(--font-mono)",
+        "font-size": 9.5,
+        fill: node.state === "fogged" ? "var(--brass)" : node.state === "team" ? "var(--alpine)" : "var(--ink-faint)"
+      });
+      const stateLabel = node.state === "lit" ? "LIT · " + node.blobSha
+        : node.state === "fogged" ? "AI FOG · unskimmed"
+        : node.state === "team" ? "TEAM PULL · Clara"
+        : "UNCHARTED · quiet";
+      sub.textContent = stateLabel;
+      g.appendChild(sub);
+
+      g.addEventListener("click", () => {
+        selectedNodeId = node.id;
+        renderAtlas();
+        renderAtlasInspector();
+      });
+      g.addEventListener("mouseenter", () => {
+        hoveredNodeId = node.id;
+        updateTwinBridge();
+      });
+      g.addEventListener("mouseleave", () => {
+        hoveredNodeId = null;
+        updateTwinBridge();
+      });
+
+      atlasNodesG.appendChild(g);
+    });
+
+    updateTwinBridge();
+    updateAtlasHud();
+  }
+
+  function renderAtlasInspector() {
+    const node = atlasNodes.find(n => n.id === selectedNodeId) || atlasNodes[0];
+    document.getElementById("inspFile").textContent = node.file;
+    document.getElementById("inspStory").textContent = node.story;
+    document.getElementById("inspSignals").textContent = node.signals;
+
+    const chips = document.getElementById("inspChips");
+    chips.innerHTML = "";
+    const addChip = (text, cls) => {
+      const s = document.createElement("span");
+      s.className = "chip " + cls;
+      s.textContent = text;
+      chips.appendChild(s);
+    };
+
+    if (node.state === "lit") addChip("Lit · Verified", "chip-lit");
+    else if (node.state === "fogged") addChip("AI Fogged", "chip-fog");
+    else if (node.state === "team") addChip("Teammate Updated", "chip-team");
+    else addChip("Uncharted", "chip-neutral");
+
+    if (node.provenance === "human") addChip("Human-Decided", "chip-human");
+    else if (node.provenance === "ai-guess") addChip("AI-Guessed Dog-Ear", "chip-fog");
+    else addChip("AI-Proposed", "chip-neutral");
+
+    if (node.blastRings >= 3) addChip("Blast: Repo Pillar (3 rings)", "chip-fog");
+    else if (node.blastRings === 2) addChip("Blast: Cross-Module (2 rings)", "chip-neutral");
+
+    const actions = document.getElementById("inspActions");
+    actions.innerHTML = "";
+
+    if (node.state === "fogged" || node.state === "team" || node.state === "uncharted") {
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "btn btn-sage";
+      clearBtn.textContent = "Skim & Clear Fog (Passive Dwell)";
+      clearBtn.addEventListener("click", () => {
+        node.state = "lit";
+        triggerClearWave(node);
+        atlasEventLog.textContent = "Cleared fog on " + node.file + " -> stored (" + node.file + ", " + node.blobSha + ") in 500-entry Lit LRU.";
+        renderAtlas();
+        renderAtlasInspector();
+      });
+      actions.appendChild(clearBtn);
+    }
+
+    if (node.provenance === "ai-guess") {
+      const ratifyBtn = document.createElement("button");
+      ratifyBtn.type = "button";
+      ratifyBtn.className = "btn";
+      ratifyBtn.textContent = "Ratify AI Guess -> Human-Decided";
+      ratifyBtn.addEventListener("click", () => {
+        node.provenance = "human";
+        node.state = "lit";
+        node.signals = "Ratified by developer: intentional override promoted to Human-Decided bedrock (protected from silent AI reversion).";
+        triggerClearWave(node);
+        atlasEventLog.textContent = "Ratified " + node.file + " -> dog-ear smoothed flat; border promoted to solid architectural ink.";
+        renderAtlas();
+        renderAtlasInspector();
+      });
+      actions.appendChild(ratifyBtn);
+    }
+  }
+
+  // Atlas lens pills
+  document.getElementById("atlasLensPills").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-atlas-lens]");
+    if (!btn) return;
+    activeAtlasLens = btn.getAttribute("data-atlas-lens");
+    document.querySelectorAll("[data-atlas-lens]").forEach(b => b.classList.toggle("active", b === btn));
+    renderAtlas();
+  });
+
+  // Atlas Disk Event Simulators
+  document.getElementById("simAiEditBtn").addEventListener("click", () => {
+    const node = atlasNodes.find(n => n.id === selectedNodeId) || atlasNodes[0];
+    node.state = "fogged";
+    node.provenance = "ai-guess";
+    node.blobSha = Math.random().toString(16).slice(2, 9);
+    node._pulsing = true;
+    node.signals = "PostToolUse recorded new AI blob " + node.blobSha + " (+14 semantic tokens, +2 branches). Soft warm mist rolled back over node.";
+    atlasEventLog.textContent = "AI logic edit detected on " + node.file + " (semantic token delta > 0) -> Freshness pulse + Warm Mist restored in 11ms.";
+    renderAtlas();
+    renderAtlasInspector();
+    setTimeout(() => { node._pulsing = false; renderAtlas(); }, 1800);
+  });
+
+  document.getElementById("simPrettierBtn").addEventListener("click", () => {
+    const node = atlasNodes.find(n => n.id === selectedNodeId) || atlasNodes[0];
+    node._pulsing = true;
+    atlasEventLog.textContent = "Prettier ran across 18 files -> normalized AST-lite token hashes IDENTICAL (0 semantic delta). ZERO files re-fogged!";
+    renderAtlas();
+    setTimeout(() => { node._pulsing = false; renderAtlas(); }, 1200);
+  });
+
+  document.getElementById("simHumanEditBtn").addEventListener("click", () => {
+    const node = atlasNodes.find(n => n.id === selectedNodeId) || atlasNodes[0];
+    node.state = "lit";
+    node.provenance = "human";
+    node.blobSha = Math.random().toString(16).slice(2, 9);
+    node.signals = "Disk hash did NOT match PostToolUse ledger -> classified Human IDE Edit. Fog auto-cleared; pinned as Human-Decided bedrock.";
+    triggerClearWave(node);
+    atlasEventLog.textContent = "Human IDE edit detected on " + node.file + " via Hook-Window Ledger -> Auto-Lit + Human-Decided ink.";
+    renderAtlas();
+    renderAtlasInspector();
+  });
+
+  document.getElementById("simResetAtlasBtn").addEventListener("click", () => {
+    atlasNodes = INITIAL_NODES.map(n => ({ ...n }));
+    selectedNodeId = "retry";
+    activeAtlasLens = "all";
+    document.querySelectorAll("[data-atlas-lens]").forEach(b => b.classList.toggle("active", b.getAttribute("data-atlas-lens") === "all"));
+    atlasEventLog.textContent = "Atlas reset to initial milestone snapshot.";
+    renderAtlas();
+    renderAtlasInspector();
+  });
+
+  renderAtlas();
+  renderAtlasInspector();
+
+  /* ---------------- 2. INTERACTIVE REUSE & REGRET INSPECTOR ---------------- */
+  const CATCHES = [
+    {
+      id: "twin-retry",
+      title: "Duplicate Helper: retryBillingCall",
+      meta: "Confidence 0.91 · Horizon: 1-week drift · Twin in scripts/net.mjs:42",
+      provenance: "AI-Proposed (Unprompted)",
+      status: "active", // active | immunized | guardrail | ratified
+      plainWhy: "The AI wrote a brand-new retry loop inside features/billing/retry.mjs even though scripts/net.mjs:42 already exports retryWithBackoff with jitter and cleanup. If you fix a timeout bug next week in net.mjs, billing will silently stay broken.",
+      flowSummary: "checkout/flow.mjs -> billing/retry.mjs:18 [NEW TWIN]  ~~88% call-chain match~~>  scripts/net.mjs:42 [CANONICAL EXPORT] (used by 4 other modules). Shared call chain: fetch -> AbortSignal.timeout -> catch -> backoff delay.",
+      leftTitle: "NEW · features/billing/retry.mjs:18-34",
+      leftTag: "AI-Written",
+      leftCode: [
+        'export async function retryBillingCall(url, body) {',
+        '  for (let i = 0; i < 3; i++) {',
+        '    try {',
+        '      const res = await <span class="hl-twin">fetch(url, {</span>',
+        '        method: "POST", body: JSON.stringify(body),',
+        '        <span class="hl-twin">signal: AbortSignal.timeout(</span><span class="hl-guess">4500</span><span class="hl-twin">)</span>',
+        '      });',
+        '      if (res.ok) return <span class="hl-twin">res.json()</span>;',
+        '    } <span class="hl-guess">catch {}</span> // silent swallow',
+        '    await <span class="hl-twin">sleep(250 * (i + 1))</span>;',
+        '  }',
+        '}'
+      ].join("\n"),
+      rightTitle: "CANONICAL · scripts/net.mjs:42-59",
+      rightTag: "Human-Decided",
+      rightCode: [
+        'export async function <span class="hl-human">retryWithBackoff</span>(url, opts = {}) {',
+        '  const { retries = 3, timeoutMs = <span class="hl-human">5000</span> } = opts;',
+        '  for (let attempt = 0; attempt < retries; attempt++) {',
+        '    try {',
+        '      const res = await <span class="hl-twin">fetch(url, {</span>',
+        '        ...opts,',
+        '        <span class="hl-twin">signal: AbortSignal.timeout(timeoutMs)</span>',
+        '      });',
+        '      if (res.ok) return <span class="hl-twin">res.json()</span>;',
+        '    } catch (err) { if (attempt === retries - 1) throw err; }',
+        '    await <span class="hl-twin">sleep(jitteredDelay(attempt))</span>;',
+        '  }',
+        '}'
+      ].join("\n"),
+      defaultGuardrail: "Reuse retryWithBackoff in scripts/net.mjs for HTTP retry loops; do not reimplement locally (anchored: retryWithBackoff@scripts/net.mjs)",
+      fixPrompt: "Replace duplicate retryBillingCall in features/billing/retry.mjs:18 with canonical retryWithBackoff imported from scripts/net.mjs:42."
+    },
+    {
+      id: "ai-guess-timeout",
+      title: "AI-Guessed Assumption: 4500ms + Silent Catch",
+      meta: "Confidence 0.87 · Horizon: 1-hour bug · Unprompted constant drift",
+      provenance: "AI-Guessed Assumption",
+      status: "active",
+      plainWhy: "Your prompt asked to 'poll invoice status cleanly', with zero mention of timeouts or ignoring errors. The AI invented a 4500ms timeout (repo standard in scripts/net.mjs:43 is 5000ms) and swallowed network errors with an empty catch {}.",
+      flowSummary: "UserPrompt tokens: [poll, invoice, status, cleanly] -> Diff additions NOT grounded in prompt: [4500, catch {}]. Cross-repo check found timeoutMs = 5000 in 3 Human-Decided files.",
+      leftTitle: "AI-GUESSED · features/billing/retry.mjs:23-26",
+      leftTag: "Unprompted",
+      leftCode: [
+        '// Prompt never mentioned timeout or silent swallow:',
+        'signal: AbortSignal.timeout(<span class="hl-guess">4500</span>)',
+        '...',
+        '} <span class="hl-guess">catch {}</span> // hides 502 &amp; TLS errors'
+      ].join("\n"),
+      rightTitle: "REPO NORM · scripts/net.mjs:43 &amp; 52",
+      rightTag: "Human-Decided",
+      rightCode: [
+        '// Established Human-Decided norm (3 files):',
+        'const { retries = 3, timeoutMs = <span class="hl-human">5000</span> } = opts;',
+        '...',
+        '} <span class="hl-human">catch (err) { if (attempt === retries - 1) throw err; }</span>'
+      ].join("\n"),
+      defaultGuardrail: "Use 5000ms default HTTP timeout and rethrow final retry errors; never add silent catch {} blocks (anchored: retryWithBackoff@scripts/net.mjs)",
+      fixPrompt: "Align features/billing/retry.mjs timeout to repo standard 5000ms and propagate the final error instead of empty catch {}."
+    },
+    {
+      id: "blast-store",
+      title: "High Blast Radius: state-store.mjs Schema",
+      meta: "Confidence 0.85 · Horizon: 1-hour break · 5 features across 3 dirs",
+      provenance: "Human Bedrock Modified",
+      status: "active",
+      plainWhy: "This milestone added a new required field inside scripts/state-store.mjs:savePersistedState, a load-bearing pillar imported across 3 directory archipelagos (5 features). Older state files on disk lack this key.",
+      flowSummary: "scripts/state-store.mjs [3 Elevation Rings] <- imported by: (1) scripts/hook-runner.mjs, (2) scripts/mcp-server.mjs, (3) features/billing/retry.mjs, (4) features/checkout/flow.mjs, (5) ui/canvas-bridge.mjs. Pure barrel files resolved transitively.",
+      leftTitle: "CHANGED HUB · scripts/state-store.mjs:68",
+      leftTag: "AI Patch on Human Bedrock",
+      leftCode: [
+        'export function savePersistedState(root, patch) {',
+        '  const next = { ...prev, ...patch };',
+        '  <span class="hl-guess">if (!next.billingLedger.version) throw new Error("missing");</span>',
+        '  writeAtomic(path, JSON.stringify(next));',
+        '}'
+      ].join("\n"),
+      rightTitle: "DOWNSTREAM CALLER · scripts/hook-runner.mjs:138",
+      rightTag: "5 Callers Affected",
+      rightCode: [
+        '// Existing caller passes partial patch without billingLedger:',
+        'savePersistedState(workspaceRoot, {',
+        '  <span class="hl-human">lastUserPrompt: promptText,</span>',
+        '  <span class="hl-human">agentPublishedThisTurn: false</span>',
+        '}); // will throw on legacy .zcode state!'
+      ].join("\n"),
+      defaultGuardrail: "Keep savePersistedState patches backward-compatible with default fallbacks; 5 cross-module callers depend on it (anchored: savePersistedState@scripts/state-store.mjs)",
+      fixPrompt: "Default next.billingLedger safely inside scripts/state-store.mjs:68 so existing callers and legacy .zcode state files never throw."
+    }
+  ];
+
+  let activeCatchId = CATCHES[0].id;
+  let activeZoom = 3;
+  const savedGuardrails = [
+    "MEMORY.md · Always escape < as \\u003c in embedded HTML payloadJson (anchored: generateStandaloneHtmlArtifact@scripts/debrief-engine.mjs)",
+    "MEMORY.md · Route all .zcode state writes through savePersistedState atomic rename (anchored: savePersistedState@scripts/state-store.mjs)"
+  ];
+
+  const catchListEl = document.getElementById("catchList");
+  const regretDetailEl = document.getElementById("regretDetail");
+
+  function renderCatchList() {
+    catchListEl.innerHTML = "";
+    CATCHES.forEach(c => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "catch-item" + (c.id === activeCatchId ? " active" : "") + (c.status !== "active" ? " resolved" : "");
+      const statusBadge = c.status === "active" ? "ACTIVE"
+        : c.status === "guardrail" ? "GUARDRAIL SAVED"
+        : c.status === "immunized" ? "IMMUNIZED (INTENTIONAL)"
+        : "RATIFIED HUMAN";
+      btn.innerHTML =
+        '<div class="catch-item-title">' + escapeHtml(c.title) + '</div>' +
+        '<div class="catch-item-meta">' + escapeHtml(statusBadge) + ' · ' + escapeHtml(c.provenance) + '</div>';
+      btn.addEventListener("click", () => {
+        activeCatchId = c.id;
+        renderCatchList();
+        renderCatchDetail();
+      });
+      catchListEl.appendChild(btn);
+    });
+  }
+
+  function renderCatchDetail() {
+    const c = CATCHES.find(x => x.id === activeCatchId) || CATCHES[0];
+    let bodyHtml = "";
+
+    if (activeZoom === 1) {
+      bodyHtml =
+        '<div class="curator-box">' +
+        '<div class="curator-label">Notch 1 · Plain Why (Zero Jargon)</div>' +
+        '<div style="font-size:0.95rem;">' + escapeHtml(c.plainWhy) + '</div>' +
+        '</div>';
+    } else if (activeZoom === 2) {
+      bodyHtml =
+        '<div class="curator-box">' +
+        '<div class="curator-label">Notch 2 · Concrete Flow &amp; Blast-Radius Proof</div>' +
+        '<div style="font-family:var(--font-mono); font-size:0.82rem; line-height:1.6;">' + escapeHtml(c.flowSummary) + '</div>' +
+        '</div>';
+    } else {
+      bodyHtml =
+        '<div class="diff-grid">' +
+        '<div class="code-pane"><div class="code-pane-head"><strong>' + escapeHtml(c.leftTitle) + '</strong><span class="chip chip-fog">' + escapeHtml(c.leftTag) + '</span></div><pre class="code-pre">' + c.leftCode + '</pre></div>' +
+        '<div class="code-pane"><div class="code-pane-head"><strong>' + escapeHtml(c.rightTitle) + '</strong><span class="chip chip-lit">' + escapeHtml(c.rightTag) + '</span></div><pre class="code-pre">' + c.rightCode + '</pre></div>' +
+        '</div>';
+    }
+
+    const statusLine = c.status === "active"
+      ? '<span class="chip chip-fog">Active Catch</span>'
+      : c.status === "guardrail"
+        ? '<span class="chip chip-lit">Promoted to Project Guardrail</span>'
+        : c.status === "immunized"
+          ? '<span class="chip chip-human">Clonal Tolerance Hash Saved</span>'
+          : '<span class="chip chip-lit">Ratified as Human-Decided</span>';
+
+    regretDetailEl.innerHTML =
+      '<div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">' +
+        '<div>' +
+          '<h3 style="font-family:var(--font-serif); margin:0 0 4px; font-size:1.25rem;">' + escapeHtml(c.title) + '</h3>' +
+          '<div class="catch-item-meta">' + escapeHtml(c.meta) + '</div>' +
+        '</div>' +
+        '<div class="chip-row">' + statusLine + '<span class="chip chip-neutral">' + escapeHtml(c.provenance) + '</span></div>' +
+      '</div>' +
+      bodyHtml +
+      '<div style="display:flex; gap:8px; flex-wrap:wrap;">' +
+        '<button type="button" class="btn btn-primary" id="openGuardrailBtn">1-Click Save as Project Guardrail</button>' +
+        '<button type="button" class="btn btn-sage" id="ratifyCatchBtn">Ratify as Human-Decided</button>' +
+        '<button type="button" class="btn" id="immunizeCatchBtn">Intentional / Keep Separate</button>' +
+        '<button type="button" class="btn btn-ghost" id="copyFixBtn">Copy 1-Line Fix Prompt</button>' +
+      '</div>' +
+      '<div class="guardrail-drawer" id="guardrailDrawer">' +
+        '<div class="curator-label">Zero-LLM Deterministic Rule Preview (Editable · &lt;2ms Synthesis)</div>' +
+        '<input type="text" class="guardrail-input" id="guardrailRuleInput" value="' + escapeHtml(c.defaultGuardrail) + '">' +
+        '<div class="guardrail-meter">' +
+          '<label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="radio" name="grDest" value="MEMORY.md" checked> ZCode MEMORY.md (personal, zero repo diff)</label>' +
+          '<label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;"><input type="radio" name="grDest" value="AGENTS.md"> AGENTS.md managed block (opt-in team rule)</label>' +
+          '<span>Active Guardrail Cap: <strong>' + savedGuardrails.length + ' / 12</strong></span>' +
+        '</div>' +
+        '<div style="display:flex; gap:8px;">' +
+          '<button type="button" class="btn btn-primary" id="confirmGuardrailBtn">Confirm &amp; Anchor Rule</button>' +
+          '<button type="button" class="btn btn-ghost" id="cancelGuardrailBtn">Cancel</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="event-log" id="regretStatusLog">Hover/switch the 3-Notch Zoom Dial above, or test any 1-click action.</div>' +
+      '<div>' +
+        '<div class="curator-label">Anchored Guardrail Ledger (' + savedGuardrails.length + ' / 12 Cap · Auto-Retires on Broken Anchor)</div>' +
+        '<div class="guardrail-pill-list" id="savedGuardrailsList">' +
+          savedGuardrails.map(g => '<div class="guardrail-saved-item">' + escapeHtml(g) + '</div>').join("") +
+        '</div>' +
+      '</div>';
+
+    const drawer = document.getElementById("guardrailDrawer");
+    const log = document.getElementById("regretStatusLog");
+
+    document.getElementById("openGuardrailBtn").addEventListener("click", () => {
+      drawer.classList.toggle("open");
+    });
+    document.getElementById("cancelGuardrailBtn").addEventListener("click", () => {
+      drawer.classList.remove("open");
+    });
+    document.getElementById("confirmGuardrailBtn").addEventListener("click", () => {
+      const rule = document.getElementById("guardrailRuleInput").value.trim();
+      const destRadio = regretDetailEl.querySelector('input[name="grDest"]:checked');
+      const dest = destRadio ? destRadio.value : "MEMORY.md";
+      if (rule && savedGuardrails.length < 12) {
+        savedGuardrails.unshift(dest + " · " + rule);
+      }
+      c.status = "guardrail";
+      renderCatchList();
+      renderCatchDetail();
+      document.getElementById("regretStatusLog").textContent = "Saved anchored guardrail to " + dest + " in 1.4ms. Will auto-retire if anchor symbol disappears from disk.";
+    });
+    document.getElementById("ratifyCatchBtn").addEventListener("click", () => {
+      c.status = "ratified";
+      c.provenance = "Human-Decided (Ratified)";
+      renderCatchList();
+      renderCatchDetail();
+      document.getElementById("regretStatusLog").textContent = "Ratified! Promoted to Human-Decided bedrock in .zcode/vibe-debrief-atlas.json.";
+    });
+    document.getElementById("immunizeCatchBtn").addEventListener("click", () => {
+      c.status = "immunized";
+      renderCatchList();
+      renderCatchDetail();
+      document.getElementById("regretStatusLog").textContent = "Clonal Immune Tolerance recorded (structural pair hash stored). This exact split will never nag again, while new duplicates stay protected.";
+    });
+    document.getElementById("copyFixBtn").addEventListener("click", () => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(c.fixPrompt).catch(() => {});
+      }
+      log.textContent = "Copied 1-line refactor prompt: \"" + c.fixPrompt + "\" (Human-in-the-loop: Vibe Debrief never silently auto-edits your code).";
+    });
+  }
+
+  document.querySelectorAll("[data-zoom]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeZoom = Number(btn.getAttribute("data-zoom"));
+      document.querySelectorAll("[data-zoom]").forEach(b => b.classList.toggle("active", b === btn));
+      renderCatchDetail();
+    });
+  });
+
+  renderCatchList();
+  renderCatchDetail();
+
+  /* ---------------- 3. ZERO-LAG LATENCY BUDGET INSTRUMENT ---------------- */
+  const REPO_SCALES = [
+    {
+      label: "50 files (small plugin · 4 dirty)",
+      note: "Full repo fits inside Hot Ring. 46 untouched files hit blob-SHA cache at 0.0ms.",
+      bars: [
+        { name: "PostToolUse Attribution Ledger (hash record only)", ms: 1.1, tier: "tier0" },
+        { name: "Tier 0 · Batched git status -z + diff --raw + blob cache", ms: 8.4, tier: "tier0" },
+        { name: "Tier 1a · Lexical Normalizer + Winnowing k=7/w=5 Clones", ms: 4.8, tier: "tier1" },
+        { name: "Tier 1b · Call-Signature + Big-5 AI-Guess + Prompt Grounding", ms: 3.5, tier: "tier1" },
+        { name: "Tier 1c · Transitive Reverse-Import Blast Radius", ms: 1.7, tier: "tier1" },
+        { name: "Tier 2 · Cheap Flash Decoder (On-Demand Only)", ms: 0.0, tier: "tier2" }
+      ]
+    },
+    {
+      label: "300 files (typical app · 6 dirty)",
+      note: "Hot Ring active: 294 untouched files cost 0.0ms via git blob-SHA cache.",
+      bars: [
+        { name: "PostToolUse Attribution Ledger (hash record only)", ms: 1.5, tier: "tier0" },
+        { name: "Tier 0 · Batched git status -z + diff --raw + blob cache", ms: 11.0, tier: "tier0" },
+        { name: "Tier 1a · Lexical Normalizer + Winnowing k=7/w=5 Clones", ms: 9.0, tier: "tier1" },
+        { name: "Tier 1b · Call-Signature + Big-5 AI-Guess + Prompt Grounding", ms: 6.0, tier: "tier1" },
+        { name: "Tier 1c · Transitive Reverse-Import Blast Radius", ms: 3.0, tier: "tier1" },
+        { name: "Tier 2 · Cheap Flash Decoder (On-Demand Only)", ms: 0.0, tier: "tier2" }
+      ]
+    },
+    {
+      label: "1,500 files (mid-size product · 12 dirty)",
+      note: "Hot Ring scans 12 dirty files + 1-hop/2-hop importers + shared/lib helpers only.",
+      bars: [
+        { name: "PostToolUse Attribution Ledger (hash record only)", ms: 1.8, tier: "tier0" },
+        { name: "Tier 0 · Batched git status -z + diff --raw + blob cache", ms: 14.5, tier: "tier0" },
+        { name: "Tier 1a · Lexical Normalizer + Winnowing k=7/w=5 Clones", ms: 11.2, tier: "tier1" },
+        { name: "Tier 1b · Call-Signature + Big-5 AI-Guess + Prompt Grounding", ms: 6.8, tier: "tier1" },
+        { name: "Tier 1c · Transitive Reverse-Import Blast Radius", ms: 3.7, tier: "tier1" },
+        { name: "Tier 2 · Cheap Flash Decoder (On-Demand Only)", ms: 0.0, tier: "tier2" }
+      ]
+    },
+    {
+      label: "4,000-file monorepo (Hot Ring deadline cap)",
+      note: "Strict 40ms wall-clock deadline engages cleanly: prioritizes dirty files + 1-hop callers + utils/, sets partial=true without ever freezing UI.",
+      bars: [
+        { name: "PostToolUse Attribution Ledger (hash record only)", ms: 2.0, tier: "tier0" },
+        { name: "Tier 0 · Batched git status -z + diff --raw + blob cache", ms: 16.5, tier: "tier0" },
+        { name: "Tier 1a · Hot Ring Winnowing Clones (40ms cap)", ms: 11.5, tier: "tier1" },
+        { name: "Tier 1b · Call-Signature + Big-5 AI-Guess", ms: 6.0, tier: "tier1" },
+        { name: "Tier 1c · Hot Ring Reverse-Import Blast Radius", ms: 3.8, tier: "tier1" },
+        { name: "Tier 2 · Cheap Flash Decoder (On-Demand Only)", ms: 0.0, tier: "tier2" }
+      ]
+    }
+  ];
+
+  function renderBudget(idx) {
+    const sc = REPO_SCALES[idx];
+    document.getElementById("repoScaleLabel").textContent = sc.label;
+    document.getElementById("budgetNote").textContent = sc.note;
+    const container = document.getElementById("waterfallContainer");
+    container.innerHTML = "";
+    let total = 0;
+    sc.bars.forEach(b => {
+      total += b.ms;
+      const pct = Math.min(100, (b.ms / 22) * 100);
+      const row = document.createElement("div");
+      row.className = "waterfall-row";
+      row.innerHTML =
+        '<div class="waterfall-head"><span>' + escapeHtml(b.name) + '</span><span class="waterfall-ms">' + b.ms.toFixed(1) + ' ms</span></div>' +
+        '<div class="waterfall-track"><div class="waterfall-bar ' + b.tier + '" style="width:' + pct + '%"></div></div>';
+      container.appendChild(row);
+    });
+    document.getElementById("budgetTotalMs").textContent = total.toFixed(1) + " ms";
+  }
+
+  const slider = document.getElementById("repoScaleSlider");
+  slider.addEventListener("input", () => renderBudget(Number(slider.value)));
+  renderBudget(1);
+
+  /* ---------------- 4. SYNTHESIS THEMES & MOSCOW + 5. FILTERABLE CATALOG ---------------- */
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  if (MEMLOG_DATA) {
+    document.getElementById("statIdeaCount").textContent = String(MEMLOG_DATA.ideas.length);
+    document.getElementById("catalogTotal").textContent = String(MEMLOG_DATA.ideas.length);
+
+    // Render 6 Synthesis Themes
+    const themesEl = document.getElementById("synthesisThemes");
+    MEMLOG_DATA.insights.forEach((ins, idx) => {
+      const m = ins.match(/^Theme \d+\s*\(([^)]+)\):\s*(.*)$/);
+      const title = m ? m[1] : "Synthesis Insight " + (idx + 1);
+      const body = m ? m[2] : ins;
+      const card = document.createElement("article");
+      card.className = "theme-card";
+      card.innerHTML =
+        '<span class="theme-tag">Theme 0' + (idx + 1) + '</span>' +
+        '<h3>' + escapeHtml(title) + '</h3>' +
+        '<p>' + escapeHtml(body) + '</p>';
+      themesEl.appendChild(card);
+    });
+
+    // Render MoSCoW from decisions
+    const moscowEl = document.getElementById("moscowGrid");
+    const moscowMeta = [
+      { cls: "must", title: "Wave 2 Must-Have Core" },
+      { cls: "should", title: "Wave 2 Should-Have Polish" },
+      { cls: "wont", title: "Won't-Do / Anti-Bloat Guardrails" }
+    ];
+    MEMLOG_DATA.decisions.forEach((dec, idx) => {
+      const meta = moscowMeta[idx] || { cls: "must", title: "Decision" };
+      const cleaned = dec.replace(/^[^:]+:\s*/, "");
+      const items = cleaned.split(/,\s*(?=\(\d+\)|no )|\s*;\s*/).map(s => s.replace(/^\(\d+\)\s*/, "").trim()).filter(Boolean);
+      const col = document.createElement("div");
+      col.className = "moscow-col " + meta.cls;
+      col.innerHTML =
+        '<h3>' + escapeHtml(meta.title) + '</h3>' +
+        '<ul>' + items.map(it => '<li>' + escapeHtml(it) + '</li>').join("") + '</ul>';
+      moscowEl.appendChild(col);
+    });
+
+    // Render Filterable 126-Idea Catalog
+    let selectedLens = "ALL";
+    let selectedTheme = "ALL";
+    let query = "";
+
+    const lensPills = document.getElementById("lensFilterPills");
+    const themePills = document.getElementById("themeFilterPills");
+    const ideaGrid = document.getElementById("ideaGrid");
+    const matchCountEl = document.getElementById("catalogMatchCount");
+
+    function buildPills(container, items, getActive, onSelect) {
+      container.innerHTML = "";
+      items.forEach(item => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "pill" + (getActive() === item.key ? " active" : "");
+        b.textContent = item.label;
+        b.addEventListener("click", () => {
+          onSelect(item.key);
+          buildPills(container, items, getActive, onSelect);
+          renderIdeas();
+        });
+        container.appendChild(b);
+      });
+    }
+
+    const lensItems = [{ key: "ALL", label: "All Lenses (" + MEMLOG_DATA.ideas.length + ")" }]
+      .concat(MEMLOG_DATA.lenses.map((l, i) => ({
+        key: l,
+        label: (i + 1) + ". " + l.replace(/\s*\([^)]*\)/g, "") + " (" + MEMLOG_DATA.ideas.filter(x => x.lens === l).length + ")"
+      })));
+
+    const themeNames = Array.from(new Set(MEMLOG_DATA.ideas.map(i => i.theme)));
+    const themeItems = [{ key: "ALL", label: "All Themes" }]
+      .concat(themeNames.map(t => ({
+        key: t,
+        label: t + " (" + MEMLOG_DATA.ideas.filter(x => x.theme === t).length + ")"
+      })));
+
+    function renderIdeas() {
+      const q = query.trim().toLowerCase();
+      const filtered = MEMLOG_DATA.ideas.filter(item => {
+        if (selectedLens !== "ALL" && item.lens !== selectedLens) return false;
+        if (selectedTheme !== "ALL" && item.theme !== selectedTheme) return false;
+        if (q && !item.text.toLowerCase().includes(q) && !item.lens.toLowerCase().includes(q) && !item.theme.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      matchCountEl.textContent = "Showing " + filtered.length + " of " + MEMLOG_DATA.ideas.length + " ideas";
+      ideaGrid.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      filtered.forEach(item => {
+        const card = document.createElement("article");
+        card.className = "idea-card";
+        card.innerHTML =
+          '<div class="idea-meta"><span class="idea-lens">' + escapeHtml(item.lens.replace(/\s*\([^)]*\)/g, "")) + '</span><span>#' + String(item.num).padStart(3, "0") + '</span></div>' +
+          '<div class="idea-text">' + escapeHtml(item.text) + '</div>' +
+          '<span class="idea-theme-tag">' + escapeHtml(item.theme) + '</span>';
+        frag.appendChild(card);
+      });
+      ideaGrid.appendChild(frag);
+    }
+
+    buildPills(lensPills, lensItems, () => selectedLens, (k) => { selectedLens = k; });
+    buildPills(themePills, themeItems, () => selectedTheme, (k) => { selectedTheme = k; });
+
+    document.getElementById("ideaSearch").addEventListener("input", (e) => {
+      query = e.target.value;
+      renderIdeas();
+    });
+
+    renderIdeas();
+  }
+})();
+</script>
+</body>
+</html>

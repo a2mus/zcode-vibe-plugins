@@ -19,6 +19,28 @@ import {
   savePersistedState,
   saveStandaloneHtmlArtifact
 } from "./debrief-engine.mjs";
+import {
+  getGitStatus,
+  getFileBlobSha,
+  computeFreshnessLock,
+  detectFileChanges
+} from "./live-repo-engine.mjs";
+import {
+  loadIndexCache,
+  loadAtlasState,
+  computeLitVsFogged,
+  buildHotRing,
+  detectReuseAndRegrets,
+  computeBlastRadius,
+  loadActiveGuardrails,
+  checkGuardrailAnchors,
+  saveGuardrailRule,
+  recordImmuneTolerance,
+  autoClearFog,
+  checkImmuneTolerance,
+  hashStructuralPair,
+  synthesizeGuardrailRule
+} from "./anti-rot-engine.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, "..");
@@ -757,6 +779,90 @@ const TOOLS = [
         visibility: ["model", "app"]
       }
     }
+  },
+  {
+    name: "vibe_debrief_atlas_scan",
+    description:
+      "On-demand Tier 0/1 local scan: returns the Lit-vs-Fogged atlas for the active Hot Ring, active regret catches (max 3), blast-radius contours, and guardrail anchor validity. All deterministic, zero AI calls.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filePaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional explicit file paths to include in the Hot Ring scan."
+        },
+        scope: {
+          type: "string",
+          enum: ["touched", "1-hop", "full"],
+          description: "Scan scope: touched files only, 1-hop importers, or full Hot Ring (default: 1-hop)."
+        }
+      },
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true },
+    _meta: {
+      ui: {
+        resourceUri: PANEL_URI,
+        surface: SURFACE_ID,
+        visibility: ["model", "app"]
+      }
+    }
+  },
+  {
+    name: "vibe_debrief_guardrail_action",
+    description:
+      "Dispatch a guardrail or fog action: ratify an AI-Guessed assumption as Human-Decided, dismiss a duplicate pair (immune tolerance), save a guardrail rule, or clear fog on a file.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["ratify", "dismiss-twin", "save-guardrail", "clear-fog"],
+          description: "The action to perform."
+        },
+        filePath: {
+          type: "string",
+          description: "Relative file path for ratify or clear-fog actions."
+        },
+        twinFileA: {
+          type: "string",
+          description: "First file of a duplicate pair (for dismiss-twin)."
+        },
+        twinFileB: {
+          type: "string",
+          description: "Second file of a duplicate pair (for dismiss-twin)."
+        },
+        guardrailRule: {
+          type: "object",
+          description: "Guardrail rule object (for save-guardrail action).",
+          properties: {
+            anchorPath: { type: "string" },
+            anchorSymbol: { type: "string" },
+            rule: { type: "string" }
+          }
+        },
+        destination: {
+          type: "string",
+          enum: ["memory", "agents"],
+          description: "Guardrail destination: ZCode MEMORY.md (default) or AGENTS.md managed block."
+        },
+        whyNote: {
+          type: "string",
+          description: "Optional short note explaining the action (e.g., why a duplicate was dismissed)."
+        }
+      },
+      required: ["action"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false },
+    _meta: {
+      ui: {
+        resourceUri: PANEL_URI,
+        surface: SURFACE_ID,
+        visibility: ["model", "app"]
+      }
+    }
   }
 ];
 
@@ -1093,6 +1199,101 @@ async function handleToolCall(name, args = {}) {
         ...panelState,
         lastSavedLesson: record
       }
+    };
+  }
+
+  if (name === "vibe_debrief_atlas_scan") {
+    const filePaths = Array.isArray(args.filePaths) ? args.filePaths : [];
+    const scope = args.scope || "1-hop";
+    const panelState = buildFullPanelState(workspaceRoot);
+
+    // Tier 0: build Hot Ring from touched files or explicit paths
+    const hotRing = buildHotRing(workspaceRoot, {
+      touchedFiles: filePaths.length > 0 ? filePaths : (panelState?.currentDebrief?.touchedFiles || []).map((f) => f.file),
+      maxScan: 60
+    });
+
+    // Tier 1: detect reuse/regrets and compute blast radius
+    const atlasState = loadAtlasState(workspaceRoot);
+    const litFogged = computeLitVsFogged(workspaceRoot, atlasState, hotRing);
+    const catches = detectReuseAndRegrets(workspaceRoot, hotRing, { maxCatches: 3, minConfidence: 0.82 });
+
+    // Blast radius for hot ring files
+    const blastRadii = {};
+    for (const relPath of hotRing.files.slice(0, 10)) {
+      blastRadii[relPath] = computeBlastRadius(workspaceRoot, relPath);
+    }
+
+    // Guardrail anchor check
+    const guardrailStatus = checkGuardrailAnchors(workspaceRoot);
+    const activeGuardrails = loadActiveGuardrails(workspaceRoot);
+
+    // Freshness gate
+    const freshStatus = detectFileChanges(workspaceRoot, atlasState.litFiles || {});
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: [
+            `🗺️ **VibeCompass Atlas Scan** (${scope} scope)`,
+            ``,
+            `**Lit-vs-Fogged:** ${litFogged.lit.length} lit · ${litFogged.fogged.length} fogged · ${litFogged.neutral.length} neutral`,
+            `**Regret Catches:** ${catches.length} active`,
+            `**Guardrails:** ${activeGuardrails.length} active · ${guardrailStatus.brokenAnchor.length} broken anchors`,
+            `**Freshness:** ${freshStatus.stale ? `${freshStatus.changed.length} stale files` : "All fresh"}`,
+            ``,
+            ...catches.map((c, i) => `**Catch ${i + 1}:** \`${c.newFile}\` near-twin of \`${c.existingFile}\` (confidence: ${c.confidence}, horizon: ${c.regretHorizon})`)
+          ].join("\n")
+        }
+      ],
+      structuredContent: {
+        ...panelState,
+        atlas: { hotRing, litFogged, catches, blastRadii, guardrailStatus, activeGuardrails, freshStatus }
+      }
+    };
+  }
+
+  if (name === "vibe_debrief_guardrail_action") {
+    const action = args.action;
+    const panelState = buildFullPanelState(workspaceRoot);
+    let resultText = "";
+    let details = {};
+
+    if (action === "ratify") {
+      const filePath = args.filePath;
+      if (!filePath) throw new Error("filePath required for ratify action");
+      const blobSha = getFileBlobSha(workspaceRoot, filePath);
+      autoClearFog(workspaceRoot, filePath, blobSha);
+      resultText = `✅ Ratified \`${filePath}\` as Human-Decided. Fog cleared.`;
+      details = { action, filePath, blobSha, status: "ratified" };
+    } else if (action === "dismiss-twin") {
+      const fileA = args.twinFileA;
+      const fileB = args.twinFileB;
+      if (!fileA || !fileB) throw new Error("twinFileA and twinFileB required for dismiss-twin action");
+      const pairHash = hashStructuralPair(fileA, fileB);
+      recordImmuneTolerance(workspaceRoot, pairHash, args.whyNote || "");
+      resultText = `🔇 Dismissed duplicate pair \`${fileA}\` ↔ \`${fileB}\`. This pair will not be flagged again.`;
+      details = { action, fileA, fileB, pairHash, status: "immune-tolerated" };
+    } else if (action === "save-guardrail") {
+      const rule = args.guardrailRule || synthesizeGuardrailRule({ newFile: args.twinFileA, existingFile: args.twinFileB });
+      const savedRule = saveGuardrailRule(workspaceRoot, rule, args.destination || "memory");
+      resultText = `🛡️ Guardrail saved: \`${savedRule.rule}\``;
+      details = { action, guardrail: savedRule, destination: args.destination || "memory", status: "saved" };
+    } else if (action === "clear-fog") {
+      const filePath = args.filePath;
+      if (!filePath) throw new Error("filePath required for clear-fog action");
+      const blobSha = getFileBlobSha(workspaceRoot, filePath);
+      autoClearFog(workspaceRoot, filePath, blobSha);
+      resultText = `🌤️ Fog cleared for \`${filePath}\`.`;
+      details = { action, filePath, blobSha, status: "cleared" };
+    } else {
+      throw new Error(`Unknown guardrail action: ${action}`);
+    }
+
+    return {
+      content: [{ type: "text", text: resultText }],
+      structuredContent: { ...panelState, guardrailAction: details }
     };
   }
 

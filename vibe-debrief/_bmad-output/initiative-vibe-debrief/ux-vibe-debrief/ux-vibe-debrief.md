@@ -2,7 +2,7 @@
 type: ux
 title: vibe-debrief UX Specifications
 status: final
-updated: 2026-11-25
+updated: 2026-11-29
 ---
 
 # Vibe Debrief — UX Specification Hub
@@ -22,6 +22,8 @@ Canonical UX contracts for **Vibe Debrief** (`ui://vibe-debrief/panel.html` + of
   - [plan-ux-audit-v0.4.0-panel-exports.md](../tickets/epic-cockpit-hud-core/tickets/plan-ux-audit-v0.4.0-panel-exports.md) (`v0.4.0` panel & offline export contrast, keyboard & fallback audit)
   - [plan-ux-live-desktop-spot-check-320-460.md](../tickets/epic-cockpit-hud-core/tickets/plan-ux-live-desktop-spot-check-320-460.md) (`320–460px` headless Chromium live spot-check & responsive guards)
   - [plan-ux-refine-sync-views-flows-v0.4.0.md](../tickets/epic-cockpit-hud-core/tickets/plan-ux-refine-sync-views-flows-v0.4.0.md) (`v0.4.0` UX spine, view/flow & visual consistency sync)
+  - [plan-ux-enhance-views-flows-v0.4.0.md](../tickets/epic-cockpit-hud-core/tickets/plan-ux-enhance-views-flows-v0.4.0.md) (`v0.4.0` view/flow ergonomics, Field Desk Light wash contrast & focus return enhancements)
+- **Next-Generation Redesign Lineage (Separate Track):** [ux-vibecompass-v1.md](../ux-vibecompass-v1/ux-vibecompass-v1.md) defines the upcoming **VibeCompass v1** clean-slate UX specification; this `ux-vibe-debrief/` directory remains the canonical contract for shipped `v0.4.0` Cockpit HUD & Stage 1/2 behavior.
 
 ## Application Views Summary
 

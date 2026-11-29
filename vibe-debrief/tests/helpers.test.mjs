@@ -209,7 +209,7 @@ describe("spawned-process stdio runners", () => {
     assert.equal(frames[0].id, 1);
     assert.equal(frames[0].result.serverInfo.name, "vibe-debrief");
     assert.deepEqual(frames[1].result, {});
-    assert.equal(frames[2].result.tools.length, 8);
+    assert.equal(frames[2].result.tools.length, 10);
   });
 
   it("emits one JSON line from a hook lifecycle run", async () => {

@@ -26,10 +26,12 @@ const PANEL_MIME = "text/html;profile=mcp-app";
 const PROTOCOL_VERSION = "2025-11-25";
 
 const EXPECTED_TOOL_NAMES = [
+  "vibe_debrief_atlas_scan",
   "vibe_debrief_confirm_lesson",
   "vibe_debrief_export_html",
   "vibe_debrief_generate_explainer",
   "vibe_debrief_get_state",
+  "vibe_debrief_guardrail_action",
   "vibe_debrief_open",
   "vibe_debrief_publish",
   "vibe_debrief_set_persona",
@@ -289,7 +291,7 @@ describe("MCP stdio JSON-RPC transport", () => {
       assert.deepEqual(frames[1].result, {});
 
       const tools = frames[2].result.tools;
-      assert.equal(tools.length, 8, "the server must expose all 8 vibe_debrief tools");
+      assert.equal(tools.length, 10, "the server must expose all 10 vibe_debrief tools");
       assert.deepEqual(
         tools.map((tool) => tool.name).sort(),
         EXPECTED_TOOL_NAMES,

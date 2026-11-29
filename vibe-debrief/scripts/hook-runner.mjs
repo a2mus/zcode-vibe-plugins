@@ -15,6 +15,8 @@ import {
   savePersistedState,
   synthesizeHeuristicDebrief
 } from "./debrief-engine.mjs";
+import { getFileBlobSha } from "./live-repo-engine.mjs";
+import { recordAttribution } from "./anti-rot-engine.mjs";
 
 function readStdinJson() {
   try {
@@ -227,6 +229,26 @@ async function main() {
       recentTouchedFiles: [...touched].slice(-15),
       lastCommandExitZero
     });
+
+    // Wave 2: Hook-Window Attribution Ledger — record AI writes for provenance tracking.
+    // Only record on Edit/Write tools (the hooks.json matcher already filters to Edit|Write|Bash).
+    if (fileCandidate && (payload?.tool_name === "Edit" || payload?.tool_name === "Write" || payload?.toolName === "Edit" || payload?.toolName === "Write")) {
+      try {
+        const rel = relative(workspaceRoot, resolve(workspaceRoot, fileCandidate)).replace(/\\/g, "/");
+        if (!rel.startsWith("..")) {
+          const blobSha = getFileBlobSha(workspaceRoot, rel);
+          if (blobSha) {
+            recordAttribution(workspaceRoot, {
+              relPath: rel,
+              blobSha,
+              timestampMs: Date.now(),
+              source: "ai"
+            });
+          }
+        }
+      } catch { /* attribution ledger is best-effort; never fail the hook */ }
+    }
+
     process.stdout.write("{}\n");
     return;
   }
