@@ -44,9 +44,21 @@ const AUTO_START_PROMPT_PREFIX_LEN = 45;
 const AUTO_COMPLETE_PROMPT_PREFIX_LEN = 40;
 
 // AD-18: bounded conversation snippet capture — whitespace-normalized and
-// hard-capped at capture time (the gateway merge re-enforces the same caps).
+// hard-capped at capture time (prefers a clean sentence/word boundary when spaces
+// exist so stored snippets do not cut mid-word).
 function captureSnippet(text, maxChars) {
-  return String(text || "").replace(/\s+/g, " ").trim().slice(0, maxChars);
+  const normalized = String(text || "").replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  const sliced = normalized.slice(0, maxChars);
+  const minSentenceCut = Math.floor(maxChars * 0.4);
+  for (let i = sliced.length - 1; i >= minSentenceCut; i--) {
+    const ch = sliced[i];
+    if ((ch === "." || ch === "!" || ch === "?") && (i === sliced.length - 1 || normalized[i + 1] === " ")) {
+      return sliced.slice(0, i + 1);
+    }
+  }
+  const lastSpace = sliced.lastIndexOf(" ");
+  return lastSpace > Math.floor(maxChars * 0.4) ? sliced.slice(0, lastSpace) : sliced;
 }
 
 // `\b(?:ticket|story) <id>\b` reference matcher for a queue item's storyId.

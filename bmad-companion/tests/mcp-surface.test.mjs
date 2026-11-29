@@ -1717,4 +1717,37 @@ describe("Epic 7: focus hero engine surface (AD-8 / AD-14 / AD-18)", () => {
     assert.match(ovFocus.items[1].text, /Second conversation/);
     assert.match(ovFocus.items[2].text, /First conversation/);
   });
+
+  it("avoids premature 160/220-char ellipsis truncation on multi-sentence snippets and queue task prompts", () => {
+    const ws = workspaces.create({ files: {} });
+    const sentence1 =
+      "Completed the first long verification pass across all workspace modules without leaving any broken references behind in the codebase.";
+    const sentence2 =
+      "Follow-up diagnostics confirmed that every panel card and footer control renders its complete sentence cleanly without mid-word clipping.";
+    savePersistedState(ws.root, {
+      recentConversations: [
+        {
+          sessionId: "conv-queue-1",
+          promptSnippet:
+            'Execute BMAD Queue Task #1: Draft VibeCompass v1 Requirements from Intent Doc Command / Intent: /bmad-agent-po "Turn _bmad-output/initiative-demo/brainstorm.md into a lean v1 Product Requirements Brief for VibeCom',
+          updatedAt: "2026-11-29T12:00:00.000Z"
+        },
+        {
+          sessionId: "conv-long-2",
+          promptSnippet: "review everything",
+          outcomeSnippet: `${sentence1} ${sentence2}`,
+          updatedAt: "2026-11-29T12:05:00.000Z"
+        }
+      ]
+    });
+
+    const scan = scanBmadWorkspace(ws.root);
+    const focus = scan.turnAnalysis.currentFocus;
+    assert.equal(focus.items[0].text, `${sentence1} ${sentence2}`);
+    assert.ok(!focus.items[0].text.includes("…"), `must not truncate complete 2-sentence outcome: ${focus.items[0].text}`);
+    assert.equal(
+      focus.items[1].text,
+      "You asked: Queue task #1: Draft VibeCompass v1 Requirements from Intent Doc."
+    );
+  });
 });

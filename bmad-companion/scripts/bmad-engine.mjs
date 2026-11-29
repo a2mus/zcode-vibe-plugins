@@ -2886,10 +2886,44 @@ function buildPlainRecCopy(rec) {
   return { plainTitle, plainSummary };
 }
 
+// Clean focus text without premature mid-sentence ellipsis truncation: strip
+// Markdown & jargon first, cap to the first 2 complete sentences, and only
+// fall back to word-boundary bounding if a single unpunctuated block exceeds maxChars.
+function cleanFocusText(text, maxChars = 600) {
+  const clean = stripBmadJargon(stripMarkdown(text))
+    // Drop dangling empty sub-heading stubs like ": What it replaces (v0.4.0):" left at a snippet cap
+    .replace(/:\s+(?:(?!\.\s)[^\n:]){1,60}:\s*$/, ".")
+    .replace(/:\s*$/, ".");
+  if (!clean) return "";
+  const twoSentences = firstTwoSentences(clean);
+  if (twoSentences.length <= maxChars) return twoSentences;
+  const cut = twoSentences.slice(0, maxChars);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).replace(/[,;:\s]+$/, "")}…`;
+}
+
+function formatPromptForFocus(rawPrompt) {
+  const raw = String(rawPrompt || "").trim();
+  if (!raw) return "";
+  const queueTaskMatch = raw.match(
+    /^\s*Execute\s+(?:BMAD\s+)?Queue\s+Task\s+#(\d+):\s*(.+?)(?:\s+Command\s*\/\s*Intent:[\s\S]*)?$/i
+  );
+  if (queueTaskMatch) {
+    return `Queue task #${queueTaskMatch[1]}: ${queueTaskMatch[2].trim()}`;
+  }
+  const workflowWrapperMatch = raw.match(
+    /^\s*Run custom command \/workflow\.[\s\S]*?for this request:\s*"([^"\n]+)/i
+  );
+  if (workflowWrapperMatch) {
+    return workflowWrapperMatch[1].trim();
+  }
+  return raw;
+}
+
 function buildConversationFocusText(conv) {
   if (!conv || typeof conv !== "object") return "";
-  const outcome = plainSentenceFrom(conv.outcomeSnippet, 220);
-  const prompt = plainSentenceFrom(conv.promptSnippet, 160);
+  const outcome = cleanFocusText(conv.outcomeSnippet, 600);
+  const prompt = cleanFocusText(formatPromptForFocus(conv.promptSnippet), 600);
   if (!outcome && !prompt) return "";
   const parts = [];
   if (outcome) parts.push(ensureSentenceEnding(outcome));
@@ -2924,7 +2958,7 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
     activeAdvisorOverride && typeof activeAdvisorOverride.focusSummary === "string"
       ? activeAdvisorOverride.focusSummary.trim()
       : "";
-  const overrideText = overrideFocus ? ensureSentenceEnding(plainSentenceFrom(overrideFocus, 400)) : "";
+  const overrideText = overrideFocus ? ensureSentenceEnding(cleanFocusText(overrideFocus, 600)) : "";
   if (overrideText && !containsBmadJargon(overrideFocus)) {
     const source =
       activeAdvisorOverride.focusSummarySource === "stop-synthesis" ? "stop-synthesis" : "advisor-override";
@@ -2948,8 +2982,8 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
     return { ...base, text: items[0].text, source: "deterministic", items };
   }
 
-  const lastPrompt = plainSentenceFrom(persisted.lastUserPrompt, 160);
-  const lastAssistant = plainSentenceFrom(persisted.lastAssistantMessage, 220);
+  const lastPrompt = cleanFocusText(formatPromptForFocus(persisted.lastUserPrompt), 600);
+  const lastAssistant = cleanFocusText(persisted.lastAssistantMessage, 600);
   if (lastPrompt || lastAssistant) {
     const parts = [];
     if (lastAssistant) parts.push(ensureSentenceEnding(lastAssistant));
