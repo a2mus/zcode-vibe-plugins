@@ -1,0 +1,27 @@
+# Epic 18: VibeCompass v1 acceptance, brand sweep & release — story breakdown.
+# Table order is build order. `id` is permanent, never reused.
+
+[[entry]]
+id = 1
+type = "story"
+title = "PRD Done-when acceptance suite (checks 1-6) + manual smoke checklist"
+status = "ready-for-dev"
+description = "Builds on every VibeCompass epic (9.3 pulse, 12.3 tool suite, 13.4 rhythm, 14.4 inspector, 15.4 guide/curator, 16.3 side-channel, 17.2 export) to add tests/vibecompass-acceptance.test.mjs mapping 1:1 onto the PRD 'Done when' checks against temp git fixtures with model keys unset: (1) fresh-install zero-setup overview carrying the three exact plain actions + jargon scan; (2) routine-quiet HUD state, single-pull wide expansion continuity, mute-test structural proxy; (3) inspector breakdown with the AI thread disabled, every node/edge anchor resolving on disk, all three notches concrete (fluff lint); (4) freshness pulse flip on an out-of-band edit + git-hash lock divergence flag; (5) auto-derived guide cards with live anchors + a bounded 3-beat curator story; (6) drawer isolation round trip (main-thread state byte-identical), click-only entry points, quiet-rhythm hook assertions AND the Epic 13 agent-contract guarantees (skills/commands free of per-turn 4-card/persona instructions, routine-turn publish produces no proactive surface, routine stop-hook writes no currentDebrief — stories 13.5/13.6). The checklist also carries the two spike-dependent rows per their recorded branch decisions: host-editor file+line jump (Epic 14 Story 5 branch a/b) and wide-canvas main-stage promotion (Epic 17 Story 3 branch a/b) — under branch (b) the row asserts the PO-signed fallback instead of the literal EXPERIENCE.md behavior. Plus a manual desktop smoke checklist stored beside the suite covering the human-only signals (~0.5s pulse legibility SM-3, real host-editor jumps or the restated copy+toast acceptance, speech audio, Day-30-facing flow walkthroughs Elena/Marcus/Samira/Devon/Priya) with pass/fail initials — this story is hitl because those rows require a human at a real ZCode desktop. Any failing check blocks Story 2."
+verify = "Run `node --test \"tests/*.test.mjs\"` green including tests/vibecompass-acceptance.test.mjs with one named test per Done-when check; the checklist file exists with an SM-1..SM-6 row each; human-only rows are explicitly marked pending until initialed on the desktop smoke run."
+covers = ["R1"]
+after = ["9.3", "12.3", "13.4", "14.4", "15.4", "16.3", "17.2"]
+hitl = true
+risk = "medium"
+
+[[entry]]
+id = 2
+type = "story"
+title = "VibeCompass brand sweep, version stamp & full gate"
+status = "ready-for-dev"
+description = "Builds on Story 1's green acceptance suite to land the release: user-facing rename to VibeCompass (calm-header brand title, panel/export copy, user-facing skills/commands text) with the C3 banned-term lint green everywhere (STE-80, Rungs, Decoder, Debrief, Diff-as-label, persona names); the release version stamped and synced across all four internal locations checked by scripts/check-version-sync.mjs (.zcode-plugin/plugin.json, scripts/mcp-server.mjs serverInfo.version, assets/panel.html appInfo.version, scripts/hook-runner.mjs SessionStart banner) plus ../marketplace.json per repo policy; the full recorded gate run as release evidence. The plugin identifier/resource-URI rename (ui://vibecompass/panel.html per DESIGN.md vs the shipped ui://vibe-debrief/panel.html, .zcode/vibe-debrief-*.json state-file names, hooks/.mcp.json wiring, marketplace slug) is NOT executed here unless the gated PO/Architecture decision recorded in the epic file lands first — default for v1 is brand-copy-only with the URI rename deferred to a migration-scoped follow-up (AD-1 evolve-in-place). No runtime state or exported artifacts under .zcode/ are committed."
+verify = "Run `node --test \"tests/*.test.mjs\" && node scripts/check-version-sync.mjs && node ../scripts/validate.mjs` — all exit 0 with the new version in all five locations; RE-RUN the same gate on the CI Node version (Node 22 per AGENTS.md — slice-time baselines were observed on Node v26.12.1, reviewer-confirmed) and record both results in the release notes; the jargon lint passes across panel, export and user-facing skill text; the identifier-rename decision note is present in the epic file; git status shows no .zcode/ runtime files staged."
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "medium"
+unknown = "Plugin identifier/URI rename (vibe-debrief -> vibecompass) incl. ui:// resource URI, state-file names, hooks/.mcp.json wiring, marketplace slug and state migration: DESIGN.md assumes ui://vibecompass/panel.html while AD-1 evolves ui://vibe-debrief/panel.html in place — PO/Architecture decision required before any rename is sliced."

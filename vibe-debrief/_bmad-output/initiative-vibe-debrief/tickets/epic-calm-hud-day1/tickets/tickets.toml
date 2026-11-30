@@ -1,0 +1,78 @@
+# Epic 13: Calm HUD shell, Day-1 Repo Overview & quiet rhythm — story breakdown.
+# Table order is build order. `id` is permanent, never reused.
+# Stories 5-6 (added at plan review 2026-11-29) realign the agent-facing contract
+# (skills/commands/publish/Stop-hook) with the PRD Won't-Do bans.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Panel shell, design tokens & jargon lint (C3)"
+status = "ready-for-dev"
+description = "Builds on Epic 9's pulse component (9.3) and Epic 3/4's theme-parity + a11y baselines to restructure the assets/panel.html chrome to the DESIGN.md contract: 44px sticky calm-header (brand, truncated repo/branch pill, Expand Canvas trigger wired in Epic 17, gear with aria-expanded), settings-popover (Theme Auto/Night-Watch Dark/Field Desk Light, Language, Export Offline HTML; click/outside/Escape close returning focus), status-toast (aria-live polite, ok/warn/risk borders), CSS custom properties seeded 1:1 from the DESIGN.md frontmatter tokens with host-theme + prefers-color-scheme sync; the Language control binds to the existing persisted state.language field (epic decision 2026-11-29: choice persists via savePersistedState, round-trips on reopen, applies to generated AI/heuristic copy where the engine supports it; static chrome stays English-only in v1 — chrome i18n recorded as a post-v1 PM item); the 'Export Offline HTML' item is rendered inert-with-tooltip here and wired end to end by Epic 17 Story 2 (recorded cross-reference so it is never dead-on-arrival at release); the legacy fixed 4-card template and persona badges are removed (PRD Won't Do); a new static lint test fails on banned user-facing terms (STE-80, Rungs, Decoder, Debrief, Diff-as-label, persona names) and on eval/new Function/inline onclick/external references (C1). Hands off the shell and token baseline to Stories 2-6 and Epics 14-17."
+verify = "Run `node --test \"tests/*.test.mjs\"`: theme-parity-style assertions match every DESIGN.md token name in both themes; the jargon lint finds zero banned strings in user-facing panel copy; panel-a11y-style assertions confirm gear aria-expanded, popover focus return and toast live region; a state test proves the Language selection persists and round-trips; `node ../scripts/validate.mjs` still parses the inline panel script."
+covers = ["R1"]
+after = ["9.3", "3.1", "4.1"]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 2
+type = "story"
+title = "Day-1 Repo Overview & the exact 3 plain actions"
+status = "ready-for-dev"
+description = "Builds on Story 1's shell and Epic 8's corrected getGitStatus/deriveRepoStructure/classifyProjectType (8.2, 8.5) to render the zero-setup first screen (FR-1/SM-1): repo-overview-card with repo name ({typography.overview-title}), `branch · short-hash`, the freshness-pulse, and a 2-sentence deterministic summary derived from README/entry files/classifyProjectType/git log with zero AI calls (A2/AD-7); the no-git fallback anchors to file mtimes and keeps all actions active (EXPERIENCE.md Flow 1 fallback); primary-action-stack renders the exact labels `Explain what just changed`, `Learn the concepts used here`, `Explain this` in stack order with one-line subtitles, each Enter/Space/click-openable (targets land as focal-view stubs until Epics 14-16 wire them) with a >= 3:1 focus-visible ring; empty/trivial-repo honesty per the EXPERIENCE.md state table; the card also carries a Cold-Start Resume Recap SLOT bound to Story 3's resumeRecap state field (rendered only when present — recent commits since the last session per EXPERIENCE.md Flow 5/Priya and the State Patterns row 'Cold-Start / Repo Resume: surfaces calm recap of recent commits + primary-action-stack'; the slot ships inert until Story 3 fills the field). Hands off the Day-1 screen to Epic 18's Done-when check 1. (FR-1, FR-2.)"
+verify = "Run `node --test \"tests/*.test.mjs\"`: get_state on a brand-new temp workspace with zero config writes carries repo name, branch·hash, summary and freshness fields; a git-less fixture workspace yields mtime-fallback card data; static contract asserts the three exact label strings, stack order, keyboard wiring and the recap slot's conditional binding; jargon lint green."
+covers = ["R2"]
+after = [1, "8.2", "8.5"]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "Quiet-by-default rhythm detection (milestone & cold-start)"
+status = "ready-for-dev"
+description = "Builds on Story 2's overview state and Epic 11's validated per-turn touched-file/attribution signals (11.3) to implement the FR-14 rhythm engine in the hook/state layer (scripts/hook-runner.mjs + scripts/debrief-engine.mjs state): routine turns mark state quiet — the panel rests on the calm-ambient-strip, zero popups fire, and routine state never embeds last-assistant chat text (SM-5 enforced structurally, not by copy review); a Milestone Checkpoint fires when a multi-file feature/fix lands within one turn window; a Cold-Start/Resume fires when the session gap crosses a threshold AND derives the resumeRecap content the Story 2 slot renders: recent commits since lastSessionAt via buildChangeTimeline (capped, zero-AI, commit subject+hash per EXPERIENCE.md Flow 5 'summarizing the 3 commits merged while she was away'); each moment yields at most one calm non-blocking signal, consumed once and auto-cleared on inspect; new state fields persist via atomic savePersistedState with bounded collections (C6). SM-5 scope clarification (epic decision 2026-11-29): the no-chat-text rule constrains proactive/routine state only — Epic 16's explain-drawer sources an AI-reply quote ON CLICK from the already-persisted lastAssistantMessage (scripts/hook-runner.mjs:258) or transient drawer context, which is user-pulled scope, not a proactive echo. Hands off the rhythm signals + resumeRecap to Stories 4, 6 and Epic 18's quiet-rhythm acceptance. Unknown: exact thresholds (PRD A4 leaves them open; proposed defaults >=3 distinct files per turn window and >=24h gap await PO sign-off — acceptance is written against the PRD met-when so thresholds tune without re-slicing)."
+verify = "Run `node --test \"tests/*.test.mjs\"`: hook fixtures prove a 1-file routine turn produces no milestone flag and no chat-text echo in state; an N-file turn window produces exactly one milestone signal; an aged lastSessionAt produces a cold-start signal whose resumeRecap lists exactly the commits made during the gap (fixture repo with dated commits) and renders in the Story 2 overview-card slot; a second read after inspect clears it; state fields survive the atomic-write suite bounds."
+covers = ["R3"]
+after = [2, "11.3"]
+hitl = false
+risk = "medium"
+unknown = "Milestone file-count and cold-start gap thresholds: PRD A4 delegates the heuristics to UX/Architecture and neither fixes numbers — proposed defaults (>=3 distinct files in one turn window; >=24h session gap) need PO sign-off at refinement."
+
+[[entry]]
+id = 4
+type = "story"
+title = "milestone-banner & calm-ambient-strip UI"
+status = "ready-for-dev"
+description = "Builds on Story 3's rhythm signals to finish the quiet-rhythm surfaces in assets/panel.html per DESIGN.md tokens: milestone-banner renders ONLY on a milestone/cold-start signal (sky {colors.accent-border}, scope summary like `4 files updated across auth flow` derived from the touched-file set, `Explain what just changed` CTA + `Dismiss`, auto-clear once inspected — C4: never blocking); calm-ambient-strip is the resting state (`Live on disk · Quiet`, live/stale border bound to the Epic 9 pulse contract, click expands to the Day-1 Overview or latest milestone); zero unsolicited toasts/popups on routine turns (SM-6). Hands off the finished HUD rhythm to Epics 14-17 and the Done-when check 6 evidence to Epic 18. (FR-14, SM-6.)"
+verify = "Run `node --test \"tests/*.test.mjs\"`: static contract asserts the banner binds to the milestone signal only (no render path for routine state), strip states map to pulse tokens in both themes, and both controls are keyboard-activatable with focus rings; an e2e-style harness case (cockpit-e2e pattern) simulates routine vs milestone state and asserts exactly one banner surface and zero popups on routine turns."
+covers = ["R3"]
+after = [3]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 5
+type = "story"
+title = "Agent-facing contract: rhythm-gated skills, commands & publish semantics"
+status = "ready-for-dev"
+description = "Builds on Story 3's rhythm signals and Story 1's shell to close the reviewer-found runtime gap where the PRD Won't-Do bans (personas, fixed 4-card per-turn template, auto-runs on routine turns — prd-vibecompass-v1.md:129-133) are enforced in panel markup but NOT in the agent instructions that drive it: skills/vibe-debrief/SKILL.md still tells the agent to 'Call vibe_debrief_publish with responseType, persona, ... proofClaims, uncertaintyAudit, verificationChecklist, ... explainerScenes' per turn (SKILL.md:12,36,40-41 as sliced). Rewrite skills/vibe-debrief/SKILL.md + commands/vibe-debrief.md (and skills/eli5 + commands/eli5 where they instruct per-turn debriefs) to rhythm-gated, jargon-free guidance: publish only at Milestone / Cold-Start / explicit user-pull moments (the Story 3 signals), plain-copy rules per the EXPERIENCE.md voice table, zero persona instructions; define and test the publish->panel contract for the Calm HUD (which payload fields feed the milestone signal / focal surfaces vs are ignored once the 4-card renderer is gone); record the v1 fate of set_persona and generate_explainer (repurpose vs deprecate — AD-6 preserves the 8+2-tool surface while the PRD bans personas) as a PO/Architecture decision in the epic file, keeping tools schema-compatible until decided. Hands off the realigned agent contract to Story 6 and Epic 18's Done-when check 6 / brand sweep. (FR-14, SM-5, SM-6, C3, Won't-Do.)"
+verify = "Run `node --test \"tests/*.test.mjs\"`: a static contract test fails if skills/ or commands/ text contains per-turn 4-card or persona publish instructions (scanning for 'persona', 'proofClaims', 'uncertaintyAudit', 'verificationChecklist', '4 cards' outside of documented-history sections); a stdio test shows a routine-turn vibe_debrief_publish produces no proactive surface while a milestone-flagged publish produces at most one; the set_persona/generate_explainer decision note exists in the epic file; tools/list still enumerates the preserved surface."
+covers = ["R4"]
+after = [3, 1]
+hitl = false
+risk = "medium"
+unknown = "v1 fate of set_persona / generate_explainer / 4-card publish payload fields: AD-6 preserves the 8+2-tool surface but PRD Won't-Do bans personas and the fixed 4-card template — PO/Architecture must choose repurpose vs deprecate before this story is pulled."
+
+[[entry]]
+id = 6
+type = "story"
+title = "Stop-hook synthesis gated behind the milestone rhythm"
+status = "ready-for-dev"
+description = "Builds on Story 3's rhythm signals and Story 5's publish contract to enforce FR-14/SM-6 at the hook layer: the Stop-hook per-turn debrief synthesis in scripts/hook-runner.mjs stop mode (heuristic synthesizeHeuristicDebrief and the gated AI fallback tryOptionalAiDebriefSynthesis) currently fires on EVERY turn — the PRD Won't-Do list bans 'Auto-runs on trivial or routine turns'. Gate synthesis behind the rhythm: routine stop -> bookkeeping only (turnCount, lastAssistantMessage, agentPublishedThisTurn reset) with no currentDebrief surface; Milestone or Cold-Start stop -> at most one calm synthesis feeding the Story 4 banner; an agent-published debrief (agentPublishedThisTurn) is always preserved and never overwritten (existing AGENTS.md invariant); the <= 50ms Stop-hook heuristic budget from Epic 2 still holds (gating makes it cheaper, not slower). Existing stop-mode assertions in tests/transports-and-sync.test.mjs and tests/debrief-engine.test.mjs are DELIBERATELY updated to the new rhythm contract — the behavior change is the point (recorded in the epic decision log); Wave-1/2 epic directories are not touched. Hands off the enforced quiet rhythm to Epic 18's acceptance suite. (FR-14, SM-6, C4.)"
+verify = "Run `node --test \"tests/*.test.mjs\"`: hook fixtures prove a routine stop writes no currentDebrief and leaves state quiet; a milestone-flagged stop produces exactly one synthesis; a cold-start stop produces the recap surface; agentPublishedThisTurn survives a routine stop; the Stop-hook latency check still passes <= 50ms; updated legacy assertions are green and the full gate exits 0."
+covers = ["R5"]
+after = [3, 5]
+hitl = false
+risk = "high"

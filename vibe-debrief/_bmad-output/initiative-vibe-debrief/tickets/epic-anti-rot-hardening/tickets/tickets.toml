@@ -1,0 +1,62 @@
+# Epic 10: Anti-rot engine hardening & test suite — story breakdown.
+# Table order is build order. `id` is permanent, never reused.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Windows-safe directories & race-tolerant atomic writes"
+status = "ready-for-dev"
+description = "Builds on Epic 2's concurrent-write stress pattern (2.2) and commits the untracked tests/anti-rot-engine.test.mjs (72 tests, 53 pass, 19 TODO-annotated at slice time) as the red baseline, converting its todo tests 'writes state into a workspace that has no .zcode directory yet' (line 165) and 'merges both attributions when two writers interleave their updates' (278): ensureDir switches to path.dirname (scripts/anti-rot-engine.mjs:30-33 splits on '/' so Windows .zcode/ is never created and the first atlas/index/tolerance write throws ENOENT), and atomicWriteJson (:35-56) adopts the debrief-engine buildSiblingTempPath pattern (unique pid.timestamp-seq tmp instead of the fixed filePath + '.tmp' shared by concurrent processes), removes the unlink-then-rename last resort that can leave the target deleted, guarantees tmp cleanup in finally, and preserves the prior file on persistent EPERM/EACCES. Applies to vibe-debrief-index.json, vibe-debrief-atlas.json and anti-rot-tolerance.json. Hands off the race-tolerant write path to Stories 2-5 and Epic 11. (Findings: ensureDir high x2; concurrent recordAttribution tmp race medium.)"
+verify = "Run `node --test tests/anti-rot-engine.test.mjs` and confirm: a first write in a workspace without .zcode/ succeeds on a win32 backslash path (converts the todo at line 165 — the slice-time gate's only throwing todo); N concurrent spawned recordAttribution processes leave zero corrupt JSON and zero orphaned .tmp (converts the todo 'merges both attributions when two writers interleave their updates', line 278); a simulated persistent rename failure preserves the prior file; then `node --test \"tests/*.test.mjs\"` with the zero-dependency guard still green (Epic 8 Story 1's guard fix must cover this suite's fixture strings — 'express'/'zod'/'@acme/thing' at :761,797,799 — without weakening real-import detection)."
+covers = ["R1"]
+after = ["2.2", "8.1"]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 2
+type = "story"
+title = "Corruption-safe loads that never wipe durable atlas state"
+status = "ready-for-dev"
+description = "Builds on Story 1's write path to fix atomicReadJson/loadIndexCache/loadAtlasState/tolerance loads (scripts/anti-rot-engine.mjs:58-65, :91-100, :574-584): merge parsed content over defaults so a parseable-but-partial file ({} or missing litFiles/provenanceLedger/activeGuardrails) cannot TypeError in updateFogLedger (:600-633), autoClearFog (:683-692) or computeLitVsFogged (:641+); an unparseable DURABLE atlas/tolerance file is quarantined (renamed .corrupt-<timestamp>) and the reset is logged in the load result, instead of defaults silently overwriting durable human decisions on the next save; the VOLATILE index keeps its silent-rebuild contract per AD-4. Hands off durable-state safety to Epic 12's tool tests. (Finding: corrupt/partial state medium.)"
+verify = "Run `node --test tests/anti-rot-engine.test.mjs` and confirm: corrupt atlas JSON produces a .corrupt-<ts> quarantine file and a defaults load without throwing; a {} atlas survives all mutators; a partial atlas keeps provided fields after save; corrupt index rebuilds silently with no quarantine."
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "Blast radius & hot ring correctness with normalized keys"
+status = "ready-for-dev"
+description = "Builds on Epic 8's containment/normalization helper (8.1) to fix computeBlastRadius (scripts/anti-rot-engine.mjs:377-414): reverse edges build unconditionally from the resolved graph (the `if (!importGraph)` guard at :383 currently yields fanIn 0 / crossModule false / contourRings 1 whenever a caller passes a graph), and every path key is normalized to forward-slash workspace-relative at buildHotRing (:145-180), computeBlastRadius and the lit/fog lookups so backslash (src\\a.js) or absolute caller inputs cannot silently miss or duplicate ring entries; hot-ring scope ('touched'|'1-hop'|'full') is honored in the returned ring. Converts the todo tests 'normalizes backslash and absolute paths to the indexed posix key' (line 378) and 'honors an explicitly supplied import graph' (666). Hands off correct graph analysis to Story 4 and Epic 12. (Findings: blast-radius guard medium; windows path normalization medium.)"
+verify = "Run `node --test tests/anti-rot-engine.test.mjs` and confirm the findings' fixture {x/b.js:[lib/a.js], y/c.js:[lib/a.js]} returns fanIn 2 / crossModule true when the graph is passed explicitly as well as cached, a 'src\\\\a.js' input matches the forward-slash key, and each scope value visibly changes hotRing.files."
+covers = ["R3"]
+after = ["8.1"]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 4
+type = "story"
+title = "Index-cache population per AD-3/AD-4 & honest reuse detection"
+status = "ready-for-dev"
+description = "Builds on Story 3 and Epic 8's throw-free scans (8.4, 8.6) so the cache fields nothing populates today (fingerprints/importGraph/blobShaMap — review finding: saveIndexCache's only caller appends to attributionLedger) are written by the scan path: importGraph via scanImportGraph, blobShaMap via the unified batch SHAs, fingerprints via computeWinnowingFingerprints keyed by blobSha everywhere (fixing detectReuseAndRegrets' relPath-keyed lookup at scripts/anti-rot-engine.mjs:336 contradicting the :94 schema). detectReuseAndRegrets (:324-365) then de-duplicates symmetric A->B/B->A pairs before the maxCatches slice, compares normalized token counts (not the slice(0,12)-capped fingerprint count) against complexityFloor, and filters pairs through checkImmuneTolerance (:803, no call site today). Anything left unpopulated in v1 is documented as deferred (PRD Deferred scope) rather than silently dead. Converts the todo tests 'reports a twin pair once, not once per direction' (line 561), 'skips pairs that were dismissed through immune tolerance' (580), 'reads fingerprints under the key documented by the cache schema' (598) and — jointly with Epic 9 Story 1's keep-or-remove decision — 'compares the same SHA source on both sides of the gate' (422). Hands off working Tier-1 analysis to Epic 12's atlas_scan. (Finding: unpopulated cache/key contradiction medium.)"
+verify = "Run `node --test tests/anti-rot-engine.test.mjs` and confirm: after a scan the index cache holds non-empty importGraph and blobShaMap with forward-slash keys; a fixture near-twin pair is caught exactly once; a recorded immune tolerance suppresses the catch; fingerprints round-trip via getCachedFingerprints(blobSha); and an over-floor token fixture with an under-floor fingerprint count still passes the complexity gate."
+covers = ["R4"]
+after = [3, "8.4", "8.6", "9.1"]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 5
+type = "story"
+title = "Provenance & Big-5 heuristic corrections"
+status = "ready-for-dev"
+description = "Builds on Story 4's populated cache to correct the classification heuristics in scripts/anti-rot-engine.mjs:428-546: classifyProvenance grounding uses whole-word matches of informative prompt tokens (length >= 4) against added lines with a denominator based on added-line count (today a substring match on 'a'/'the' plus totalAdditions/10 lets AI-added code classify as human-decided, :442-447); the human-marker regex covers '#', '//' and '--' comment styles (:451); the dead `source === 'ide'` branch (:431) is wired to a real ledger source or removed with a recorded note; detectBigFiveAiGuesses (:476-531) excludes node: built-ins from new-dependency, matches short and scoped packages (zod, @scope/pkg — the :497 regex requires 5+ chars and bans @), flags authorization only with relaxation context (bare req.headers.authorization reads are not security relaxations), bounds the silent-fallback regex across nested blocks, and scopes the timeout regex to plausible identifiers; detectShadowDependencyBloat (:533) gains its documented Tier-1 implementation or an explicit deferred-stub note (never a silent []). Converts the todo tests 'does not call ungrounded code Human-Decided on short prompt tokens' (line 720), 'recognizes human markers in hash-comment languages' (734), 'never calls a Node built-in a new dependency' (779), 'catches short and scoped package names' (790) and the remaining heuristic todos below them; the sibling todo 'uses the newest matching ledger entry and honors the timestamp argument' (306, classifyEdit) is converted by Epic 11 Story 3. Hands off honest provenance to Epic 11 and any v1.1 Human-vs-AI tags. (Findings: Big-5 medium; provenance medium.)"
+verify = "Run `node --test tests/anti-rot-engine.test.mjs` and confirm each finding fixture: `import { randomUUID } from 'node:crypto'` is not a new-dependency guess; `zod` and `@scope/pkg` imports are detected; an authorization header READ alone yields no security-relaxation guess; an AI-written hunk with unrelated prompt tokens never classifies as human-decided; a '# intentionally' marker is recognized."
+covers = ["R5"]
+after = [4]
+hitl = false
+risk = "medium"

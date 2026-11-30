@@ -77,3 +77,153 @@ after = [
   { epic = 5, needs = "installedVisualPlugins discovery and conceptSlug/targetPlugin export_html contract" },
   { epic = 6, needs = "the 1-strip Cockpit HUD layout, microBlocks renderer, and shared HTML export template" }
 ]
+
+# ---------------------------------------------------------------------------
+# VibeCompass v1 — epic set (ids 8-18), in build order. Wave 1/2 tables above
+# are unchanged. Sliced 2026-11-29 from:
+#   - _bmad-output/planning-artifacts/prd-vibecompass-v1.md (FR-1..FR-14, RULE-1..3, SM-1..6, C1..C6)
+#   - tickets/plan-arch-vibecompass-v1-live-repo-engine.md (AD-1..AD-10, module contracts)
+#   - _bmad-output/initiative-vibe-debrief/ux-vibecompass-v1/DESIGN.md + EXPERIENCE.md (normative UX contract)
+#   - the 2026-11-29 code-review findings on scripts/live-repo-engine.mjs,
+#     scripts/anti-rot-engine.mjs, scripts/mcp-server.mjs and scripts/hook-runner.mjs
+# Scope adjudication: PRD "Deferred scope" parks the Wave 2 anti-rot USER-FACING
+# features (Lit-vs-Fogged Atlas UI, Guardrail Alchemy UX, Visual Stack-Trace
+# Overlay) at v1.1. Epics 10-12 therefore harden and test the ALREADY-SHIPPED
+# anti-rot/atlas scaffold only; no new Wave-2 UI is sliced here.
+# Arch-spine mapping (plan-arch handoff table -> this slice): spine 8->8, 9->9,
+# 12->10, 13->11, 10->15, 11->16, 14/15 tool-level hardening->12; epics 13, 14,
+# 17, 18 come from the UX spines (arch plan: "UI wiring is a separate UX
+# implementation task"). `id` stays permanent, never reused.
+# ---------------------------------------------------------------------------
+
+[[epic]]
+id = 8
+slug = "epic-live-repo-grounding"
+title = "Live repo grounding engine hardening & test suite"
+description = "Builds on Epic 1's node:test harness and the untracked tests/live-repo-engine.test.mjs suite (actively extended during the 2026-11-29 slicing session; last observed 23:05: 54 tests, 40 pass, 0 fail, 14 TODO-annotated red tests each mapped to a review finding) to make scripts/live-repo-engine.mjs trustworthy for RULE-1 grounding: argument-vector git execution with no shell interpolation, engine-side workspace containment, correct porcelain rename/copy parsing, NUL-safe diff parsing with a baseRef option-injection guard, throw-free file reads with size/binary caps, bounded symlink-safe structure/timeline scans, and unified working-tree blob-SHA semantics. Story 1 also repairs the slice-time RED gate: the tracked zero-dependency guard in tests/debrief-engine.test.mjs (:2810-2828) regex-matches `from '<pkg>'` inside fixture STRING literals of the untracked tests/anti-rot-engine.test.mjs (:761 express, :797 zod, :799 @acme/thing) and fails the whole suite — the guard gets scoped to real import statements before any story depends on a green gate. Hands off the safe runGit + containment helpers and a green live-repo suite to epics 9-12 and 14-15."
+covers = ["FR-6", "FR-7", "FR-9", "RULE-1", "C2"]
+after = [{ epic = 1, needs = "the node:test harness and temp-workspace fixtures" }]
+
+[[epic]]
+id = 9
+slug = "epic-freshness-lock"
+title = "Zero-stale-state freshness lock & Visual Freshness Pulse"
+description = "Builds on Epic 8's unified working-tree blob-SHA semantics and containment helpers so every rendered surface carries a git-hash freshness lock: computeFreshnessLock/detectFileChanges contract fixes (including the mcp-server.mjs:1232 litFiles object-vs-string comparison that flags every lit file changed), freshness fields in panel-state payloads with zero AI calls, and the sub-500ms wordless freshness-pulse component (solid live vs dashed-dim stale, stroke+opacity+icon encoding, click-to-refresh, degraded rose state) in Night-Watch Dark and Field Desk Light. Hands off the freshness payload contract and pulse component to epics 13, 14 and 17."
+covers = ["FR-5", "FR-9", "SM-3"]
+after = [{ epic = 8, needs = "unified working-tree blob-SHA semantics and containment helpers" }]
+
+[[epic]]
+id = 10
+slug = "epic-anti-rot-hardening"
+title = "Anti-rot engine hardening & test suite (shipped scaffold)"
+description = "Builds on Epic 2's atomic-write pattern and Epic 8's containment helpers to make the already-shipped scripts/anti-rot-engine.mjs scaffold correct and safe before anything surfaces on top of it: Windows-safe ensureDir/atomicWriteJson (dirname, unique sibling tmp, no unlink-then-rename last resort), corruption-safe loads that merge defaults and never silently wipe durable atlas state, unconditional blast-radius reverse edges with normalized path keys, index-cache population per AD-3/AD-4 (fingerprints keyed by blobSha, symmetric-pair dedupe, token-count complexity floor, immune tolerance consulted), and corrected provenance/Big-5 heuristics (node built-ins, scoped/short packages, authorization context, whole-word grounding). Adopts and greens the new untracked tests/anti-rot-engine.test.mjs (appeared during the 2026-11-29 slicing session; last observed: 72 tests, 53 pass, 19 TODO-annotated red tests mapped to the findings). User-facing Wave 2 features stay deferred per PRD Deferred scope; hands off the trustworthy engine to epics 11-12 and any future v1.1 slice."
+covers = ["C6", "RULE-1"]
+after = [
+  { epic = 2, needs = "the atomic sibling-tmp + renameSync write pattern to align with" },
+  { epic = 8, needs = "the containment and path-normalization helpers" },
+  { epic = 9, needs = "the checkFreshnessGate keep-or-remove decision (9.1) that Story 4's shared todo test 422 discharges" }
+]
+
+[[epic]]
+id = 11
+slug = "epic-attribution-ledger"
+title = "Attribution ledger & PostToolUse hook hardening"
+description = "Builds on Epic 8's containment helpers and Epic 10's race-tolerant atomic index writes so the PostToolUse attribution ledger (AD-5, resolves OQ-3) never crashes a hook or loses entries: guarded stdin parsing and a top-level catch guaranteeing the single {} frame in all four hook modes, drive-aware workspace containment, validated recordAttribution entries with the 500 cap, timestamp-aware latest-match classifyEdit, exit_code-first Bash classification, consistent tool_input alias handling, and the Bash-driven-write attribution limitation documented honestly instead of silently misclassified as human. Adds the missing ledger assertions to the spawned-process suite. Hands off the reliable provenance ledger to epic 12 and epic 13's rhythm detection."
+covers = ["C6", "FR-9"]
+after = [
+  { epic = 1, needs = "the spawned-process hook harness (1.3) for the guaranteed-frame tests" },
+  { epic = 8, needs = "the containment and path-normalization helpers" },
+  { epic = 10, needs = "the race-tolerant atomic index write path" }
+]
+
+[[epic]]
+id = 12
+slug = "epic-atlas-tool-validation"
+title = "Atlas & guardrail MCP tool validation + integration tests"
+description = "Builds on Epic 8's containment helpers, Epic 9's detectFileChanges contract and Epic 10's engine fixes so vibe_debrief_atlas_scan and vibe_debrief_guardrail_action validate every input and never lie: string/contained/normalized filePaths with the scope enum enforced and wired into buildHotRing, guardrailRule shape validation with no undefined-anchored rules or undefined===undefined dedupe, honest destination semantics, no permanent lit for missing files (null===null), post-action structuredContent rebuild, and a stdio integration suite covering happy paths, every validation error, unknown actions, workspace-root env resolution, and paths with spaces — adopting and greening the new untracked tests/vibecompass-transports.test.mjs (appeared during the 2026-11-29 slicing session with atlas_scan / guardrail_action / PostToolUse-ledger describes and TODO-annotated red tests; before it, the only references were the tools/list names at tests/transports-and-sync.test.mjs:29,34). Hands off the validated tool surface to epic 18's acceptance suite."
+covers = ["RULE-1", "C6"]
+after = [
+  { epic = 1, needs = "the spawned-process MCP harness (1.3) for the stdio integration suite" },
+  { epic = 8, needs = "the containment and path-normalization helpers" },
+  { epic = 9, needs = "the detectFileChanges string-SHA contract" },
+  { epic = 10, needs = "the corrected blast-radius, hot-ring and tolerance engine behavior" },
+  { epic = 11, needs = "the committed tests/vibecompass-transports.test.mjs baseline (11.1) Story 3 completes" }
+]
+
+[[epic]]
+id = 13
+slug = "epic-calm-hud-day1"
+title = "Calm HUD shell, Day-1 Repo Overview & quiet-by-default rhythm"
+description = "Builds on Epic 8's repo structure/status derivation, Epic 9's freshness pulse and Epic 11's per-turn attribution signals to restructure assets/panel.html into the VibeCompass Calm HUD per DESIGN.md/EXPERIENCE.md: 44px calm-header, settings-popover, status-toast, Night-Watch Dark/Field Desk Light token parity with a banned-jargon lint (C3) and removal of the legacy 4-card template and persona badges (Won't Do); the zero-setup Day-1 repo-overview-card with the exact 3-action primary-action-stack (FR-1, FR-2, SM-1) and no-git mtime fallback; and the quiet rhythm (FR-14, SM-5, SM-6) where routine turns rest on the calm-ambient-strip with zero popups while Milestone Checkpoints and Cold-Start Recaps each surface at most one calm milestone-banner, with the Cold-Start Resume Recap rendering recent commits since the last session inside the overview card (EXPERIENCE.md Flow 5). Stories 5-6 realign the AGENT-FACING contract so the PRD Won't-Do bans are enforced at runtime, not just in panel markup: skills/commands stop instructing per-turn 4-card/persona publishing, the publish->panel contract is defined for the Calm HUD, and Stop-hook synthesis is gated behind the rhythm signals. Hands off the shell, token baseline, rhythm signals and realigned agent contract to epics 14-18."
+covers = ["FR-1", "FR-2", "FR-3", "FR-14", "SM-1", "SM-5", "SM-6", "C3"]
+after = [
+  { epic = 3, needs = "the shared theme-token parity suite and dual-theme baseline the shell extends" },
+  { epic = 4, needs = "the ARIA landmarks, keyboard and focus-ring baseline in assets/panel.html" },
+  { epic = 8, needs = "deriveRepoStructure/getGitStatus/classifyProjectType for the overview card" },
+  { epic = 9, needs = "the freshness-pulse component and payload contract" },
+  { epic = 11, needs = "the attribution ledger and touched-file signals feeding milestone detection" }
+]
+
+[[epic]]
+id = 14
+slug = "epic-change-inspector"
+title = "Live Change Inspector & 3-Notch Zoom Dial"
+description = "Builds on Epic 8's corrected diff/timeline payloads, Epic 9's freshness lock and Epic 13's shell to deliver `Explain what just changed` end to end: a zero-AI change payload with Plain Why / Concrete Flow / Exact Code projections, clean-tree HEAD-commit fallback and banned-fluff assertions (RULE-2); the zoom-dial radiogroup with arrow-key glide and selection preserved across notches; the visuals-first flow-canvas (<=6 sidebar nodes, numbered edges, prose only on click, live/stale frame, 30-Second Mute Test proxy); and the code-proof-pane with keyboard-accessible file-line-link chips whose anchors all resolve to real file+line on disk (FR-7). A dedicated spike (story 5, built before story 4) verifies the host bridge's file-open capability so FR-7's 'opens the exact file+line' acceptance is either wired to a confirmed transport or formally restated to the guaranteed copy+toast fallback with PO sign-off. Hands off the inspector, flow-canvas and proof pane to epics 15 and 17."
+covers = ["FR-4", "FR-6", "FR-7", "FR-8", "SM-2", "RULE-2"]
+after = [
+  { epic = 8, needs = "the corrected getGitDiff/buildChangeTimeline payload sources" },
+  { epic = 9, needs = "the freshness lock wiring for the inspector frame" },
+  { epic = 13, needs = "the Calm HUD shell, tokens and one-focal-view layout" }
+]
+
+[[epic]]
+id = 15
+slug = "epic-study-guide"
+title = "Project Study Guide & Museum Audio Guide"
+description = "Builds on Epic 8's throw-free symbol/import scans, Epic 13's shell and Epic 14's canvas tap targets to deliver the auto-derived Study Guide (AD-8): deriveStudyGuide synthesizes concept cards from static structure, git history and live code with 1-3 verified file:line anchors, lazy refresh and an honest empty state (FR-10, C5); the curator-story builder yields bounded ~20-second 3-beat stories with a deterministic zero-key fallback and optional gated AI polish (FR-11, SM-4, AD-10); study-guide-grid/concept-card UI with the reversible `Already know this` mute persisted atomically (OQ-1 proposal); and the curator-drawer opening from any file/symbol/node/change tap with opt-in Listen audio and Ask-about-this handoff (FR-13). Hands off the guide data and drawer handoff contract to epics 16 and 17."
+covers = ["FR-10", "FR-11", "FR-13", "SM-4", "RULE-3", "C5"]
+after = [
+  { epic = 8, needs = "the throw-free extractFileSymbols/scanImportGraph/buildChangeTimeline" },
+  { epic = 13, needs = "the Calm HUD shell and token baseline" },
+  { epic = 14, needs = "the flow-canvas node/edge tap targets the curator drawer answers" }
+]
+
+[[epic]]
+id = 16
+slug = "epic-explain-side-channel"
+title = "Private Explain-this side-channel"
+description = "Builds on Epic 13's shell and Epic 15's curator-drawer handoff to deliver the isolated Q&A drawer: an FR-12 isolation contract proven by integration test (a drawer question leaves the main coding thread's context unchanged — the acceptance criterion adjudicates the AD-9/AD-10 ui-message delegation vs EXPERIENCE.md `never emits ui/message` mechanism tension, recorded as unknown for Architecture/PO); the explain-drawer UI (Private badge, scoped artifact pill, starter chips, thinking indicator, 15000ms timeout keeping the question with Retry plus deterministic file-line anchors, honest no-key state per OQ-5); and zero-memorization click entry points from every confusing artifact with bounded atomic history (FR-13, C6). Hands off the finished pull surfaces to epic 17."
+covers = ["FR-12", "FR-13", "C4"]
+after = [
+  { epic = 13, needs = "the Calm HUD shell and drawer/popover layering rules" },
+  { epic = 15, needs = "the curator-drawer Ask-about-this handoff contract" }
+]
+
+[[epic]]
+id = 17
+slug = "epic-wide-canvas-export"
+title = "Wide On-Demand Canvas & standalone offline HTML export"
+description = "Builds on Epic 14's inspector/flow-canvas, Epic 15's study-guide cards and Epic 16's drawer state to deliver the single-pull wide expansion: a story-3 spike first verifies HOW the 320-460px sidebar MCP-App is promoted onto the host's >=740px main stage (postMessage capability, unverified as sliced) with a recorded PO-signed fallback (wide layout via the offline HTML export) when the host lacks it; then Expand Canvas / Dock to Sidebar promoting between the HUD and the >=740px wide-canvas-shell (stacked 740-959, 2-pane ~62/38 split >=960, 760px viewBox flow-canvas) with active notch, selection and open drawers preserved across the transition (FR-3, FR-4); and generateStandaloneHtmlArtifact extended to a zero-external-request offline snapshot mirroring the wide split with local zoom-dial, flow map, study-guide cards and code proof, payloadJson escaping, prefers-color-scheme parity, ZCODE_VISUALIZATION_DIR honored, export-failure toasts that keep the selection, and the settings-popover 'Export Offline HTML' control wired end to end (trigger -> vibe_debrief_export_html -> artifact -> status-toast). Hands off the export surface to epic 18."
+covers = ["FR-3", "FR-4", "C1", "C6"]
+after = [
+  { epic = 13, needs = "the calm-header Expand Canvas trigger and shell chrome the wide stage docks to" },
+  { epic = 14, needs = "the change-inspector, zoom-dial and flow-canvas to promote" },
+  { epic = 15, needs = "the study-guide cards the export embeds" },
+  { epic = 16, needs = "the explain-drawer state the wide split anchors" }
+]
+
+[[epic]]
+id = 18
+slug = "epic-vibecompass-release"
+title = "VibeCompass v1 acceptance, brand sweep & release"
+description = "Builds on every VibeCompass epic to prove the PRD `Done when` checks 1-6 with an automated acceptance suite (zero-setup overview, jargon-free UI, mute-test proxy, inspector with the AI thread disabled, freshness flip on out-of-band edits, auto-derived guide with bounded curator stories, isolated side-channel, quiet rhythm) plus a recorded manual desktop smoke checklist for the human-verifiable signals (0.5s pulse legibility, host-editor jumps, speech audio), then lands the user-facing VibeCompass brand sweep and the version stamp across all four sync locations plus ../marketplace.json with the full gate green. The plugin identifier/resource-URI rename (DESIGN.md ui://vibecompass/panel.html vs shipped ui://vibe-debrief/panel.html, AD-1 evolve-in-place) is recorded as a gated unknown, not silently decided."
+covers = ["SM-1", "SM-2", "SM-3", "SM-4", "SM-5", "SM-6", "C3"]
+after = [
+  { epic = 9, needs = "the freshness pulse for the 0.5s acceptance check" },
+  { epic = 12, needs = "the validated atlas/guardrail tool surface" },
+  { epic = 13, needs = "the Day-1 overview and quiet-rhythm acceptance surfaces" },
+  { epic = 14, needs = "the inspector for the zero-AI-chat acceptance check" },
+  { epic = 15, needs = "the Study Guide and curator story acceptance surfaces" },
+  { epic = 16, needs = "the side-channel isolation proof" },
+  { epic = 17, needs = "the wide canvas and offline export artifacts" }
+]

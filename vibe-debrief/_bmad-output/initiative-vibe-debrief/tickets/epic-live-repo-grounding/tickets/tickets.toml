@@ -1,0 +1,74 @@
+# Epic 8: Live repo grounding engine hardening — story breakdown.
+# Table order is build order. `id` is permanent, never reused.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Argument-vector git execution & engine-side path containment"
+status = "ready-for-dev"
+description = "First repairs the slice-time RED gate: the tracked zero-dependency guard 'imports only node: built-ins and relative modules from tests' (tests/debrief-engine.test.mjs:2810-2828) regex-matches /\\bfrom\\s+[\"']([^\"']+)[\"']/ over the raw source of every tests/*.mjs, so fixture STRING literals in the untracked tests/anti-rot-engine.test.mjs ('import express from \\'express\\'' at :761, zod :797, @acme/thing :799) fail the guard (verified 2026-11-29: 'anti-rot-engine.test.mjs must not import external module express', thrown at :2820) — scope the guard to real import statements (e.g. line-anchored import/export-from parsing or string-literal stripping) so genuine external imports still fail but fixture content does not. Then commit the untracked tests/live-repo-engine.test.mjs as the red baseline (last observed 2026-11-29 23:05: 54 tests, 40 pass, 0 fail, 14 TODO-annotated; re-verify todo line numbers at pull time — the suite was extended concurrently during slicing), and build on Epic 1's temp-workspace fixtures (1.1-1.4) to replace the shell-joined execSync in runGit (scripts/live-repo-engine.mjs:35-48) with spawnSync argument vectors (the runGitFull pattern at :54-72) with explicit maxBuffer and distinguishable failure results, and to add a shared containment helper (forward-slash normalization; reject absolute, '..', cross-drive, UNC and leading-dash inputs; '--' separators on hash-object) used by getFileBlobSha (:185-190), readLiveFile (:196-208) and every path-taking export; converts the todo tests at lines 396 (spaces) and 418 (escape refusal) to passing. Hands off a green gate, the safe execution + containment helpers to Stories 2-6 and Epics 9-12. (Findings: runGit shell-join high; containment high; MCP getFileBlobSha injection high; reviewer gap: guard-vs-fixture gate break.)"
+verify = "Run `node --test tests/live-repo-engine.test.mjs` and confirm the spaces and workspace-escape todo tests pass, a file named 'sp ace & x.txt' hashes identically to `git hash-object -- 'sp ace & x.txt'`, and grep shows zero shell-string git execution; then run `node --test \"tests/*.test.mjs\"` and confirm the zero-dependency guard PASSES with the untracked engine suites present (fixture strings no longer matched) while a planted real `import x from 'left-pad'` in a scratch tests/*.mjs still fails it, and the only remaining red is the anti-rot :165 todo handed to Epic 10 Story 1."
+covers = ["R1", "R7"]
+after = ["1.1", "1.2", "1.4"]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 2
+type = "story"
+title = "Porcelain status parsing: renames, copies, unborn HEAD, buffer limits"
+status = "ready-for-dev"
+description = "Builds on Story 1's argument-vector runGit to rewrite parsePorcelain (scripts/live-repo-engine.mjs:83-103) for git's real `XY to\\0from` NUL layout (new path first, original-path chunk consumed not re-emitted, copies and worktree-side ' R'/' C' handled, index-based chunk walking instead of indexOf) and to harden getGitStatus (:110-144): unborn-HEAD branch via symbolic-ref fallback with no shell interpolation of the branch into rev-list (:125-130), and 'not a git repo' distinguished from output-buffer overflow. Converts the todo test 'maps a staged rename to the new path without emitting a phantom entry' (line 187 — observed FAILING in the 2026-11-29 baseline run, reproducing the finding's phantom {xy:'ol',relPath:'.txt'} entry, since re-marked todo by the concurrent suite extension) and adds copy/space/non-ASCII/unborn fixtures. Hands off correct status data to Stories 5-6, Epic 13's overview card and Epic 14's inspector. (Findings: rename order + phantom entries medium; buffer/unborn medium.)"
+verify = "Run `node --test tests/live-repo-engine.test.mjs` and confirm a staged rename yields exactly one entry {relPath: new, origPath: old} with zero phantom entries for renames, copies, spaces and non-ASCII names, an unborn repo reports its real branch name, and a >maxBuffer status is distinguishable from a non-repo."
+covers = ["R2"]
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "Diff correctness & baseRef option-injection guard"
+status = "ready-for-dev"
+description = "Builds on Story 1 to fix getGitDiff (scripts/live-repo-engine.mjs:150-174): stop parsing `--numstat` and `--raw` output in one pass (raw rename lines currently masquerade as 0/0 numstat entries and real rename numstat lines arrive as 'old => new'), report renames as one structured {old,new} entry with correct counts, parse NUL-safe/unquoted output for non-ASCII paths, reject or '--'-guard a leading-dash baseRef so values like `--output=<file>` can never reach git as options, and define empty-repo (no HEAD) behavior instead of null-by-crash. Converts the todo tests at lines 282 (option-like baseRef) and 306 (renamed path once). Hands off trustworthy diff data to Story 6, Epic 9 and Epic 14. (Findings: baseRef injection high; numstat/raw duplication medium.)"
+verify = "Run `node --test tests/live-repo-engine.test.mjs` and confirm `getGitDiff(ws, {baseRef: '--output=pwned.txt'})` is rejected without creating any file, a staged rename yields exactly one entry with old/new paths and real counts, non-ASCII paths round-trip unquoted, and a no-commit repo returns the documented result."
+covers = ["R3"]
+after = [1]
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 4
+type = "story"
+title = "Throw-free live file reads & symbol/import scans"
+status = "ready-for-dev"
+description = "Builds on Story 1's containment to harden readLiveFile (scripts/live-repo-engine.mjs:196-208): isFile guard against EISDIR on directories, try/catch error results for unreadable files, an explicit size cap and binary (NUL-byte) detection instead of forced UTF-8 decode, and removal of the dead `hash-object --stdin` spawn (:202-204, also computeFreshnessLock :250) so each read spawns at most one git process; make extractFileSymbols (:421+) and scanImportGraph (:581+) catch per file so one bad input cannot abort a scan, stop scanImportGraph matching a directory as an import target (:634 — resolve './sub' to 'sub/index.js'), and drop its unused SHA reads. Converts the todo tests 'returns a null-content read instead of throwing on a directory' (line 469), 'extracts Python and Go symbols without throwing' (888), 'skips an unreadable path instead of aborting symbol extraction' (919) and 'resolves a bare directory import to its index file' (1081). Hands off robust scan inputs to Epic 15's Study Guide derivation. (Finding: read/scan edge cases medium.)"
+verify = "Run `node --test tests/live-repo-engine.test.mjs` and confirm directory/binary/oversized/unreadable inputs return contract-shaped results without throwing, `./sub` resolves to `sub/index.js` in the import adjacency, Python/Go fixtures extract symbols, and no dead `--stdin` git spawn remains (process-count assertion)."
+covers = ["R4"]
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 5
+type = "story"
+title = "Bounded, symlink-safe repo structure & change timeline"
+status = "ready-for-dev"
+description = "Builds on Story 1 to bound deriveRepoStructure (scripts/live-repo-engine.mjs:363-408): lstat-based traversal with a visited/realpath guard so symlinked directories cannot loop, explicit file/dir entry caps, and dot-directory skipping applied consistently with the file skipPatterns (today `/^\\./` filters only files at :389, so `.github`-style dirs are walked); and fix buildChangeTimeline (:291+) to pass `--since` as a real argument-vector element (the embedded-quote form at :293 relies on shell parsing) with a commit cap. Converts the todo tests 'attaches each commit's changed files and aggregates the file timeline' (line 676) and 'reports every commit in a multi-commit history' (720). Hands off bounded structure data to Epic 13's repo-overview-card and Epic 15's derivation. (Finding: symlinks/caps/dot-dirs medium.)"
+verify = "Run `node --test tests/live-repo-engine.test.mjs` and confirm a symlinked-directory-loop fixture terminates, entry caps hold on a generated deep/wide fixture, dot-directories follow the documented skip rule, and a multi-commit fixture reports every commit within the cap with a vector-built --since."
+covers = ["R5"]
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 6
+type = "story"
+title = "Unified working-tree blob-SHA semantics for freshness"
+status = "ready-for-dev"
+description = "Builds on Stories 1-2 to reconcile the two SHA sources (finding: batchGetBlobShas uses staged-index `git ls-files -s` at scripts/live-repo-engine.mjs:215-233 while getFileBlobSha hashes the working tree at :185-190, so unstaged edits and untracked files are misjudged): batch reads return working-tree semantics consistent with getFileBlobSha (e.g. `hash-object --stdin-paths` via spawn input or bounded per-path batching), parse NUL-delimited output so full paths containing spaces/non-ASCII are the keys (today split(/\\s+/) truncates at the first space, :227-229), and treat untracked files as first-class. detectFileChanges (:265-281) keeps its documented Record<relPath,string> contract. Converts the todo tests 'keeps a file fresh when only the working tree was edited' (line 548), 'reports an untracked file as fresh when its content is unchanged' (573) and 'keys batch SHAs by the full path when names contain spaces' (595). Hands off consistent freshness semantics to Epic 9. (Finding: index-vs-worktree + parsing high.)"
+verify = "Run `node --test tests/live-repo-engine.test.mjs` and confirm an unstaged edit to a tracked file is reported changed, an untouched untracked file is reported fresh, batch keys equal the exact paths for names with spaces and non-ASCII, and single-file vs batch SHAs agree on identical tree states; then `node --test \"tests/*.test.mjs\"` green."
+covers = ["R6"]
+after = [1, 2]
+hitl = false
+risk = "high"
