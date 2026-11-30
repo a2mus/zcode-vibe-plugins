@@ -23,7 +23,8 @@ import {
   getGitStatus,
   getFileBlobSha,
   computeFreshnessLock,
-  detectFileChanges
+  detectFileChanges,
+  resolveWorkspacePath
 } from "./live-repo-engine.mjs";
 import {
   loadIndexCache,
@@ -1203,14 +1204,23 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "vibe_debrief_atlas_scan") {
-    const filePaths = Array.isArray(args.filePaths) ? args.filePaths : [];
-    const scope = args.scope || "1-hop";
+    const scope = args.scope === undefined || args.scope === null ? "1-hop" : args.scope;
+    if (!["touched", "1-hop", "full"].includes(scope)) {
+      throw new Error(`Invalid scope "${String(scope)}": expected one of touched, 1-hop, full.`);
+    }
+    // Keep only string entries that stay inside the workspace (posix keys).
+    const requested = (Array.isArray(args.filePaths) ? args.filePaths : []).filter((p) => typeof p === "string");
+    const filePaths = requested.map((p) => resolveWorkspacePath(workspaceRoot, p)?.rel).filter(Boolean);
+    if (requested.length > 0 && filePaths.length === 0) {
+      throw new Error("None of the supplied filePaths resolve to a file inside the workspace.");
+    }
     const panelState = buildFullPanelState(workspaceRoot);
 
     // Tier 0: build Hot Ring from touched files or explicit paths
     const hotRing = buildHotRing(workspaceRoot, {
       touchedFiles: filePaths.length > 0 ? filePaths : (panelState?.currentDebrief?.touchedFiles || []).map((f) => f.file),
-      maxScan: 60
+      maxScan: 60,
+      scope
     });
 
     // Tier 1: detect reuse/regrets and compute blast radius
@@ -1260,10 +1270,18 @@ async function handleToolCall(name, args = {}) {
     let resultText = "";
     let details = {};
 
+    // Validate a target file for ratify/clear-fog: inside the workspace and hashable.
+    function resolveGuardrailTarget(root, rawPath, label) {
+      if (typeof rawPath !== "string" || !rawPath) throw new Error(`filePath required for ${label} action`);
+      const target = resolveWorkspacePath(root, rawPath);
+      if (!target) throw new Error(`filePath "${rawPath}" escapes the workspace root or is not a valid relative path.`);
+      const blobSha = getFileBlobSha(root, target.rel);
+      if (!blobSha) throw new Error(`filePath "${target.rel}" not found or cannot be hashed.`);
+      return { filePath: target.rel, blobSha };
+    }
+
     if (action === "ratify") {
-      const filePath = args.filePath;
-      if (!filePath) throw new Error("filePath required for ratify action");
-      const blobSha = getFileBlobSha(workspaceRoot, filePath);
+      const { filePath, blobSha } = resolveGuardrailTarget(workspaceRoot, args.filePath, "ratify");
       autoClearFog(workspaceRoot, filePath, blobSha);
       resultText = `✅ Ratified \`${filePath}\` as Human-Decided. Fog cleared.`;
       details = { action, filePath, blobSha, status: "ratified" };
@@ -1276,14 +1294,28 @@ async function handleToolCall(name, args = {}) {
       resultText = `🔇 Dismissed duplicate pair \`${fileA}\` ↔ \`${fileB}\`. This pair will not be flagged again.`;
       details = { action, fileA, fileB, pairHash, status: "immune-tolerated" };
     } else if (action === "save-guardrail") {
+      const destination = args.destination === undefined || args.destination === null ? "memory" : args.destination;
+      if (destination !== "memory" && destination !== "agents") {
+        throw new Error(`Invalid destination "${String(destination)}": expected memory or agents.`);
+      }
       const rule = args.guardrailRule || synthesizeGuardrailRule({ newFile: args.twinFileA, existingFile: args.twinFileB });
-      const savedRule = saveGuardrailRule(workspaceRoot, rule, args.destination || "memory");
+      if (
+        !rule ||
+        typeof rule !== "object" ||
+        Array.isArray(rule) ||
+        typeof rule.anchorPath !== "string" ||
+        !resolveWorkspacePath(workspaceRoot, rule.anchorPath) ||
+        typeof rule.rule !== "string" ||
+        !rule.rule.trim()
+      ) {
+        throw new Error("Invalid guardrailRule: anchorPath (inside the workspace) and rule text are required.");
+      }
+      rule.anchorPath = resolveWorkspacePath(workspaceRoot, rule.anchorPath).rel;
+      const savedRule = saveGuardrailRule(workspaceRoot, rule, destination);
       resultText = `🛡️ Guardrail saved: \`${savedRule.rule}\``;
-      details = { action, guardrail: savedRule, destination: args.destination || "memory", status: "saved" };
+      details = { action, guardrail: savedRule, destination, status: "saved" };
     } else if (action === "clear-fog") {
-      const filePath = args.filePath;
-      if (!filePath) throw new Error("filePath required for clear-fog action");
-      const blobSha = getFileBlobSha(workspaceRoot, filePath);
+      const { filePath, blobSha } = resolveGuardrailTarget(workspaceRoot, args.filePath, "clear-fog");
       autoClearFog(workspaceRoot, filePath, blobSha);
       resultText = `🌤️ Fog cleared for \`${filePath}\`.`;
       details = { action, filePath, blobSha, status: "cleared" };

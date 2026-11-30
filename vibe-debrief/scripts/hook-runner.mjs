@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import {
   applySte100Polish,
   assessWorkflowComplexity,
@@ -18,11 +18,20 @@ import {
 import { getFileBlobSha } from "./live-repo-engine.mjs";
 import { recordAttribution } from "./anti-rot-engine.mjs";
 
+/** Workspace-relative posix path, or null when the path leaves the workspace. */
+function toWorkspaceRel(workspaceRoot, candidate) {
+  if (typeof candidate !== "string" || !candidate) return null;
+  const rel = relative(workspaceRoot, resolve(workspaceRoot, candidate));
+  if (!rel || isAbsolute(rel) || /^\.\.(?:[\\/]|$)/.test(rel)) return null;
+  return rel.replace(/\\/g, "/");
+}
+
 function readStdinJson() {
   try {
     const raw = readFileSync(0, "utf8").trim();
     if (!raw) return {};
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -205,17 +214,12 @@ async function main() {
   if (mode === "post-tool") {
     const state = loadPersistedState(workspaceRoot);
     const touched = new Set(state.recentTouchedFiles || []);
-    const fileCandidate =
-      payload?.tool_input?.file_path ||
-      payload?.tool_input?.path ||
-      payload?.toolInput?.file_path ||
-      "";
-    if (fileCandidate) {
-      try {
-        const rel = relative(workspaceRoot, resolve(workspaceRoot, fileCandidate)).replace(/\\/g, "/");
-        if (!rel.startsWith("..")) touched.add(rel);
-      } catch {}
-    }
+    const input = payload?.tool_input || payload?.toolInput || {};
+    const fileCandidate = [input.file_path, input.filePath, input.path, input.notebook_path, input.notebookPath].find(
+      (v) => typeof v === "string" && v
+    ) || "";
+    const fileRel = toWorkspaceRel(workspaceRoot, fileCandidate);
+    if (fileRel) touched.add(fileRel);
     let lastCommandExitZero = state.lastCommandExitZero;
     if (payload?.tool_name === "Bash" || payload?.toolName === "Bash") {
       const out = JSON.stringify(payload?.tool_response || payload?.toolResponse || "");
@@ -232,19 +236,16 @@ async function main() {
 
     // Wave 2: Hook-Window Attribution Ledger — record AI writes for provenance tracking.
     // Only record on Edit/Write tools (the hooks.json matcher already filters to Edit|Write|Bash).
-    if (fileCandidate && (payload?.tool_name === "Edit" || payload?.tool_name === "Write" || payload?.toolName === "Edit" || payload?.toolName === "Write")) {
+    if (fileRel && (payload?.tool_name === "Edit" || payload?.tool_name === "Write" || payload?.toolName === "Edit" || payload?.toolName === "Write")) {
       try {
-        const rel = relative(workspaceRoot, resolve(workspaceRoot, fileCandidate)).replace(/\\/g, "/");
-        if (!rel.startsWith("..")) {
-          const blobSha = getFileBlobSha(workspaceRoot, rel);
-          if (blobSha) {
-            recordAttribution(workspaceRoot, {
-              relPath: rel,
-              blobSha,
-              timestampMs: Date.now(),
-              source: "ai"
-            });
-          }
+        const blobSha = getFileBlobSha(workspaceRoot, fileRel);
+        if (blobSha) {
+          recordAttribution(workspaceRoot, {
+            relPath: fileRel,
+            blobSha,
+            timestampMs: Date.now(),
+            source: "ai"
+          });
         }
       } catch { /* attribution ledger is best-effort; never fail the hook */ }
     }

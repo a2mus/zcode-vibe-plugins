@@ -5448,6 +5448,8 @@
           dismissMissingBtn.addEventListener("click", () => {
             uiState.missingPluginFallback = null;
             renderMissingBanner();
+            const hudTab = document.getElementById("tabBtnHud");
+            if (hudTab && typeof hudTab.focus === "function") hudTab.focus();
           });
         }
 

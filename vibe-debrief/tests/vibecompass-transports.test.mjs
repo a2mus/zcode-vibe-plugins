@@ -286,11 +286,10 @@ describe("vibe_debrief_atlas_scan over stdio", () => {
       const { results } = await callTools(workspace, home, [
         { name: "vibe_debrief_atlas_scan", args: { filePaths: [42] } }
       ]);
-      // The handler forwards the raw array to buildHotRing/computeBlastRadius,
-      // so the call fails - but it must fail as a protocol-clean tool error,
-      // never as a crash or a JSON-RPC transport error.
+      // Non-string entries are ignored: the scan still returns exactly one
+      // well-formed tool result, never a crash or a JSON-RPC transport error.
       const tool = results.get(0);
-      assert.equal(tool.isError, true, `expected a contained tool error, got ${JSON.stringify(tool)}`);
+      assert.equal(tool.isError, undefined, `expected a successful scan, got ${JSON.stringify(tool)}`);
       assert.equal(typeof tool.content[0].text, "string");
     } finally {
       cleanup();
@@ -305,7 +304,6 @@ describe("vibe_debrief_atlas_scan over stdio", () => {
     // `scope`" (scripts/mcp-server.mjs:1205-1226,
     // scripts/anti-rot-engine.mjs:145-176). Reproduced over stdio: the call
     // returned isError with text "filePath.split is not a function".
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -329,7 +327,6 @@ describe("vibe_debrief_atlas_scan over stdio", () => {
     // echoed into the output text, so it has no effect on the scan"
     // (scripts/mcp-server.mjs:1207, :1239). Reproduced over stdio: scope
     // "nonsense" returned a successful scan headed "(nonsense scope)".
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -563,7 +560,6 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     // (scripts/mcp-server.mjs:1262-1267, scripts/live-repo-engine.mjs:35-48).
     // Reproduced over stdio: ratify "sp ace.js" ->
     // {blobSha:null,status:"ratified"}.
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -587,7 +583,6 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     // validation" (scripts/mcp-server.mjs:1262-1267,
     // scripts/anti-rot-engine.mjs:641-660, :683-693). Reproduced over stdio:
     // ratify "no/such/file.js" -> {blobSha:null,status:"ratified"}.
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -610,7 +605,6 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     // (scripts/mcp-server.mjs:1257-1290, scripts/live-repo-engine.mjs:185-190).
     // Reproduced over stdio: ratify "../outside-file.js" returned the outside
     // file's blob SHA and stored it under the raw `..` key.
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -639,7 +633,6 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     // and duplicate fog entries" (scripts/mcp-server.mjs:1257-1290,
     // scripts/anti-rot-engine.mjs:683-690). Reproduced over stdio: ratifying
     // "src\\lib\\util.js" added a fourth litFiles key next to "src/lib/util.js".
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -669,7 +662,6 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     // scripts/anti-rot-engine.mjs:742-757). Reproduced over stdio: after
     // saving `{}`, atlas_scan returned isError with
     // 'The "paths[1]" argument must be of type string. Received undefined'.
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -688,9 +680,9 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
   });
 
   it("keeps the server protocol-clean after storing a rule with no anchor", async () => {
-    // Safe invariant for the same review item: whatever the engine does with
-    // the unvalidated rule, the transport must stay well framed - one frame per
-    // request, exit 0, clean stderr, and an error surfaced as a tool error.
+    // Safe invariant for the same review item: the rule is rejected as a tool
+    // error, the follow-up scan stays usable, and the transport stays well
+    // framed - one frame per request, exit 0, clean stderr.
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
     try {
@@ -698,12 +690,10 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
         { name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: {} } },
         { name: "vibe_debrief_atlas_scan", args: {} }
       ]);
-      assert.equal(results.get(0).isError, undefined);
-      assert.equal(results.get(0).structuredContent.guardrailAction.status, "saved");
-      assert.equal(results.get(1).isError, true, "the poisoned rule must not crash the scan silently");
+      assertToolError(results.get(0), "rule without anchor", /anchorPath|invalid guardrailRule/i);
+      assert.equal(results.get(1).isError, undefined, "the scan must stay usable after a rejected rule");
       assert.equal(splitLines(raw).length, 2, "exactly two frames for two requests");
-      const stored = readJsonFile(atlasPath(workspace.root));
-      assert.equal(stored.activeGuardrails.length, 1, "the duplicate empty rule is deduped");
+      assert.equal(existsSync(atlasPath(workspace.root)), false, "a rejected rule must not be stored");
     } finally {
       cleanup();
     }
@@ -717,7 +707,6 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     // (scripts/mcp-server.mjs:1279-1282, scripts/anti-rot-engine.mjs:742-757).
     // Reproduced over stdio: destination "agents" -> status "saved" and no
     // AGENTS.md in the workspace.
-    todo: "Requires engine fix from review"
   }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
@@ -831,7 +820,6 @@ describe("PostToolUse attribution ledger", () => {
     // is skipped silently when no path is found"
     // (scripts/hook-runner.mjs:208-212, 235). Reproduced: a
     // toolInput.path payload left recentTouchedFiles empty.
-    todo: "Requires engine fix from review"
   }, async () => {
     const { workspace, home, cleanup } = createVibeFixture();
     try {
@@ -968,7 +956,6 @@ describe("PostToolUse attribution ledger", () => {
     // (scripts/hook-runner.mjs:236-249, scripts/live-repo-engine.mjs:35-48).
     // Reproduced: state recentTouchedFiles ["sp ace.mjs"] while the ledger
     // stayed empty.
-    todo: "Requires engine fix from review"
   }, async () => {
     const { workspace, home, cleanup } = createVibeFixture();
     try {
@@ -993,7 +980,6 @@ describe("PostToolUse attribution ledger", () => {
     // Review finding: "it wrongly rejects a legitimate in-repo file whose name
     // starts with `..`" (scripts/hook-runner.mjs:213-217, 236-238).
     // Reproduced: after editing "..weird.mjs" the touched list stayed empty.
-    todo: "Requires engine fix from review"
   }, async () => {
     const { workspace, home, cleanup } = createVibeFixture();
     try {
@@ -1032,7 +1018,6 @@ describe("PostToolUse attribution ledger", () => {
     // `echo null | node scripts/hook-runner.mjs post-tool` -> exit 1, empty
     // stdout, stderr "TypeError: Cannot read properties of null (reading
     // 'cwd')".
-    todo: "Requires engine fix from review"
   }, async () => {
     const { workspace, home, cleanup } = createVibeFixture();
     try {
@@ -1050,14 +1035,14 @@ describe("PostToolUse attribution ledger", () => {
   });
 
   it("keeps stdout free of malformed frames when non-object stdin crashes", async () => {
-    // Safe invariant for the same review item, asserted against the current
-    // code: the failure must never leak a partial or non-JSON line on stdout.
-    // (The exit code itself is covered by the TODO case above.)
+    // Safe invariant for the same review item: non-object stdin must never
+    // leak a partial or non-JSON line, and must produce exactly one {} frame.
     const { workspace, home, cleanup } = createVibeFixture();
     try {
       const result = await runHookRunner("post-tool", "null", { cwd: workspace.root, env: toolEnv(workspace, home) });
-      assert.equal(splitLines(result.stdout).length, 0, `stdout must stay empty on failure, got ${result.stdout}`);
-      assert.match(result.stderr, /Cannot read properties of null/);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(splitLines(result.stdout), ["{}"], `expected a single {} frame, got ${result.stdout}`);
+      assert.equal(result.stderr, "");
     } finally {
       cleanup();
     }

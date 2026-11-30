@@ -172,7 +172,6 @@ describe("anti-rot-engine index cache", () => {
     // path helpers :71-81). Reproduced on win32 with a temp workspace:
     // saveIndexCache(root, {...}) -> "ENOENT: no such file or directory, open
     // '<root>\\\.zcode\\\vibe-debrief-index.json.tmp'".
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createTempWorkspace({ prefix: "vibe-debrief-no-zcode-" });
     try {
@@ -285,7 +284,6 @@ describe("anti-rot-engine attribution ledger", () => {
     // the write" (scripts/anti-rot-engine.mjs:35-38, 835-847). Contrast:
     // scripts/debrief-engine.mjs buildSiblingTempPath derives a unique tmp name
     // from pid + timestamp + sequence.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -311,7 +309,6 @@ describe("anti-rot-engine attribution ledger", () => {
     // returns the oldest matching ledger entry"
     // (scripts/anti-rot-engine.mjs:851-866). Reproduced on win32: ledger
     // [ai@t1, ide@t2] for (m.js, same) -> classifyEdit returned "ai".
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -383,7 +380,6 @@ describe("anti-rot-engine hot ring and freshness gate", () => {
     // (scripts/anti-rot-engine.mjs:145-176 and scripts/mcp-server.mjs:1206).
     // Reproduced on win32: touchedFiles ["lib\\util.js"] ->
     // files ["lib\\util.js","lib/util.js","lib/other.js"] instead of one key.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -428,7 +424,6 @@ describe("anti-rot-engine hot ring and freshness gate", () => {
     // Reproduced on win32: after an unstaged edit of a tracked file,
     // checkFreshnessGate returned {fresh:true,stale:[]}.
     skip: gitAvailable ? false : "git binary is not available",
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace({ files: { "a.txt": "one\n" } });
     try {
@@ -565,7 +560,6 @@ describe("anti-rot-engine reuse detection", () => {
     // (scripts/anti-rot-engine.mjs:335-340, :364). Reproduced on win32:
     // identical 12-fingerprint files a.js/b.js produced catches for
     // {a.js->b.js} and {b.js->a.js}.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -582,7 +576,6 @@ describe("anti-rot-engine reuse detection", () => {
     // call site filters regret catches, so a dismissed pair is flagged again.
     // Review finding: "Tolerance is never consulted"
     // (scripts/anti-rot-engine.mjs:803, detectReuseAndRegrets :324-365).
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -601,7 +594,6 @@ describe("anti-rot-engine reuse detection", () => {
     // detectReuseAndRegrets indexes cache.fingerprints by relPath.
     // Review finding: "the lookup key contradicts the schema"
     // (scripts/anti-rot-engine.mjs:94, :115, :336).
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -671,7 +663,6 @@ describe("anti-rot-engine blast radius", () => {
     // Reproduced on win32: computeBlastRadius(root, "lib/a.js",
     // {"x/b.js":["lib/a.js"],"y/c.js":["lib/a.js"]}) ->
     // {fanIn:0,crossModule:0,repoWide:false,contourRings:1}.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -724,7 +715,6 @@ describe("anti-rot-engine provenance classification", () => {
     // Review finding: "Provenance is easy to misclassify as human-decided"
     // (scripts/anti-rot-engine.mjs:442-447). Confirmed by computing the ratio:
     // 24 added chars with 12 single-letter tokens -> ratio 5.0 >= 1.0.
-    todo: "Requires engine fix from review"
   }, () => {
     const added = "const abc = 1;\nconst def = 2;\n";
     const promptTokens = ["c", "o", "n", "s", "t", "a", "b", "d", "e", "f", "=", "1"];
@@ -737,7 +727,6 @@ describe("anti-rot-engine provenance classification", () => {
     // Review finding: "The human-marker regex only matches `//` comments"
     // (scripts/anti-rot-engine.mjs:451). Reproduced: classifyProvenance with
     // "# intentionally kept" returned "ai-proposed".
-    todo: "Requires engine fix from review"
   }, () => {
     assert.equal(classifyProvenance("tools/x.py", [{ added: "# intentionally keep this fallback" }], [], []), "human-decided");
   });
@@ -782,7 +771,6 @@ describe("anti-rot-engine Big-5 AI-guess detection", () => {
     // Review finding: "node built-ins are flagged as new dependencies"
     // (scripts/anti-rot-engine.mjs:497-503). Confirmed by the regex: 'crypto'
     // satisfies [^@][a-z][a-z0-9._-]{3,}.
-    todo: "Requires engine fix from review"
   }, () => {
     assert.deepEqual(detectBigFiveAiGuesses([{ added: "const fs = require('crypto');" }]).filter((g) => g.type === "new-dependency"), []);
   });
@@ -792,7 +780,6 @@ describe("anti-rot-engine Big-5 AI-guess detection", () => {
     // 'zod' and '@scope/pkg' are silently missed.
     // Review finding: "short or scoped packages are missed"
     // (scripts/anti-rot-engine.mjs:497).
-    todo: "Requires engine fix from review"
   }, () => {
     const short = detectBigFiveAiGuesses([{ added: "import { z } from 'zod';" }]);
     assert.ok(short.some((g) => g.type === "new-dependency" && g.value === "zod"), JSON.stringify(short));
@@ -807,7 +794,6 @@ describe("anti-rot-engine Big-5 AI-guess detection", () => {
     // security relaxation" (scripts/anti-rot-engine.mjs:515-519). Reproduced:
     // "if (req.headers.authorization) {}" produced
     // {type:"security-relaxation",value:"authorization"}.
-    todo: "Requires engine fix from review"
   }, () => {
     const guesses = detectBigFiveAiGuesses([{ added: "const header = req.headers.authorization;" }]);
     assert.deepEqual(guesses.filter((g) => g.type === "security-relaxation"), [], JSON.stringify(guesses));
@@ -905,7 +891,6 @@ describe("anti-rot-engine atlas state", () => {
     // Reproduced on win32: autoClearFog -> "TypeError: Cannot set properties
     // of undefined (setting 'y.js')"; updateFogLedger -> "TypeError: Cannot
     // read properties of undefined (reading 'z.js')".
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -924,7 +909,6 @@ describe("anti-rot-engine atlas state", () => {
     // provenanceLedger and activeGuardrails.
     // Review finding: "unparseable JSON silently resets durable atlas state on
     // the next save" (scripts/anti-rot-engine.mjs:58-65, :683-692).
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -1020,7 +1004,6 @@ describe("anti-rot-engine atlas state", () => {
     // reported lit forever" (scripts/anti-rot-engine.mjs:641-660, :683-693).
     // Reproduced on win32: litFiles {"ghost.js":{blobSha:null}} ->
     // computeLitVsFogged returned lit:["ghost.js"].
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -1166,7 +1149,6 @@ describe("anti-rot-engine guardrails and immune tolerance", () => {
     // saveGuardrailRule(root, {}) then checkGuardrailAnchors(root) ->
     // 'TypeError [ERR_INVALID_ARG_TYPE]: The "paths[1]" argument must be of
     // type string. Received undefined'.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {
@@ -1184,7 +1166,6 @@ describe("anti-rot-engine guardrails and immune tolerance", () => {
     // (scripts/mcp-server.mjs:1279-1282, scripts/anti-rot-engine.mjs:742-757).
     // Reproduced on win32: destination "agents" reported status "saved" and no
     // AGENTS.md appeared in the workspace.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createStateWorkspace();
     try {

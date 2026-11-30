@@ -2111,26 +2111,6 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
         --text-on-warn:#ffffff; --telemetry-pill-bg:#0c111ad6; --grid-dot:rgba(30,41,59,0.12);
         --explainer-stage-bg:#f1ece1; --canvas-grid-line:rgba(2,132,199,0.08);
       }
-      .pill.impl { color:var(--text-primary); background:var(--accent-soft); }
-      .pill.bug { color:var(--text-primary); background:var(--risk-soft); }
-      .pill.ste { color:var(--text-primary); background:var(--ok-soft); }
-      .pill.ok { color:var(--text-primary); background:var(--ok-soft); }
-      .pill.warn { color:var(--text-primary); background:var(--warn-soft); }
-      .script-summary { color:var(--text-primary); }
-      /* Story 6.6 — Field Desk Light semantic wash: readable ink over soft
-         fills for selected/primary interactive states (panel parity). */
-      .action-chip.primary,
-      .action-chip.selected,
-      .action-chip:hover,
-      .proof-pill.ok,
-      .proof-pill.risk,
-      .choice-item.picked,
-      .xray-toggle[data-mode="tech"],
-      .scene-pill.active,
-      .wait-badge,
-      .pill.grammar,
-      .missing-banner strong,
-      .unclear-title { color:var(--text-primary); }
     }
     * { box-sizing:border-box; }
     :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
@@ -2254,6 +2234,34 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
        prefers-reduced-motion rule above). */
     .dash-flow { stroke-dasharray:5 4; animation:flowDash 1.4s linear infinite; }
     @keyframes flowDash { to { stroke-dashoffset:-18; } }
+    /* Story 6.6 — Field Desk Light semantic wash overrides placed after base
+       rules so cascade applies >= 13.3:1 ink over soft fills in light mode. */
+    @media (prefers-color-scheme: light) {
+      .pill.impl { color:var(--text-primary); background:var(--accent-soft); }
+      .pill.bug { color:var(--text-primary); background:var(--risk-soft); }
+      .pill.ste { color:var(--text-primary); background:var(--ok-soft); }
+      .pill.ok { color:var(--text-primary); background:var(--ok-soft); }
+      .pill.warn { color:var(--text-primary); background:var(--warn-soft); }
+      .script-summary,
+      .sym,
+      .action-chip.primary,
+      .action-chip.selected,
+      .action-chip:hover,
+      .proof-pill.ok,
+      .proof-pill.risk,
+      .choice-item.picked,
+      .xray-toggle[data-mode="tech"],
+      .scene-pill.active,
+      .wait-badge,
+      .wait-badge.none,
+      .wait-badge.blocked,
+      .wait-badge.choice,
+      .wait-badge.action,
+      .wait-badge.reply,
+      .pill.grammar,
+      .missing-banner strong,
+      .unclear-title { color:var(--text-primary); }
+    }
   </style>
 </head>
 <body data-xray-mode="plain">

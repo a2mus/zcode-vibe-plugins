@@ -2,7 +2,7 @@
 type: ux
 title: vibe-debrief UX Specifications
 status: final
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # Vibe Debrief — UX Specification Hub
@@ -23,6 +23,7 @@ Canonical UX contracts for **Vibe Debrief** (`ui://vibe-debrief/panel.html` + of
   - [plan-ux-live-desktop-spot-check-320-460.md](../tickets/epic-cockpit-hud-core/tickets/plan-ux-live-desktop-spot-check-320-460.md) (`320–460px` headless Chromium live spot-check & responsive guards)
   - [plan-ux-refine-sync-views-flows-v0.4.0.md](../tickets/epic-cockpit-hud-core/tickets/plan-ux-refine-sync-views-flows-v0.4.0.md) (`v0.4.0` UX spine, view/flow & visual consistency sync)
   - [plan-ux-enhance-views-flows-v0.4.0.md](../tickets/epic-cockpit-hud-core/tickets/plan-ux-enhance-views-flows-v0.4.0.md) (`v0.4.0` view/flow ergonomics, Field Desk Light wash contrast & focus return enhancements)
+  - [plan-ux-refine-sync-v0.4.0.md](../tickets/plan-ux-refine-sync-v0.4.0.md) (`v0.4.0` UX spine, 6-view & light-cascade parity synchronization)
 - **Next-Generation Redesign Lineage (Separate Track):** [ux-vibecompass-v1.md](../ux-vibecompass-v1/ux-vibecompass-v1.md) defines the upcoming **VibeCompass v1** clean-slate UX specification; this `ux-vibe-debrief/` directory remains the canonical contract for shipped `v0.4.0` Cockpit HUD & Stage 1/2 behavior.
 
 ## Application Views Summary
@@ -40,7 +41,7 @@ Canonical UX contracts for **Vibe Debrief** (`ui://vibe-debrief/panel.html` + of
 
 - **Same-Turn Preservation vs. Cross-Turn Reset:** Same-turn refreshes preserve `selectedNodeId`, `selectedFilePath`, open `stage1-drawer`, `expandedProofIds`, `showRawReply`, `minimalModeExpanded`, `selectedWaitingChipId`, `selectedChoiceId`, `xrayMode`, and `missingPluginFallback`; when the active debrief changes across turns (`lastRenderedDebriefId`), transient per-turn state and `playerState` reset cleanly and empty diagrams clear stale inspector/file-chip state.
 - **History Snapshot Replay Loop:** Selecting a `history-item` in `Memory & History` switches to `HUD` and pins `snapshot-banner`; `Return to Latest` restores the live snapshot (or awaits `refreshState`) and returns focus to the `HUD` tab button.
-- **Honest Sync & Overlay Hygiene:** `Distill` / `Sync` awaits completion before issuing a `toast-ok` confirmation (or `toast-risk` on failure); `Escape` inside `gear-popover`, `stage1-drawer`, or `lesson-form` stops propagation and restores focus to its opener (`gear-btn`, active `concept-pill`, or `➕ Add Lesson`); promoting `💡→Rule` clears stale `why` / `howToApply` fields first.
+- **Honest Sync & Overlay Hygiene:** `Distill` / `Sync` awaits completion before issuing a `toast-ok` confirmation (or `toast-risk` on failure); `Escape` inside `gear-popover`, `stage1-drawer`, or `lesson-form` stops propagation and restores focus to its opener (`gear-btn`, active `concept-pill`, or `➕ Add Lesson`), while dismissing `missing-banner` via `×` click or `Escape` restores focus to the `HUD` tab button; promoting `💡→Rule` clears stale `why` / `howToApply` fields first.
 
 ## Key User Flows (`UJ-1`–`UJ-5`)
 

@@ -193,7 +193,6 @@ describe("live-repo-engine getGitStatus", () => {
     // order backwards" (scripts/live-repo-engine.mjs:83-103). Reproduced on
     // win32 with git 2.56: raw porcelain "R  new.txt\0old.txt\0" parsed as
     // [{xy:"R ",relPath:"old.txt",origPath:"new.txt"},{xy:"ol",relPath:".txt"}].
-    todo: "Requires engine fix from review"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "old.txt": "1\n" } });
     try {
@@ -287,7 +286,6 @@ describe("live-repo-engine getGitDiff", () => {
     // Reproduced on win32: getGitDiff(root,{baseRef:"--output=inject.txt"})
     // returned {files:[],raw:""} and created <root>/inject.txt.
     skip: needsGit,
-    todo: "Requires engine fix from review"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
     try {
@@ -312,7 +310,6 @@ describe("live-repo-engine getGitDiff", () => {
     // line is pushed as a bogus numstat entry"
     // (scripts/live-repo-engine.mjs:150-172). Reproduced on win32: files
     // contained {path:"src/c.mjs"} and {path:"src/{b.mjs => c.mjs}"}.
-    todo: "Requires engine fix from review"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "src/b.txt": "same\n" } });
     try {
@@ -401,7 +398,6 @@ describe("live-repo-engine blob SHAs and file reads", () => {
     // spaces" (scripts/live-repo-engine.mjs:35-48; getFileBlobSha:185-190).
     // Reproduced on win32 with git 2.56: getFileBlobSha(root,"sp ace.txt")
     // -> null while `git hash-object -- "sp ace.txt"` -> a valid SHA.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-space-",
@@ -423,7 +419,6 @@ describe("live-repo-engine blob SHAs and file reads", () => {
     // with no containment check" (scripts/live-repo-engine.mjs:185-190,
     // 196-208, 421-423). Reproduced on win32: getFileBlobSha(root,
     // "../outside-probe.txt") returned a SHA for a file outside the root.
-    todo: "Requires engine fix from review"
   }, () => {
     const parent = mkdtempSync(join(tmpdir(), "vibe-debrief-outer-"));
     const workspace = createTempWorkspace({ prefix: "vibe-debrief-inner-", files: {} });
@@ -474,7 +469,6 @@ describe("live-repo-engine blob SHAs and file reads", () => {
     // Review finding: "readLiveFile throws on directories and unreadable
     // files" (scripts/live-repo-engine.mjs:196-208). Reproduced on win32:
     // readLiveFile(root,"lib") -> throws EISDIR.
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createTempWorkspace({ prefix: "vibe-debrief-eisdir-", files: { "lib/keep.js": "x\n" } });
     try {
@@ -556,7 +550,6 @@ describe("live-repo-engine batch SHAs and freshness", () => {
     // checkFreshnessGate/detectFileChanges reported fresh/unchanged after an
     // unstaged edit of a tracked file.
     skip: needsGit,
-    todo: "Requires engine fix from review"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
     try {
@@ -575,7 +568,6 @@ describe("live-repo-engine batch SHAs and freshness", () => {
     // See the note above: untracked paths are absent from `git ls-files -s`.
     // Review finding: "An untracked file is never in the map, so it is always
     // reported as changed or stale" (scripts/live-repo-engine.mjs:215-233).
-    todo: "Requires engine fix from review"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
     try {
@@ -600,7 +592,6 @@ describe("live-repo-engine batch SHAs and freshness", () => {
     // paths with spaces ... never match"
     // (scripts/live-repo-engine.mjs:227-229). Reproduced on win32: the map
     // never contained "sp ace.txt".
-    todo: "Requires engine fix from review"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "sp ace.txt": "one\n" } });
     try {
@@ -681,7 +672,6 @@ describe("live-repo-engine buildChangeTimeline", () => {
     // touching a.js and docs/b.md parsed to
     // commits:[{subject:"initial commit",files:[]}] and fileTimeline:[].
     skip: needsGit,
-    todo: "Requires engine fix from review (log block split drops file lists)"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "a.js": "1\n", "docs/b.md": "x\n" } });
     try {
@@ -727,7 +717,6 @@ describe("live-repo-engine buildChangeTimeline", () => {
     // touching a.js/b.js) parsed to commits:[{subject:"second",files:[]}] and
     // a fileTimeline containing raw NUL-separated header lines.
     skip: needsGit,
-    todo: "Requires engine fix from review (log block split drops commits)"
   }, () => {
     const repo = createTempGitWorkspace({ files: { "a.js": "1\n", "b.js": "1\n" } });
     try {
@@ -742,7 +731,7 @@ describe("live-repo-engine buildChangeTimeline", () => {
         0
       );
       const timeline = buildChangeTimeline(repo.root, { sinceDays: 3650 });
-      assert.deepEqual(timeline.commits.map((c) => c.subject), ["second", "first"]);
+      assert.deepEqual(timeline.commits.map((c) => c.subject), ["second", "initial commit"]);
       assert.deepEqual(timeline.commits[1].files.sort(), ["a.js", "b.js"]);
       for (const entry of timeline.fileTimeline) {
         assert.ok(!entry.relPath.includes("\0"), `bogus timeline entry: ${entry.relPath}`);
@@ -894,7 +883,6 @@ describe("live-repo-engine symbol extraction", () => {
     // extractFileSymbols(root, "tools/script.py") ->
     // "ReferenceError: m is not defined at extractFileSymbols
     // (scripts/live-repo-engine.mjs:471:17)".
-    todo: "Requires engine fix from review (undeclared regex cursor in py/go)"
   }, () => {
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-symbols-py-",
@@ -921,7 +909,6 @@ describe("live-repo-engine symbol extraction", () => {
     // and no isFile() check. Review finding: "readLiveFile throws on
     // directories ... Callers do not catch this"
     // (scripts/live-repo-engine.mjs:196-208, 421-423).
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createTempWorkspace({ prefix: "vibe-debrief-symbols3-", files: { "src/keep.js": "x\n" } });
     try {
@@ -1085,7 +1072,6 @@ describe("live-repo-engine scanImportGraph", () => {
     // like ./dir matches the directory" (scripts/live-repo-engine.mjs:634).
     // Reproduced on win32: `import { z } from './sub'` produced the edge to
     // "sub" (the directory), never "sub/index.js".
-    todo: "Requires engine fix from review"
   }, () => {
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-graph3-",

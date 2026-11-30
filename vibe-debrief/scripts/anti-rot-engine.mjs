@@ -16,7 +16,8 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { builtinModules } from "node:module";
 import { createHash } from "node:crypto";
 import { getFileBlobSha, batchGetBlobShas } from "./live-repo-engine.mjs";
 
@@ -27,32 +28,52 @@ import { getFileBlobSha, batchGetBlobShas } from "./live-repo-engine.mjs";
 const ATOMIC_WRITE_RETRIES = 3;
 const ATOMIC_WRITE_RETRY_DELAY_MS = 12;
 
+let tmpSequence = 0;
+
 function ensureDir(filePath) {
-  const dir = filePath.substring(0, filePath.lastIndexOf("/"));
+  const dir = dirname(filePath);
   if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
-function atomicWriteJson(filePath, data) {
-  const tmp = filePath + ".tmp";
+function buildUniqueTmpPath(filePath) {
+  tmpSequence += 1;
+  return `${filePath}.${process.pid}.${Date.now()}.${tmpSequence}.tmp`;
+}
+
+function atomicWriteText(filePath, text) {
+  const tmp = buildUniqueTmpPath(filePath);
   ensureDir(filePath);
-  writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-  for (let attempt = 0; attempt < ATOMIC_WRITE_RETRIES; attempt++) {
-    try {
-      renameSync(tmp, filePath);
-      return;
-    } catch (err) {
-      if (err.code === "EPERM" || err.code === "EACCES") {
-        if (attempt < ATOMIC_WRITE_RETRIES - 1) {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ATOMIC_WRITE_RETRY_DELAY_MS);
+  writeFileSync(tmp, text, "utf8");
+  try {
+    for (let attempt = 0; attempt < ATOMIC_WRITE_RETRIES; attempt++) {
+      try {
+        renameSync(tmp, filePath);
+        return;
+      } catch (err) {
+        if (err.code === "EPERM" || err.code === "EACCES") {
+          if (attempt < ATOMIC_WRITE_RETRIES - 1) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ATOMIC_WRITE_RETRY_DELAY_MS);
+          }
+        } else {
+          throw err;
         }
-      } else {
-        throw err;
       }
     }
+    // Last attempt: force unlink + rename
+    try { unlinkSync(filePath); } catch { /* ignore */ }
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
   }
-  // Last attempt: force unlink + rename
-  try { unlinkSync(filePath); } catch { /* ignore */ }
-  renameSync(tmp, filePath);
+}
+
+function atomicWriteJson(filePath, data, { backup = false } = {}) {
+  const text = JSON.stringify(data, null, 2);
+  atomicWriteText(filePath, text);
+  if (backup) {
+    try { atomicWriteText(filePath + ".bak", text); } catch { /* best effort */ }
+  }
 }
 
 function atomicReadJson(filePath, fallback = null) {
@@ -62,6 +83,23 @@ function atomicReadJson(filePath, fallback = null) {
   } catch {
     return fallback;
   }
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Normalize a caller path to a forward-slash, workspace-relative key. */
+function normalizePathKey(workspaceRoot, value) {
+  if (typeof value !== "string" || value === "") return null;
+  let p = value.replace(/\\/g, "/");
+  if (isAbsolute(value) || /^[a-zA-Z]:\//.test(p)) {
+    const rel = relative(resolve(workspaceRoot), resolve(value)).replace(/\\/g, "/");
+    if (rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) return null;
+    p = rel;
+  }
+  p = p.replace(/^(?:\.\/)+/, "");
+  return p === "" ? null : p;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,20 +127,45 @@ function getTolerancePath(workspaceRoot) {
  * Returns a new default object if the file is missing or corrupt.
  */
 export function loadIndexCache(workspaceRoot) {
-  return atomicReadJson(getIndexPath(workspaceRoot), {
+  const defaults = {
     version: 1,
-    fingerprints: {},    // blobSha -> Fingerprint[]
+    fingerprints: {},    // blobSha -> Fingerprint[] (relPath keys are also tolerated)
     importGraph: {},      // relPath -> string[]
     blobShaMap: {},       // relPath -> blobSha
     attributionLedger: [],// { relPath, blobSha, timestampMs, source }[]
     updatedAt: null
-  });
+  };
+  const stored = atomicReadJson(getIndexPath(workspaceRoot), null);
+  if (!isPlainObject(stored)) return defaults;
+  const merged = { ...defaults, ...stored };
+  for (const key of ["fingerprints", "importGraph", "blobShaMap"]) {
+    if (!isPlainObject(merged[key])) merged[key] = {};
+  }
+  if (!Array.isArray(merged.attributionLedger)) merged.attributionLedger = [];
+  return merged;
 }
 
 /**
- * Save the volatile index cache.
+ * Save the volatile index cache. The attribution ledger is merged with what is
+ * already on disk so two writers that loaded the same snapshot do not lose
+ * each other's entries.
  */
 export function saveIndexCache(workspaceRoot, cache) {
+  const onDisk = atomicReadJson(getIndexPath(workspaceRoot), null);
+  const diskLedger = isPlainObject(onDisk) && Array.isArray(onDisk.attributionLedger) ? onDisk.attributionLedger : [];
+  const mine = Array.isArray(cache.attributionLedger) ? cache.attributionLedger : [];
+  if (diskLedger.length > 0) {
+    const seen = new Set(diskLedger.map((e) => JSON.stringify(e)));
+    const merged = [...diskLedger];
+    for (const entry of mine) {
+      const key = JSON.stringify(entry);
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(entry);
+      }
+    }
+    cache.attributionLedger = merged.slice(-500);
+  }
   cache.updatedAt = new Date().toISOString();
   atomicWriteJson(getIndexPath(workspaceRoot), cache);
 }
@@ -124,7 +187,7 @@ export function checkFreshnessGate(workspaceRoot, fileShas) {
   const currentShas = batchGetBlobShas(workspaceRoot, Object.keys(fileShas));
   const stale = [];
   for (const [relPath, cachedSha] of Object.entries(fileShas)) {
-    const curSha = currentShas.get(relPath);
+    const curSha = currentShas.get(String(relPath).replace(/\\/g, "/"));
     if (!curSha || curSha !== cachedSha) {
       stale.push(relPath);
     }
@@ -146,17 +209,25 @@ export function buildHotRing(workspaceRoot, options = {}) {
   const {
     touchedFiles = [],
     maxScan = 60,
-    includeDirs = ["lib", "utils", "shared", "helpers", "common"]
+    includeDirs = ["lib", "utils", "shared", "helpers", "common"],
+    scope: ringScope = "1-hop"
   } = options;
+  const touchedOnly = ringScope === "touched";
 
   const cache = loadIndexCache(workspaceRoot);
-  const ring = new Set(touchedFiles);
+  const touched = [];
+  for (const raw of Array.isArray(touchedFiles) ? touchedFiles : []) {
+    const key = normalizePathKey(workspaceRoot, raw);
+    if (key && !touched.includes(key)) touched.push(key);
+  }
+  const ring = new Set(touched);
+  const touchedTopDirs = new Set(touched.filter((t) => t.includes("/")).map((t) => t.split("/")[0]));
 
   // Add 1-hop importers: files that import the touched files
-  for (const touched of touchedFiles) {
+  for (const file of touchedOnly ? [] : touched) {
     // Scan reverse edges from the cached import graph
     for (const [srcPath, imports] of Object.entries(cache.importGraph)) {
-      if (imports.includes(touched)) {
+      if (Array.isArray(imports) && imports.includes(file)) {
         ring.add(srcPath);
         if (ring.size >= maxScan) break;
       }
@@ -164,18 +235,19 @@ export function buildHotRing(workspaceRoot, options = {}) {
     if (ring.size >= maxScan) break;
   }
 
-  // Add files from utility/lib directories if we're under budget
-  if (ring.size < maxScan) {
+  // Add files from utility/lib directories if we're under budget. Directories
+  // that a touched file already lives in are not re-expanded.
+  if (!touchedOnly && ring.size < maxScan) {
     for (const [relPath] of Object.entries(cache.blobShaMap)) {
       const parts = relPath.split("/");
-      if (parts.length > 1 && includeDirs.includes(parts[0])) {
+      if (parts.length > 1 && includeDirs.includes(parts[0]) && !touchedTopDirs.has(parts[0])) {
         ring.add(relPath);
         if (ring.size >= maxScan) break;
       }
     }
   }
 
-  const scope = ring.size >= maxScan ? "partial" : "1-hop";
+  const scope = ring.size >= maxScan ? "partial" : touchedOnly ? "touched" : "1-hop";
   return { files: [...ring].slice(0, maxScan), scope };
 }
 
@@ -331,14 +403,29 @@ export function detectReuseAndRegrets(workspaceRoot, hotRing, options = {}) {
   const cache = loadIndexCache(workspaceRoot);
   const catches = [];
 
+  // Resolve fingerprints per file path. The documented schema keys them by
+  // blobSha (via blobShaMap); relPath keys are still accepted.
+  const fingerprintsByPath = new Map();
+  const shaValues = new Set(Object.values(cache.blobShaMap));
+  for (const [path, sha] of Object.entries(cache.blobShaMap)) {
+    if (Array.isArray(cache.fingerprints[sha])) fingerprintsByPath.set(path, cache.fingerprints[sha]);
+  }
+  for (const [key, fps] of Object.entries(cache.fingerprints)) {
+    if (!shaValues.has(key) && Array.isArray(fps) && !fingerprintsByPath.has(key)) fingerprintsByPath.set(key, fps);
+  }
+  const reported = new Set();
+
   // For each file in the hot ring, check its fingerprints against the index
   for (const relPath of hotRing.files || []) {
-    const fpList = cache.fingerprints[relPath];
+    const fpList = fingerprintsByPath.get(relPath);
     if (!fpList || fpList.length === 0) continue;
 
     // Compare against all other files cached fingerprints
-    for (const [otherPath, otherFps] of Object.entries(cache.fingerprints)) {
+    for (const [otherPath, otherFps] of fingerprintsByPath) {
       if (otherPath === relPath) continue;
+
+      const pairHash = hashStructuralPair(relPath, otherPath);
+      if (reported.has(pairHash) || checkImmuneTolerance(workspaceRoot, pairHash)) continue;
 
       const shared = fpList.filter((fp) => otherFps.includes(fp));
       const similarity = fpList.length > 0 ? shared.length / Math.max(fpList.length, otherFps.length) : 0;
@@ -346,6 +433,7 @@ export function detectReuseAndRegrets(workspaceRoot, hotRing, options = {}) {
       if (similarity >= 0.75 && fpList.length >= complexityFloor) {
         const confidence = Math.min(similarity + 0.1, 1.0);
         if (confidence >= minConfidence) {
+          reported.add(pairHash);
           catches.push({
             type: similarity >= 0.95 ? "duplicate" : "near-twin",
             newFile: relPath,
@@ -379,16 +467,16 @@ export function computeBlastRadius(workspaceRoot, filePath, importGraph) {
   const graph = importGraph || cache.importGraph;
   const reverseEdges = {};
 
-  // Build reverse edges if not provided
-  if (!importGraph) {
-    for (const [src, targets] of Object.entries(graph)) {
-      for (const tgt of targets) {
-        if (!reverseEdges[tgt]) reverseEdges[tgt] = new Set();
-        reverseEdges[tgt].add(src);
-      }
+  // Always build reverse edges from the graph in use (supplied or cached)
+  for (const [src, targets] of Object.entries(graph || {})) {
+    if (!Array.isArray(targets)) continue;
+    for (const tgt of targets) {
+      if (!reverseEdges[tgt]) reverseEdges[tgt] = new Set();
+      reverseEdges[tgt].add(src);
     }
   }
 
+  filePath = String(filePath || "").replace(/\\/g, "/");
   const importers = reverseEdges[filePath] || new Set();
   const fanIn = importers.size;
 
@@ -432,23 +520,17 @@ export function classifyProvenance(filePath, diffHunks, promptTokens, attributio
     return "human-decided";
   }
 
-  // 2. Check prompt-to-diff lexical grounding
-  if (promptTokens && promptTokens.length > 0) {
-    let groundedCount = 0;
-    let totalAdditions = 0;
-    for (const hunk of diffHunks || []) {
-      const added = hunk.added || "";
-      totalAdditions += added.length;
-      for (const token of promptTokens) {
-        if (added.includes(token)) groundedCount++;
-      }
-    }
-    const groundingRatio = totalAdditions > 0 ? groundedCount / Math.max(totalAdditions / 10, 1) : 0;
-    if (groundingRatio >= 1.0) return "human-decided";
+  // 2. Check prompt-to-diff lexical grounding. Only distinctive tokens (4+
+  // chars) count, each once, and most of them must appear in the added code.
+  const meaningful = [...new Set((promptTokens || []).map((t) => String(t).toLowerCase()).filter((t) => t.length >= 4))];
+  if (meaningful.length >= 3) {
+    const addedText = (diffHunks || []).map((h) => h.added || "").join("\n").toLowerCase();
+    const grounded = meaningful.filter((t) => addedText.includes(t)).length;
+    if (grounded >= 3 && grounded / meaningful.length >= 0.6) return "human-decided";
   }
 
-  // 3. Check for Human-Decided markers in comments (// intentionally, // MUST keep, // workaround)
-  const humanMarkers = /\/\/\s*(?:intentionally|MUST\s+keep|workaround\s+for|by\s+design|required\s+because)/i;
+  // 3. Check for Human-Decided markers in comments (// or # intentionally, MUST keep, workaround)
+  const humanMarkers = /(?:\/\/|#)\s*(?:intentionally|MUST\s+keep|workaround\s+for|by\s+design|required\s+because)/i;
   const hasHumanMarker = (diffHunks || []).some((h) => humanMarkers.test(h.added || ""));
   if (hasHumanMarker) return "human-decided";
 
@@ -473,6 +555,8 @@ export function classifyProvenance(filePath, diffHunks, promptTokens, attributio
  *
  * Returns an array of AiGuess objects.
  */
+const BUILTIN_MODULES = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
+
 export function detectBigFiveAiGuesses(diffHunks, promptTokens = []) {
   const guesses = [];
   const addedText = (diffHunks || []).map((h) => h.added || "").join("\n");
@@ -494,9 +578,13 @@ export function detectBigFiveAiGuesses(diffHunks, promptTokens = []) {
   }
 
   // 3. New import/require of third-party packages
-  const importRe = /(?:import\s+(?:[^'"]*\s+from\s+)?['"]|require\s*\(\s*['"])([^@][a-z][a-z0-9._-]{3,})['"]/gi;
+  const importRe = /(?:\bfrom\s+|\bimport\s+|\brequire\s*\(\s*)['"]([^'"]+)['"]/g;
   while ((m = importRe.exec(addedText)) !== null) {
-    const pkg = m[1];
+    const spec = m[1];
+    if (spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) continue;
+    const segments = spec.split("/");
+    const pkg = spec.startsWith("@") ? segments.slice(0, 2).join("/") : segments[0];
+    if (!pkg || BUILTIN_MODULES.has(pkg) || BUILTIN_MODULES.has(spec)) continue;
     if (!promptTokens.some((t) => t === pkg)) {
       guesses.push({ type: "new-dependency", value: pkg });
     }
@@ -512,7 +600,7 @@ export function detectBigFiveAiGuesses(diffHunks, promptTokens = []) {
   }
 
   // 5. Security/auth/CORS relaxations
-  const secRe = /\b(?:cors|credentials:\s*['"]include['"]|access-control|authorization|csrf|x-frame)/gi;
+  const secRe = /\b(?:cors|credentials:\s*['"]include['"]|access-control|csrf|x-frame)/gi;
   while ((m = secRe.exec(addedText)) !== null) {
     if (!promptTokens.some((t) => t.toLowerCase() === m[0].toLowerCase())) {
       guesses.push({ type: "security-relaxation", value: m[0] });
@@ -572,7 +660,7 @@ export function computeCyclomaticComplexityDelta(diffHunks) {
  * Load the durable Atlas state (Lit blob SHAs, ratified decisions, tolerance pairs).
  */
 export function loadAtlasState(workspaceRoot) {
-  return atomicReadJson(getAtlasPath(workspaceRoot), {
+  const defaults = {
     version: 1,
     litFiles: {},          // relPath -> { blobSha, litAtMs, inspectedSymbols[], aiChurnSinceLit }
     humanDecided: {},      // relPath -> { blobSha, decidedAtMs, source: "edit"|"prompt"|"git-commit" }
@@ -580,15 +668,28 @@ export function loadAtlasState(workspaceRoot) {
     immuneTolerance: {},   // pairHash -> { atMs, whyNote }
     activeGuardrails: [],  // GuardrailRule[]
     updatedAt: null
-  });
+  };
+  const path = getAtlasPath(workspaceRoot);
+  let stored = atomicReadJson(path, null);
+  if (!isPlainObject(stored) && existsSync(path)) {
+    // The main file is unparseable: recover from the last known-good copy.
+    stored = atomicReadJson(path + ".bak", null);
+  }
+  if (!isPlainObject(stored)) return defaults;
+  const merged = { ...defaults, ...stored };
+  for (const key of ["litFiles", "humanDecided", "provenanceLedger", "immuneTolerance"]) {
+    if (!isPlainObject(merged[key])) merged[key] = {};
+  }
+  if (!Array.isArray(merged.activeGuardrails)) merged.activeGuardrails = [];
+  return merged;
 }
 
 /**
- * Save the durable Atlas state.
+ * Save the durable Atlas state (with a last-known-good `.bak` copy).
  */
 export function saveAtlasState(workspaceRoot, state) {
   state.updatedAt = new Date().toISOString();
-  atomicWriteJson(getAtlasPath(workspaceRoot), state);
+  atomicWriteJson(getAtlasPath(workspaceRoot), state, { backup: true });
 }
 
 /**
@@ -651,7 +752,7 @@ export function computeLitVsFogged(workspaceRoot, atlasState, hotRing) {
     if (litEntry) {
       // Check if the blob SHA still matches — if not, the file was fogged since
       const currentSha = getFileBlobSha(workspaceRoot, relPath);
-      if (currentSha === litEntry.blobSha) {
+      if (currentSha && litEntry.blobSha && currentSha === litEntry.blobSha) {
         lit.push(relPath);
         map[relPath] = "lit";
       } else {
@@ -681,6 +782,7 @@ export function computeLitVsFogged(workspaceRoot, atlasState, hotRing) {
  * Auto-clear fog when a human inspects or edits a fogged file.
  */
 export function autoClearFog(workspaceRoot, relPath, blobSha) {
+  if (typeof relPath !== "string" || !relPath || typeof blobSha !== "string" || !blobSha) return false;
   const atlas = loadAtlasState(workspaceRoot);
   atlas.litFiles[relPath] = {
     blobSha,
@@ -690,6 +792,7 @@ export function autoClearFog(workspaceRoot, relPath, blobSha) {
   };
   atlas.provenanceLedger[relPath] = "human-decided";
   saveAtlasState(workspaceRoot, atlas);
+  return true;
 }
 
 /**
@@ -740,6 +843,9 @@ export function synthesizeGuardrailRule(regretCatch) {
  * Save a guardrail rule to the Atlas state.
  */
 export function saveGuardrailRule(workspaceRoot, rule, destination = "memory") {
+  if (destination !== "memory" && destination !== "agents") {
+    throw new Error(`Unknown guardrail destination: ${String(destination)}`);
+  }
   const atlas = loadAtlasState(workspaceRoot);
   // Deduplicate: check if a rule with the same anchor already exists
   const exists = atlas.activeGuardrails.some(
@@ -753,7 +859,35 @@ export function saveGuardrailRule(workspaceRoot, rule, destination = "memory") {
     }
     saveAtlasState(workspaceRoot, atlas);
   }
+  if (destination === "agents") writeGuardrailsToAgentsMd(workspaceRoot, atlas.activeGuardrails);
   return rule;
+}
+
+const AGENTS_BLOCK_START = "<!-- vibe-debrief:guardrails -->";
+const AGENTS_BLOCK_END = "<!-- /vibe-debrief:guardrails -->";
+
+/**
+ * Upsert the plugin-owned guardrail block in <workspace>/AGENTS.md. Content
+ * outside the markers is never touched.
+ */
+function writeGuardrailsToAgentsMd(workspaceRoot, guardrails) {
+  const path = join(resolve(workspaceRoot), "AGENTS.md");
+  const lines = (guardrails || [])
+    .filter((g) => g && typeof g.rule === "string" && g.rule.trim())
+    .map((g) => `- ${g.rule.replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ").trim()}`)
+    .filter((line) => line.length > 2);
+  const block = [AGENTS_BLOCK_START, "## Vibe Debrief guardrails", "", ...lines, AGENTS_BLOCK_END].join("\n");
+  let existing = "";
+  try { existing = readFileSync(path, "utf8"); } catch { /* new file */ }
+  const a = existing.indexOf(AGENTS_BLOCK_START);
+  const b = a >= 0 ? existing.indexOf(AGENTS_BLOCK_END, a) : -1;
+  let next;
+  if (a >= 0 && b >= 0) {
+    next = existing.slice(0, a) + block + existing.slice(b + AGENTS_BLOCK_END.length);
+  } else {
+    next = existing ? existing.replace(/\s*$/, "") + "\n\n" + block + "\n" : block + "\n";
+  }
+  atomicWriteText(path, next);
 }
 
 /**
@@ -773,7 +907,7 @@ export function checkGuardrailAnchors(workspaceRoot) {
   const brokenAnchor = [];
 
   for (const rule of atlas.activeGuardrails || []) {
-    const sha = getFileBlobSha(workspaceRoot, rule.anchorPath);
+    const sha = rule && typeof rule.anchorPath === "string" ? getFileBlobSha(workspaceRoot, rule.anchorPath) : null;
     if (sha) {
       valid.push(rule);
     } else {
@@ -854,9 +988,15 @@ export function classifyEdit(workspaceRoot, relPath, blobSha, timestamp) {
   const cache = loadIndexCache(workspaceRoot);
   const ledger = cache.attributionLedger || [];
   // Find the closest matching entry by path + blob SHA
-  const match = ledger.find(
-    (e) => e.relPath === relPath && e.blobSha === blobSha
-  );
+  const limit = Number.isFinite(Number(timestamp)) && timestamp !== undefined && timestamp !== null ? Number(timestamp) : Infinity;
+  const stamp = (e) => (Number.isFinite(e.timestampMs) ? e.timestampMs : e.recordedAt || 0);
+  const matches = ledger.filter((e) => e && e.relPath === relPath && e.blobSha === blobSha);
+  const eligible = matches.filter((e) => stamp(e) <= limit);
+  const pool = eligible.length > 0 ? eligible : matches;
+  let match = null;
+  for (const e of pool) {
+    if (!match || stamp(e) >= stamp(match)) match = e;
+  }
   if (match) return match.source === "ide" ? "human" : "ai";
   // If no match in ledger, the edit happened outside ZCode hooks → human
   return "human";

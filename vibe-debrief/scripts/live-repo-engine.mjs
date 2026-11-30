@@ -12,9 +12,9 @@
  * Tier 0 latency target: <10ms for git status + blob SHA hot-path reads.
  */
 
-import { execSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 
 // ---------------------------------------------------------------------------
 // Internal helpers — git subprocess with strict workspace cwd
@@ -29,36 +29,19 @@ function gitPath() {
 }
 
 /**
- * Run a git command inside `workspaceRoot` and return trimmed stdout, or null
- * if the command fails (non-zero exit, not a git repo, etc.).
+ * Run git with an argument vector (never a shell string) and return the full
+ * result: { ok, stdout, stderr, status }. `input` is piped to stdin when given.
  */
-function runGit(workspaceRoot, args) {
-  try {
-    const result = execSync([gitPath(), ...args].join(" "), {
-      cwd: resolve(workspaceRoot),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 8000,
-      windowsHide: true
-    });
-    return String(result).trimEnd();
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Run a git command returning { ok, stdout, stderr, status }.
- * Safer for commands where empty output is normal (e.g. diff on clean tree).
- */
-function runGitFull(workspaceRoot, args) {
+function runGitFull(workspaceRoot, args, input) {
   try {
     const result = spawnSync(gitPath(), args, {
       cwd: resolve(workspaceRoot),
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+      input: input === undefined ? undefined : String(input),
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       timeout: 8000,
-      windowsHide: true
+      windowsHide: true,
+      maxBuffer: 64 * 1024 * 1024
     });
     return {
       ok: result.status === 0,
@@ -68,6 +51,42 @@ function runGitFull(workspaceRoot, args) {
     };
   } catch {
     return { ok: false, stdout: "", stderr: "", status: null };
+  }
+}
+
+/**
+ * Run a git command inside `workspaceRoot` and return trimmed stdout, or null
+ * if the command fails (non-zero exit, not a git repo, etc.).
+ */
+function runGit(workspaceRoot, args, input) {
+  const result = runGitFull(workspaceRoot, args, input);
+  return result.ok ? result.stdout : null;
+}
+
+/**
+ * Validate a caller-supplied workspace-relative path. Returns
+ * { rel, abs } (rel uses forward slashes) or null when the path is not a
+ * plain path strictly inside the workspace: absolute, drive-letter, UNC,
+ * `..` escape, NUL bytes, or a leading dash are all refused.
+ */
+export function resolveWorkspacePath(workspaceRoot, relPath) {
+  if (typeof relPath !== "string" || relPath === "" || relPath.includes("\0")) return null;
+  if (relPath.startsWith("-")) return null;
+  if (isAbsolute(relPath) || /^[a-zA-Z]:/.test(relPath) || /^[\\/]/.test(relPath)) return null;
+  const root = resolve(workspaceRoot);
+  const abs = resolve(root, relPath);
+  const rel = relative(root, abs);
+  if (rel === "" || isAbsolute(rel) || /^\.\.(?:[\\/]|$)/.test(rel)) return null;
+  const normalized = rel.replace(/\\/g, "/");
+  if (normalized.startsWith("-")) return null;
+  return { rel: normalized, abs };
+}
+
+function isRegularFile(abs) {
+  try {
+    return statSync(abs).isFile();
+  } catch {
+    return false;
   }
 }
 
@@ -82,24 +101,26 @@ function runGitFull(workspaceRoot, args) {
  */
 function parsePorcelain(raw) {
   if (!raw) return [];
-  // -z uses NUL as separator; split on NUL
-  const chunks = raw.split("\0").filter(Boolean);
+  // -z uses NUL as separator. Rename/copy entries are "XY new\0orig\0".
+  const chunks = raw.split("\0");
   const entries = [];
-  for (const chunk of chunks) {
-    if (chunk.length < 3) continue;
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    if (chunk.length < 4) continue;
     const xy = chunk.slice(0, 2);
-    let rest = chunk.slice(3); // skip space after status
-    // Rename: "R  orig\0new" — orig appears before the NUL we already split on,
-    // so the next chunk is the new path.
-    if (xy.startsWith("R")) {
-      const nextIdx = chunks.indexOf(chunk) + 1;
-      const newPath = nextIdx < chunks.length ? chunks[nextIdx] : rest;
-      entries.push({ xy, relPath: newPath, origPath: rest });
+    const path = chunk.slice(3);
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      const orig = chunks[i + 1];
+      i += 1;
+      entries.push({ xy, relPath: path, origPath: orig });
     } else {
-      entries.push({ xy, relPath: rest });
+      entries.push({ xy, relPath: path });
     }
   }
-  return entries;
+  // A rename's source can linger on disk as an untracked file; the rename
+  // entry already accounts for that path, so do not report it a second time.
+  const origins = new Set(entries.filter((e) => e.origPath).map((e) => e.origPath));
+  return entries.filter((e) => !(e.xy === "??" && origins.has(e.relPath)));
 }
 
 /**
@@ -149,28 +170,43 @@ export function getGitStatus(workspaceRoot, options = {}) {
  */
 export function getGitDiff(workspaceRoot, options = {}) {
   const { baseRef = "HEAD", staged = false } = options;
-  const args = ["diff", "--numstat", "--raw"];
-  if (staged) args.push("--staged");
-  args.push(baseRef);
+  if (typeof baseRef !== "string" || baseRef === "" || baseRef.startsWith("-") || baseRef.includes("\0")) {
+    return null;
+  }
+  const build = (flags) => {
+    const args = ["diff", ...flags];
+    if (staged) args.push("--staged");
+    args.push(baseRef, "--");
+    return args;
+  };
 
-  const result = runGitFull(workspaceRoot, args);
-  if (!result.ok) return null;
+  const numstat = runGitFull(workspaceRoot, build(["--numstat", "-z"]));
+  if (!numstat.ok) return null;
 
+  // -z numstat: "added\tdeleted\tpath\0" or, for renames,
+  // "added\tdeleted\t\0old\0new\0". Report renames once, as the new path.
   const files = [];
-  const lines = result.stdout.split("\n").filter(Boolean);
-  for (const line of lines) {
-    // numstat lines: "added\tdeleted\tpath"
-    const parts = line.split("\t");
-    if (parts.length === 3) {
-      files.push({
-        added: parts[0] === "-" ? 0 : parseInt(parts[0], 10) || 0,
-        deleted: parts[1] === "-" ? 0 : parseInt(parts[1], 10) || 0,
-        path: parts[2]
-      });
+  const chunks = numstat.stdout.split("\0");
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    if (!chunk) continue;
+    const parts = chunk.split("\t");
+    if (parts.length < 3) continue;
+    let path = parts.slice(2).join("\t");
+    if (path === "") {
+      path = chunks[i + 2] || "";
+      i += 2;
     }
+    if (!path) continue;
+    files.push({
+      added: parts[0] === "-" ? 0 : parseInt(parts[0], 10) || 0,
+      deleted: parts[1] === "-" ? 0 : parseInt(parts[1], 10) || 0,
+      path
+    });
   }
 
-  return { files, raw: result.stdout };
+  const raw = runGitFull(workspaceRoot, build(["--raw"]));
+  return { files, raw: raw.ok ? raw.stdout : "" };
 }
 
 // ---------------------------------------------------------------------------
@@ -183,52 +219,54 @@ export function getGitDiff(workspaceRoot, options = {}) {
  * Returns the 40-char hex SHA or null.
  */
 export function getFileBlobSha(workspaceRoot, relPath) {
-  const absPath = resolve(workspaceRoot, relPath);
-  if (!existsSync(absPath)) return null;
-  const sha = runGit(workspaceRoot, ["hash-object", relPath]);
+  const target = resolveWorkspacePath(workspaceRoot, relPath);
+  if (!target || !isRegularFile(target.abs)) return null;
+  const sha = runGit(workspaceRoot, ["hash-object", "--", target.rel]);
   return sha || null;
 }
 
 /**
  * Read a file from disk and return its content + git blob SHA.
  * Returns { content: string, blobSha: string | null, exists: boolean }.
+ * Paths outside the workspace, directories, and unreadable files yield
+ * { content: null, blobSha: null, exists: false } instead of throwing.
  */
 export function readLiveFile(workspaceRoot, relPath) {
-  const absPath = resolve(workspaceRoot, relPath);
-  if (!existsSync(absPath)) {
-    return { content: null, blobSha: null, exists: false };
+  const missing = { content: null, blobSha: null, exists: false };
+  const target = resolveWorkspacePath(workspaceRoot, relPath);
+  if (!target || !isRegularFile(target.abs)) return missing;
+  let content;
+  try {
+    content = readFileSync(target.abs, "utf8");
+  } catch {
+    return missing;
   }
-  const content = readFileSync(absPath, "utf8");
-  const blobSha = runGit(workspaceRoot, ["hash-object", "--stdin"], {
-    // hash-object --stdin reads from stdin, so we pipe
-  });
-  // Use hash-object on the actual path for consistency
-  const sha = runGit(workspaceRoot, ["hash-object", relPath]);
-  return { content, blobSha: sha, exists: true };
+  const blobSha = runGit(workspaceRoot, ["hash-object", "--", target.rel]);
+  return { content, blobSha: blobSha || null, exists: true };
 }
 
 /**
- * Batch-read blob SHAs for multiple files using a single `git ls-files -s` call.
- * Much faster than individual hash-object calls.
- * Returns a Map<relPath, blobSha>.
+ * Batch-read working-tree blob SHAs (same source as getFileBlobSha) using a
+ * single `git hash-object --stdin-paths` call. Untracked and unstaged-edited
+ * files are covered. Returns a Map<relPath (forward slashes), blobSha>.
  */
 export function batchGetBlobShas(workspaceRoot, relPaths) {
-  if (!relPaths || relPaths.length === 0) return new Map();
-  const out = runGit(workspaceRoot, [
-    "ls-files",
-    "-s",
-    "--",
-    ...relPaths
-  ]);
   const map = new Map();
-  if (!out) return map;
-  for (const line of out.split("\n")) {
-    // format: "100644 <sha> 0\t<path>"
-    const parts = line.trim().split(/\s+/);
-    if (parts.length >= 4) {
-      map.set(parts[3], parts[1]);
-    }
+  if (!Array.isArray(relPaths) || relPaths.length === 0) return map;
+  const rels = [];
+  for (const relPath of relPaths) {
+    const target = resolveWorkspacePath(workspaceRoot, relPath);
+    if (!target || target.rel.includes("\n") || !isRegularFile(target.abs)) continue;
+    if (!rels.includes(target.rel)) rels.push(target.rel);
   }
+  if (rels.length === 0) return map;
+  const out = runGit(workspaceRoot, ["hash-object", "--stdin-paths"], rels.join("\n") + "\n");
+  if (out === null) return map;
+  const shas = out.split("\n").map((l) => l.trim());
+  if (shas.length !== rels.length) return map;
+  rels.forEach((rel, i) => {
+    if (shas[i]) map.set(rel, shas[i]);
+  });
   return map;
 }
 
@@ -247,9 +285,6 @@ export function computeFreshnessLock(workspaceRoot, fileShas) {
   const ordered = Object.keys(fileShas).sort();
   // Simple hash: concat paths+shas and hash-object the result
   const payload = ordered.map((p) => `${p}:${fileShas[p]}`).join("\n");
-  const sha = runGit(workspaceRoot, ["hash-object", "--stdin"]);
-  // git hash-object --stdin needs piped input; use the path-based approach instead
-  // Write to a temp approach via direct computation:
   let h = 0x811c9dc5;
   for (let i = 0; i < payload.length; i++) {
     h ^= payload.charCodeAt(i);
@@ -270,7 +305,7 @@ export function detectFileChanges(workspaceRoot, sinceBlobShas) {
   const changed = [];
   const unchanged = [];
   for (const [relPath, prevSha] of Object.entries(sinceBlobShas)) {
-    const curSha = currentShas.get(relPath);
+    const curSha = currentShas.get(String(relPath).replace(/\\/g, "/"));
     if (!curSha || curSha !== prevSha) {
       changed.push(relPath);
     } else {
@@ -290,21 +325,25 @@ export function detectFileChanges(workspaceRoot, sinceBlobShas) {
  */
 export function buildChangeTimeline(workspaceRoot, options = {}) {
   const { maxCommits = 20, sinceDays = 30 } = options;
-  const since = sinceDays ? `--since="${sinceDays} days ago"` : "";
-  const logOut = runGit(workspaceRoot, [
+  const days = Number(sinceDays);
+  const count = Math.max(1, Math.floor(Number(maxCommits)) || 20);
+  const args = [
+    "-c",
+    "core.quotepath=off",
     "log",
-    `-${maxCommits}`,
-    "--format=%H%x00%an%x00%ae%x00%aI%x00%s",
-    since,
+    `-${count}`,
+    "--format=%x01%H%x00%an%x00%ae%x00%aI%x00%s",
     "--name-only"
-  ].filter(Boolean));
+  ];
+  if (Number.isFinite(days) && days > 0) args.push(`--since=${Math.floor(days)} days ago`);
+  const logOut = runGit(workspaceRoot, args);
 
   if (!logOut) return { commits: [], fileTimeline: [] };
 
   const commits = [];
   const fileTimeline = new Map(); // relPath -> { lastTouched, commitCount, authors }
 
-  const blocks = logOut.split("\n\n").filter(Boolean);
+  const blocks = logOut.split("\x01").filter((b) => b.trim());
   for (const block of blocks) {
     const lines = block.split("\n");
     const header = lines[0];
@@ -421,6 +460,7 @@ export function deriveRepoStructure(workspaceRoot) {
 export function extractFileSymbols(workspaceRoot, relPath, options = {}) {
   const content = readLiveFile(workspaceRoot, relPath).content;
   if (!content) return { exports: [], imports: [], functions: [], classes: [] };
+  let m;
 
   const ext = extname(relPath).toLowerCase();
   const lang = detectLanguage(ext);
@@ -437,7 +477,6 @@ export function extractFileSymbols(workspaceRoot, relPath, options = {}) {
     case "tsx": {
       // Named exports: export const/function/class/let/var/async function NAME
       const expRe = /export\s+(?:const|let|var|function|class|async\s+function|default\s+function|default\s+class)\s+(\w+)/g;
-      let m;
       while ((m = expRe.exec(content)) !== null) {
         exports.push(m[1]);
       }
@@ -626,12 +665,13 @@ export function scanImportGraph(workspaceRoot, options = {}) {
       if (spec.startsWith(".")) {
         const fromDir = dirname(resolve(root, relPath));
         const resolved = resolve(fromDir, spec);
-        let relResolved = relative(root, resolved).replace(/\\/g, "/");
+        const relResolved = relative(root, resolved).replace(/\\/g, "/");
+        if (relResolved === ".." || relResolved.startsWith("../") || isAbsolute(relResolved)) continue;
         // Try with and without extensions
         const extensions = ["", ".js", ".mjs", ".ts", ".jsx", ".tsx", "/index.js", "/index.mjs", "/index.ts"];
         for (const ext of extensions) {
           const candidate = relResolved + ext;
-          if (existsSync(resolve(root, candidate))) {
+          if (isRegularFile(resolve(root, candidate))) {
             addEdge(relPath, candidate);
             break;
           }

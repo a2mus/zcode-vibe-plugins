@@ -2813,7 +2813,7 @@ describe("zero-dependency engine guarantees", () => {
 
     for (const file of testFiles) {
       const source = readFileSync(join(testsDir, file), "utf8");
-      const specifiers = [...source.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map(
+      const specifiers = [...source.matchAll(/^[ \t]*(?:(?:import|export)\b[^;\n]*?|\}[ \t]*)\bfrom\s+["']([^"']+)["']/gm)].map(
         (match) => match[1]
       );
       for (const specifier of specifiers) {

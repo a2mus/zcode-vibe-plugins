@@ -752,6 +752,16 @@ describe("Story 6.6 — standalone HTML export parity (5 grammars, offline)", ()
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
     assert.equal(html.includes("<script>alert(1)</script>"), false);
     assert.match(html, /@media\s*\(prefers-color-scheme:\s*light\)[\s\S]*?\.wait-badge[\s\S]*?\.pill\.grammar[\s\S]*?\.missing-banner strong[\s\S]*?color:var\(--text-primary\)/);
+    // Light-mode semantic wash overrides must appear after base component rules so CSS cascade applies cleanly.
+    const styleBlock = extractStyleContent(html);
+    const baseWaitIdx = styleBlock.lastIndexOf(".wait-badge.none {");
+    const baseSymIdx = styleBlock.lastIndexOf(".sym {");
+    const washLightIdx = styleBlock.lastIndexOf("@media (prefers-color-scheme: light)");
+    assert.ok(washLightIdx > baseWaitIdx && washLightIdx > baseSymIdx, "light semantic wash block must follow base .wait-badge.none and .sym rules");
+    const washSlice = styleBlock.slice(washLightIdx);
+    for (const sel of [".sym", ".wait-badge.none", ".wait-badge.blocked", ".wait-badge.choice", ".wait-badge.action", ".wait-badge.reply"]) {
+      assert.ok(washSlice.includes(sel), `light semantic wash block must include ${sel}`);
+    }
   });
 
   it("shares the X-Ray CSS-only swap contract with the panel (body[data-xray-mode] rules + pre-bound spans)", () => {

@@ -3297,5 +3297,15 @@ describe("UX Views, Flows & Ergonomics Parity (v0.4.0)", () => {
     await env.flush();
     assert.equal(banner.style.display, "none");
     assert.equal(env.getActiveElement(), env.elements.get("tabBtnHud"));
+
+    // Clicking the × dismiss button also hides the banner and restores focus to tabBtnHud
+    env.elements.get("btnPowerupExcalidraw").dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(banner.style.display, "flex");
+    dismissBtn.focus();
+    dismissBtn.dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(banner.style.display, "none");
+    assert.equal(env.getActiveElement(), env.elements.get("tabBtnHud"));
   });
 });
