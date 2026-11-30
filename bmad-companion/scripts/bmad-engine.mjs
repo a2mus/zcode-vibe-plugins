@@ -3029,8 +3029,9 @@ function buildRecommendations({
   const recs = [];
   const seenSkills = new Set();
 
-  function addRec(rec) {
+  function addRec(rec, { supersededAfterMs = 0 } = {}) {
     if (seenSkills.has(rec.skill + "::" + rec.fullCommand)) return;
+    if (isRecommendationInLedger(rec, persisted?.completedRecommendations, Date.now(), supersededAfterMs)) return;
     seenSkills.add(rec.skill + "::" + rec.fullCommand);
     const defaultModel = recommendModelForBmadSkill(rec.skill, availableModels);
     const recommendedModel = rec.recommendedModel
@@ -3095,7 +3096,7 @@ function buildRecommendations({
                 reason: r.modelReason || `Selected by AI Advisor for ${cleanSkill}`
               }
             : undefined
-        });
+        }, { supersededAfterMs: parseIsoMs(activeOverride.updatedAt) || 0 });
       }
     }
   }
@@ -3993,6 +3994,38 @@ function createDefaultTaskQueueState() {
   };
 }
 
+// Durable ledger of finished recommendations. Queue items are cleared after a run,
+// so matching against live queue items alone lets the keyword-driven fallback
+// suggestions (UX refine, code review) reappear right after they were done.
+const COMPLETED_REC_LEDGER_MAX = 50;
+const COMPLETED_REC_TTL_MS = 24 * 60 * 60 * 1000;
+
+function appendCompletedRecommendations(ledger, items, now) {
+  const next = Array.isArray(ledger) ? [...ledger] : [];
+  for (const it of items) {
+    const prompt = normalizeComparablePrompt(it?.prompt || it?.effectivePrompt || "");
+    const title = String(it?.title || "").trim().toLowerCase();
+    if (!prompt && !title) continue;
+    next.push({ title, prompt, completedAt: now });
+  }
+  return next.slice(-COMPLETED_REC_LEDGER_MAX);
+}
+
+// supersededAfterMs: an advisor override written after an entry completed is a
+// deliberate re-recommendation, so it is not suppressed by that entry.
+function isRecommendationInLedger(rec, ledger, nowMs, supersededAfterMs = 0) {
+  if (!Array.isArray(ledger)) return false;
+  const recPrompt = normalizeComparablePrompt(rec?.fullCommand || rec?.prompt || "");
+  const recTitle = String(rec?.title || "").trim().toLowerCase();
+  return ledger.some((entry) => {
+    const completedMs = Date.parse(entry?.completedAt || "");
+    if (!Number.isFinite(completedMs) || nowMs - completedMs > COMPLETED_REC_TTL_MS) return false;
+    if (completedMs < supersededAfterMs) return false;
+    if (recPrompt && entry.prompt && recPrompt === entry.prompt) return true;
+    return Boolean(recTitle && entry.title && recTitle === entry.title);
+  });
+}
+
 // True when an advisor recommendation refers to the same work as a completed
 // queue item (matching normalized prompt or title). Shared by
 // isRecommendationCompleted and the complete-task recommendation pruning.
@@ -4277,6 +4310,12 @@ export function generateQueueWorkflowFiles(workspaceRoot, queueView) {
     `  const items = Array.isArray(q.items) ? q.items : [];`,
     `  const now = new Date().toISOString();`,
     `  const target = items.find((it) => it.id === taskId);`,
+    `  const recordDone = (it) => {`,
+    `    const p = normPrompt(it.prompt || it.effectivePrompt || "");`,
+    `    const t = String(it.title || "").trim().toLowerCase();`,
+    `    if (!p && !t) return;`,
+    `    state.completedRecommendations = (Array.isArray(state.completedRecommendations) ? state.completedRecommendations : []).concat([{ title: t, prompt: p, completedAt: now }]).slice(-50);`,
+    `  };`,
     `  if (action === "start" && target) {`,
     `    items.forEach((it) => { if (it.status === "running") it.status = "queued"; });`,
     `    target.status = "running";`,
@@ -4292,6 +4331,7 @@ export function generateQueueWorkflowFiles(workspaceRoot, queueView) {
     `    target.completedAt = now;`,
     `    if (summaryText) target.resultSummary = summaryText;`,
     `    const isPlanStep = target.taskPhase === "plan";`,
+    `    if (action === "done" && !isPlanStep) recordDone(target);`,
     `    if (action === "done" && overrideKey) {`,
     `      state.storyOverrides = state.storyOverrides || {};`,
     `      state.storyOverrides[overrideKey] = {`,
@@ -4321,7 +4361,7 @@ export function generateQueueWorkflowFiles(workspaceRoot, queueView) {
     `      state.agentAdvisorOverride = null;`,
     `    }`,
     `  } else if (action === "finish") {`,
-    `    items.forEach((it) => { if (it.status === "running") it.status = "done"; });`,
+    `    items.forEach((it) => { if (it.status === "running") { it.status = "done"; if (it.taskPhase !== "plan") recordDone(it); } });`,
     `    q.activeTaskId = null;`,
     `    if (items.some((it) => it.status === "queued")) {`,
     `      q.status = "paused";`,
@@ -4648,6 +4688,7 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
   const storyOverrides = { ...(persisted.storyOverrides || {}) };
   let advisorOverrideUpdate;
   let workflowCompletedAt;
+  let completedRecommendationsUpdate;
 
   const defaultModelId = resolveDefaultModelId(scan.availableModels);
   const effectiveSplitModels = resolveQueueSplitModels(
@@ -5075,6 +5116,13 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
     if (completedItem) {
       const hasQueued = items.some((it) => it.status === "queued");
       const isPlanStep = completedItem.taskPhase === "plan";
+      if (outcomeStatus === "done" && !isPlanStep) {
+        completedRecommendationsUpdate = appendCompletedRecommendations(
+          persisted.completedRecommendations,
+          [completedItem],
+          now
+        );
+      }
       // Never promote the next task here: it becomes `running` only when its
       // session is launched via start-task. Keeping it `queued` makes the
       // ledger honest and lets the Stop-hook handoff or the panel resume it.
@@ -5146,6 +5194,7 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
   savePersistedState(workspaceRoot, {
     ...(advisorOverrideUpdate !== undefined ? { agentAdvisorOverride: advisorOverrideUpdate } : {}),
     ...(workflowCompletedAt ? { lastWorkflowCompletedAt: workflowCompletedAt } : {}),
+    ...(completedRecommendationsUpdate ? { completedRecommendations: completedRecommendationsUpdate } : {}),
     storyOverrides,
     taskQueue: {
       status: updatedQueueView.status,

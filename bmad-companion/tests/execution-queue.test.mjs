@@ -1547,3 +1547,41 @@ describe("Two-Model Plan -> Build Auto-Split (default ON)", () => {
 
 
 
+
+describe("Completed-recommendation ledger: finished work never reappears as a fallback suggestion", () => {
+  it("suppresses keyword-driven UX/code-review suggestions after their queue task completes, even once the queue is cleared", () => {
+    const ws = workspaces.seed();
+    savePersistedState(ws.root, {
+      lastUserPrompt: "polish the UI layout and contrast",
+      lastAssistantMessage: "Updated the css theme and html design",
+      recentTouchedFiles: ["assets/panel.html"]
+    });
+    const titles = () =>
+      scanBmadWorkspace(ws.root, { refresh: true }).recommendations.map((r) => r.title);
+
+    const before = titles();
+    assert.ok(before.includes("Refine & Synchronize UX Design Specifications"), "fixture must trigger the UX fallback");
+    assert.ok(before.includes("Run Multi-Lens Code Review on Recent Changes"), "fixture must trigger the review fallback");
+
+    const task = (id, title, skill, prompt) => ({ id, title, skill, prompt, reviewMode: "none", model: "new-provider/claude-sonnet-5-5-high" });
+    manageBmadTaskQueue(ws.root, {
+      action: "add",
+      splitPlanBuild: false,
+      items: [
+        task("t-ux", "Refine & Synchronize UX Design Specifications", "/bmad-ux", '/bmad-ux "Enhance the UI/UX design"'),
+        task("t-cr", "Run Multi-Lens Code Review on Recent Changes", "/bmad-code-review", '/bmad-code-review "Review changes"')
+      ]
+    });
+    for (const id of ["t-ux", "t-cr"]) {
+      manageBmadTaskQueue(ws.root, { action: "start-task", taskId: id });
+      manageBmadTaskQueue(ws.root, { action: "complete-task", taskId: id, summary: "done" });
+    }
+    // Queue items are cleared after a run, so live-queue matching alone cannot suppress them.
+    manageBmadTaskQueue(ws.root, { action: "clear" });
+    assert.equal(loadPersistedState(ws.root).taskQueue.items.length, 0);
+
+    const after = titles();
+    assert.ok(!after.includes("Refine & Synchronize UX Design Specifications"));
+    assert.ok(!after.includes("Run Multi-Lens Code Review on Recent Changes"));
+  });
+});
