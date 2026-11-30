@@ -5,7 +5,7 @@
 id = 1
 type = "story"
 title = "Freshness lock digest & detectFileChanges contract"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Epic 8's unified working-tree blob SHAs (8.6) to make computeFreshnessLock (scripts/live-repo-engine.mjs:245+) an order-stable digest over git HEAD + per-file working-tree SHAs, and to fix the detectFileChanges contract end to end: scripts/mcp-server.mjs:1232 currently passes atlasState.litFiles (objects with .blobSha) where Record<relPath,string> is expected, so every lit file is flagged changed; the call site extracts string SHAs, and checkFreshnessGate (scripts/anti-rot-engine.mjs:122-133, no caller today) is either rewired onto the same working-tree semantics or removed as dead code with the decision recorded in the epic file — the decision also discharges the todo test 'compares the same SHA source on both sides of the gate' (tests/anti-rot-engine.test.mjs:422). Hands off one stable freshness contract to Stories 2-3 and Epic 12. (Findings: checkFreshnessGate mismatch high; litFiles object-vs-string high.)"
 verify = "Run `node --test tests/live-repo-engine.test.mjs` and confirm new freshness cases: digest changes after an out-of-band edit, is stable under key reordering, and an atlas_scan-style litFiles input no longer reports every file stale; then `node --test \"tests/*.test.mjs\"` green."
 covers = ["R1"]
@@ -17,7 +17,7 @@ risk = "medium"
 id = 2
 type = "story"
 title = "Freshness payload plumbing across MCP & hooks (zero-AI)"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Story 1's contract to carry per-surface freshness locks in get_state/publish structuredContent (scripts/mcp-server.mjs, scripts/debrief-engine.mjs buildFullPanelState) and to refresh or flag locks across the hook lifecycle (user-prompt/post-tool/stop in scripts/hook-runner.mjs) so divergence since render is visible on the next read — all computed from git/fs with zero AI calls (AD-7, FR-6). Hands off the payload fields to Story 3's UI binding and Epic 13's overview card. (FR-9 met-when at contract level.)"
 verify = "Run `node --test \"tests/*.test.mjs\"` with a new stdio integration case (transports style): publish/get_state carries a freshness lock, an out-of-band file edit makes the next get_state report stale, and the whole flow passes with VIBE_DEBRIEF_OPENAI_KEY and OPENAI_API_KEY unset."
 covers = ["R2"]
@@ -29,7 +29,7 @@ risk = "medium"
 id = 3
 type = "story"
 title = "Panel Visual Freshness Pulse (<500ms, wordless, dual-theme)"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Story 2's payload fields to add the freshness-pulse component to assets/panel.html per the DESIGN.md token contract: crisp 1.5px solid {colors.fresh-stroke} + steady dot (Live) vs 1.5px dashed {colors.stale-stroke} at 0.78 opacity + refresh icon (Files edited on disk), state encoded via stroke+opacity+icon and never color alone (Accessibility Floor), flipping <500ms from the stale payload signal, click re-derives immediately, rose degraded state naming the unreadable path when git is unavailable (EXPERIENCE.md Flow 2 fallback), role=status + aria-live=polite, Night-Watch Dark and Field Desk Light parity via host-theme sync and prefers-color-scheme. Hands off the pulse component to Epics 13, 14 and 17. (FR-5, SM-3.)"
 verify = "Run `node --test \"tests/*.test.mjs\"`: theme-parity-style assertions match both pulse states to the DESIGN.md tokens in both themes, panel-a11y-style assertions confirm aria-live and the non-color encoding (stroke style + icon present in markup), the inline panel script still parses, and the jargon scan finds no banned terms in the new copy."
 covers = ["R3"]

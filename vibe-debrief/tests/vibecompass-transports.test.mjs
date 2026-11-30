@@ -390,6 +390,28 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
       assert.equal(typeof atlas.litFiles["src/panel-view.mjs"].litAtMs, "number");
 
       assert.deepEqual(results.get(1).structuredContent.atlas.litFogged.lit, ["src/panel-view.mjs"]);
+
+      // Story 9.1: atlas_scan feeds detectFileChanges string blob SHAs, so an
+      // untouched lit file reads fresh instead of the object-vs-string bug
+      // that flagged every lit file stale.
+      assert.deepEqual(results.get(1).structuredContent.atlas.freshStatus, {
+        changed: [],
+        unchanged: ["src/panel-view.mjs"],
+        stale: false
+      });
+      assert.match(results.get(1).content[0].text, /All fresh/);
+
+      // An out-of-band edit on disk must flip the next scan to stale.
+      workspace.write("src/panel-view.mjs", "export const view = 1;\n// touched out of band\n");
+      const { results: rescan } = await callTools(workspace, home, [
+        { name: "vibe_debrief_atlas_scan", args: { filePaths: ["src/panel-view.mjs"] } }
+      ]);
+      assert.deepEqual(rescan.get(0).structuredContent.atlas.freshStatus, {
+        changed: ["src/panel-view.mjs"],
+        unchanged: [],
+        stale: true
+      });
+      assert.match(rescan.get(0).content[0].text, /1 stale files/);
     } finally {
       cleanup();
     }

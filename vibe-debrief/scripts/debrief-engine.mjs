@@ -9,6 +9,11 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import {
+  captureFreshnessLock,
+  assessFreshnessLocks,
+  resolveWorkspacePath
+} from "./live-repo-engine.mjs";
 
 export const PERSONAS = [
   {
@@ -1418,6 +1423,51 @@ export function ensureDebriefEnriched(debrief, state = {}) {
   };
   enriched.ste100Metrics = computeSte100Metrics(enriched);
   return enriched;
+}
+
+/**
+ * Attach a freshly computed git-hash freshness lock to a debrief object
+ * (Story 9.2, FR-9).
+ *
+ * Reads paths from debrief.touchedFiles (objects with a path, or bare strings),
+ * drops .zcode/ prefixes and unresolvable paths, hashes the files and HEAD via
+ * captureFreshnessLock, and returns a new debrief with `freshness`.
+ * If captureFreshnessLock yields null, returns the debrief unchanged.
+ *
+ * @param {string} workspaceRoot
+ * @param {object} debrief
+ * @returns {object}
+ */
+// Shared touchedFiles → watchable-paths filter so freshness locks and panel
+// state always agree. The .zcode exclusion compares case-insensitively so a
+// Windows-style ".Zcode/..." spelling can never sneak runtime state into a
+// lock and flip spurious stale on every session save.
+function collectWatchablePaths(workspaceRoot, touched) {
+  const paths = [];
+  const list = Array.isArray(touched) ? touched : [];
+  for (const item of list) {
+    const rawPath = typeof item === "string" ? item : (typeof item?.path === "string" ? item.path : null);
+    if (!rawPath) continue;
+    const target = resolveWorkspacePath(workspaceRoot, rawPath);
+    if (!target) continue;
+    const relLower = target.rel.toLowerCase();
+    if (relLower === ".zcode" || relLower.startsWith(".zcode/")) continue;
+    paths.push(target.rel);
+  }
+  return paths;
+}
+
+export function withFreshnessLock(workspaceRoot, debrief) {
+  if (!debrief || typeof debrief !== "object") return debrief;
+  const validPaths = collectWatchablePaths(workspaceRoot, debrief.touchedFiles);
+  const lock = captureFreshnessLock(workspaceRoot, validPaths);
+  if (lock === null) {
+    return debrief;
+  }
+  return {
+    ...debrief,
+    freshness: lock
+  };
 }
 
 // ============================================================================
@@ -3654,6 +3704,85 @@ export function buildFullPanelState(workspaceRoot) {
     state.currentDebrief || createWelcomeDebrief(basename(workspaceRoot), state.activePersona),
     state
   );
+  const rawHistory = (state.history || []).slice(0, 15).map((h) => ensureDebriefEnriched(h, state));
+
+  const allDebriefs = [currentDebrief, ...rawHistory];
+  const batchCheckedAt = new Date().toISOString();
+
+  // Determine which debriefs have locks or need unlocked status
+  const planList = allDebriefs.map((d) => {
+    if (d.freshness && typeof d.freshness === "object" && typeof d.freshness.lock === "string") {
+      return { type: "lock", lock: d.freshness };
+    }
+    const watchedPaths = collectWatchablePaths(workspaceRoot, d?.touchedFiles);
+    if (watchedPaths.length === 0) {
+      return { type: "empty" };
+    }
+    return { type: "unlocked" };
+  });
+
+  const locksToAssess = [];
+  const assessIndices = [];
+  planList.forEach((item, idx) => {
+    if (item.type === "lock") {
+      locksToAssess.push(item.lock);
+      assessIndices.push(idx);
+    } else if (item.type === "empty") {
+      locksToAssess.push({ lock: "empty", headSha: null, files: {}, lockedAt: null });
+      assessIndices.push(idx);
+    }
+  });
+
+  const { results: assessedResults, headSha: assessedHeadSha } = assessFreshnessLocks(
+    workspaceRoot,
+    locksToAssess,
+    { checkedAt: batchCheckedAt }
+  );
+  const batchHeadSha = assessedHeadSha || null;
+
+  const assessedSurfaces = new Array(allDebriefs.length);
+  assessIndices.forEach((surfaceIdx, i) => {
+    assessedSurfaces[surfaceIdx] = assessedResults[i];
+  });
+
+  planList.forEach((item, idx) => {
+    if (item.type === "unlocked") {
+      assessedSurfaces[idx] = {
+        lock: null,
+        headSha: null,
+        files: {},
+        lockedAt: null,
+        status: "degraded",
+        stale: true,
+        currentLock: null,
+        currentHeadSha: null,
+        headChanged: false,
+        changed: [],
+        unchanged: [],
+        checkedAt: batchCheckedAt,
+        reason: "unlocked"
+      };
+    }
+  });
+
+  const currentDebriefFreshness = assessedSurfaces[0];
+  const historyFreshness = assessedSurfaces.slice(1);
+
+  currentDebrief.freshness = currentDebriefFreshness;
+  rawHistory.forEach((h, i) => {
+    h.freshness = historyFreshness[i];
+  });
+
+  const freshness = {
+    status: currentDebriefFreshness.status,
+    stale: currentDebriefFreshness.stale,
+    checkedAt: batchCheckedAt,
+    headSha: batchHeadSha,
+    surfaces: {
+      currentDebrief: currentDebriefFreshness,
+      history: historyFreshness
+    }
+  };
 
   return {
     projectName: state.projectName || basename(workspaceRoot),
@@ -3674,9 +3803,10 @@ export function buildFullPanelState(workspaceRoot) {
     installedVisualPlugins,
     lastUserPrompt: state.lastUserPrompt || "",
     lastAssistantMessage: state.lastAssistantMessage || "",
+    freshness,
     currentDebrief,
     plainTextScript: buildPlainTextScript(currentDebrief.explainerScenes || []),
-    history: (state.history || []).slice(0, 15).map((h) => ensureDebriefEnriched(h, state)),
+    history: rawHistory,
     confirmedLessons: state.confirmedLessons || [],
     zcodeMemory: memInfo,
     updatedAt: state.updatedAt

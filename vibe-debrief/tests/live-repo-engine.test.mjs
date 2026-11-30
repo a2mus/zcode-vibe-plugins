@@ -1,13 +1,26 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 
 import {
+  assessFreshnessLocks,
   batchGetBlobShas,
   buildChangeTimeline,
+  captureFreshnessLock,
   classifyProjectType,
   computeFreshnessLock,
   detectFileChanges,
@@ -16,10 +29,13 @@ import {
   getGitDiff,
   getGitStatus,
   getFileBlobSha,
+  parsePorcelain,
   readLiveFile,
+  resolveWorkspacePath,
   scanImportGraph
 } from "../scripts/live-repo-engine.mjs";
-import { createTempWorkspace, withEnv } from "./helpers.mjs";
+import { extractLitBlobShas } from "../scripts/anti-rot-engine.mjs";
+import { createTempWorkspace, createTempGitWorkspace, ISOLATED_GIT_ENV, withEnv } from "./helpers.mjs";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -41,61 +57,38 @@ const gitAvailable = (() => {
 })();
 const needsGit = gitAvailable ? false : "git binary is not available";
 
-const ISOLATED_GIT_ENV = {
-  // Ignore the developer's global/system config so identity and hooks cannot
-  // leak into (or break) the temp repos these tests create.
-  GIT_CONFIG_GLOBAL: join(tmpdir(), "vibe-debrief-missing-gitconfig"),
-  GIT_CONFIG_SYSTEM: join(tmpdir(), "vibe-debrief-missing-gitconfig"),
-  GIT_TERMINAL_PROMPT: "0"
-};
+const GIT_STATUS_CODE_RE = /^(?:[ MTADRCU][ MTADRCU]|\?\?)$/;
 
-function runGit(cwd, args, env = {}) {
-  return spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    windowsHide: true,
-    env: { ...process.env, ...ISOLATED_GIT_ENV, ...env }
-  });
-}
-
-/**
- * Create a disposable git workspace with a fixed identity and deterministic
- * commit dates. Returns the same shape as createTempWorkspace plus `git()`.
- */
-function createTempGitWorkspace({ prefix = "vibe-debrief-repo-", files = {}, commit = true } = {}) {
-  const root = mkdtempSync(join(tmpdir(), prefix));
-  const workspace = {
-    root,
-    write(relativePath, content = "") {
-      const target = join(root, relativePath);
-      mkdirSync(join(target, ".."), { recursive: true });
-      writeFileSync(target, content, "utf8");
-      return target;
-    },
-    git(args, env = {}) {
-      return runGit(root, args, env);
-    },
-    cleanup() {
-      rmSync(root, { recursive: true, force: true });
+function assertNoPhantomEntries(root, files) {
+  assert.ok(Array.isArray(files), "files must be an array");
+  for (const entry of files) {
+    assert.ok(
+      GIT_STATUS_CODE_RE.test(entry.xy),
+      `xy code must match whitelist, got: ${JSON.stringify(entry.xy)}`
+    );
+    assert.equal(typeof entry.relPath, "string");
+    assert.ok(
+      entry.relPath.length > 0 && !entry.relPath.includes("\0"),
+      `relPath must be non-empty and NUL-free: ${JSON.stringify(entry.relPath)}`
+    );
+    const isRenameOrCopy =
+      entry.xy[0] === "R" || entry.xy[0] === "C" || entry.xy[1] === "R" || entry.xy[1] === "C";
+    if (isRenameOrCopy) {
+      assert.equal(typeof entry.origPath, "string", `origPath must be present for rename/copy ${entry.xy}`);
+      assert.ok(
+        entry.origPath.length > 0 && !entry.origPath.includes("\0"),
+        `origPath must be non-empty and NUL-free: ${JSON.stringify(entry.origPath)}`
+      );
+    } else {
+      assert.equal(entry.origPath, undefined, `unexpected origPath for non-rename/copy ${entry.xy}`);
     }
-  };
-  const init = workspace.git(["init", "-q", "-b", "main"]);
-  assert.equal(init.status, 0, `git init failed: ${init.stderr}`);
-  assert.equal(workspace.git(["config", "user.email", "tests@vibe-debrief.local"]).status, 0);
-  assert.equal(workspace.git(["config", "user.name", "Vibe Debrief Tests"]).status, 0);
-  for (const [relativePath, content] of Object.entries(files)) {
-    workspace.write(relativePath, content);
+    if (!entry.xy.includes("D")) {
+      assert.ok(
+        existsSync(join(root, entry.relPath)),
+        `non-deleted path must exist on disk: ${entry.relPath}`
+      );
+    }
   }
-  if (commit) {
-    const stamp = "2026-01-05T10:00:00+00:00";
-    assert.equal(workspace.git(["add", "-A"]).status, 0);
-    const result = workspace.git(["commit", "-qm", "initial commit"], {
-      GIT_AUTHOR_DATE: stamp,
-      GIT_COMMITTER_DATE: stamp
-    });
-    assert.equal(result.status, 0, `git commit failed: ${result.stderr}`);
-  }
-  return workspace;
 }
 
 // ---------------------------------------------------------------------------
@@ -148,13 +141,13 @@ describe("live-repo-engine getGitStatus", () => {
     }
   });
 
-  it("keeps an unborn repository usable and falls back to the HEAD label", { skip: needsGit }, () => {
-    const repo = createTempGitWorkspace({ commit: false });
+  it("reports the real branch name for an unborn repository", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ branch: "feature/unborn", commit: false });
     try {
       repo.write("only.txt", "content\n");
       const status = getGitStatus(repo.root);
       assert.notEqual(status, null, "an unborn repository must still report status");
-      assert.equal(status.branch, "HEAD", "unborn HEAD has no branch name yet");
+      assert.equal(status.branch, "feature/unborn", "unborn HEAD must report its real branch name");
       assert.deepEqual(status.files.map((entry) => entry.relPath), ["only.txt"]);
       assert.equal(status.ahead, 0);
       assert.equal(status.behind, 0);
@@ -184,16 +177,7 @@ describe("live-repo-engine getGitStatus", () => {
     }
   });
 
-  it("TODO: maps a staged rename to the new path without emitting a phantom entry", {
-    skip: needsGit,
-    // parsePorcelain assumes "R  orig\0new" but `git status --porcelain=v1 -z`
-    // emits "R  new\0orig", so relPath/origPath are swapped and the original
-    // path chunk is then re-parsed as a garbage entry.
-    // Review finding: "Live repo engine ... parsePorcelain gets the rename
-    // order backwards" (scripts/live-repo-engine.mjs:83-103). Reproduced on
-    // win32 with git 2.56: raw porcelain "R  new.txt\0old.txt\0" parsed as
-    // [{xy:"R ",relPath:"old.txt",origPath:"new.txt"},{xy:"ol",relPath:".txt"}].
-  }, () => {
+  it("maps a staged rename to one entry with the new path first and no phantom entry", { skip: needsGit }, () => {
     const repo = createTempGitWorkspace({ files: { "old.txt": "1\n" } });
     try {
       repo.write("new.txt", "1\n");
@@ -203,8 +187,224 @@ describe("live-repo-engine getGitStatus", () => {
       assert.equal(files.length, 1, `expected one rename entry, got ${JSON.stringify(files)}`);
       assert.equal(files[0].relPath, "new.txt");
       assert.equal(files[0].origPath, "old.txt");
+      assertNoPhantomEntries(repo.root, files);
     } finally {
       repo.cleanup();
+    }
+  });
+
+  it("parses renames and copies with spaces, leading spaces and non-ASCII names as single verbatim entries", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({
+      files: {
+        "my old name.txt": "content 1\n",
+        " lead.txt": "content 2\n",
+        "héllo-日本語.txt": "content 3\n"
+      }
+    });
+    try {
+      assert.equal(repo.git(["mv", "my old name.txt", "my new name.txt"]).status, 0);
+      assert.equal(repo.git(["mv", " lead.txt", " lead rename.txt"]).status, 0);
+      assert.equal(repo.git(["mv", "héllo-日本語.txt", "héllo-日本語-new.txt"]).status, 0);
+      repo.write("sp ace & x.txt", "untracked 1\n");
+      repo.write("ünïcödé untracked.txt", "untracked 2\n");
+
+      const status = getGitStatus(repo.root);
+      assert.notEqual(status, null);
+      assert.equal(status.errorCode, null);
+      assert.equal(status.files.length, 5);
+
+      const rename1 = status.files.find((f) => f.relPath === "my new name.txt");
+      assert.ok(rename1);
+      assert.equal(rename1.origPath, "my old name.txt");
+      assert.equal(rename1.xy, "R ");
+
+      const rename2 = status.files.find((f) => f.relPath === " lead rename.txt");
+      assert.ok(rename2);
+      assert.equal(rename2.origPath, " lead.txt");
+      assert.equal(rename2.xy, "R ");
+
+      const rename3 = status.files.find((f) => f.relPath === "héllo-日本語-new.txt");
+      assert.ok(rename3);
+      assert.equal(rename3.origPath, "héllo-日本語.txt");
+      assert.equal(rename3.xy, "R ");
+
+      const untracked1 = status.files.find((f) => f.relPath === "sp ace & x.txt");
+      assert.ok(untracked1);
+      assert.equal(untracked1.xy, "??");
+
+      const untracked2 = status.files.find((f) => f.relPath === "ünïcödé untracked.txt");
+      assert.ok(untracked2);
+      assert.equal(untracked2.xy, "??");
+
+      assertNoPhantomEntries(repo.root, status.files);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("never re-emits a rename or copy origin as an entry, even when it looks like a status record", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({
+      files: {
+        "M  x": "content 1\n",
+        "UU y": "content 2\n"
+      }
+    });
+    try {
+      assert.equal(repo.git(["mv", "M  x", "x_renamed.txt"]).status, 0);
+      assert.equal(repo.git(["mv", "UU y", "y_renamed.txt"]).status, 0);
+
+      const status = getGitStatus(repo.root);
+      assert.notEqual(status, null);
+      assert.equal(status.errorCode, null);
+      assert.equal(status.files.length, 2);
+
+      const xEntry = status.files.find((f) => f.relPath === "x_renamed.txt");
+      assert.ok(xEntry);
+      assert.equal(xEntry.origPath, "M  x");
+      assert.equal(xEntry.xy, "R ");
+
+      const yEntry = status.files.find((f) => f.relPath === "y_renamed.txt");
+      assert.ok(yEntry);
+      assert.equal(yEntry.origPath, "UU y");
+      assert.equal(yEntry.xy, "R ");
+
+      assert.equal(status.files.some((f) => f.xy === "M " || f.xy === "UU"), false);
+      assertNoPhantomEntries(repo.root, status.files);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("consumes staged-copy, worktree-side rename and worktree-side copy records", { skip: needsGit }, () => {
+    // 1. Staged copy
+    const repoCopy = createTempGitWorkspace({ files: { "orig.txt": "copy content\n" } });
+    try {
+      assert.equal(repoCopy.git(["config", "status.renames", "copies"]).status, 0);
+      repoCopy.write("copy.txt", "copy content\n");
+      repoCopy.write("orig.txt", "copy content modified\n");
+      assert.equal(repoCopy.git(["add", "orig.txt", "copy.txt"]).status, 0);
+
+      const copyStatus = getGitStatus(repoCopy.root);
+      assert.notEqual(copyStatus, null);
+      const copyEntry = copyStatus.files.find((f) => f.relPath === "copy.txt");
+      assert.ok(copyEntry, "staged copy must be surfaced");
+      assert.equal(copyEntry.xy, "C ");
+      assert.equal(copyEntry.origPath, "orig.txt");
+      assertNoPhantomEntries(repoCopy.root, copyStatus.files);
+    } finally {
+      repoCopy.cleanup();
+    }
+
+    // 2. Worktree-side rename
+    const repoWorktreeRename = createTempGitWorkspace({ files: { "old.txt": "rename content\n" } });
+    try {
+      rmSync(join(repoWorktreeRename.root, "old.txt"));
+      repoWorktreeRename.write("new.txt", "rename content\n");
+      assert.equal(repoWorktreeRename.git(["add", "-N", "new.txt"]).status, 0);
+
+      const wtStatus = getGitStatus(repoWorktreeRename.root);
+      assert.notEqual(wtStatus, null);
+      const wtEntry = wtStatus.files.find((f) => f.relPath === "new.txt");
+      assert.ok(wtEntry, "worktree-side rename must be surfaced");
+      assert.equal(wtEntry.xy, " R");
+      assert.equal(wtEntry.origPath, "old.txt");
+      assertNoPhantomEntries(repoWorktreeRename.root, wtStatus.files);
+    } finally {
+      repoWorktreeRename.cleanup();
+    }
+
+    // 3. Worktree-side copy
+    const repoWorktreeCopy = createTempGitWorkspace({ files: { "orig.txt": "base content\n" } });
+    try {
+      assert.equal(repoWorktreeCopy.git(["config", "status.renames", "copies"]).status, 0);
+      repoWorktreeCopy.write("copy.txt", "base content\n");
+      assert.equal(repoWorktreeCopy.git(["add", "-N", "copy.txt"]).status, 0);
+      repoWorktreeCopy.write("orig.txt", "base content edited\n");
+
+      const wtCopyStatus = getGitStatus(repoWorktreeCopy.root);
+      assert.notEqual(wtCopyStatus, null);
+      const wtCopyEntry = wtCopyStatus.files.find((f) => f.relPath === "copy.txt");
+      assert.ok(wtCopyEntry, "worktree-side copy must be surfaced");
+      assert.equal(wtCopyEntry.xy, " C");
+      assert.equal(wtCopyEntry.origPath, "orig.txt");
+      assertNoPhantomEntries(repoWorktreeCopy.root, wtCopyStatus.files);
+    } finally {
+      repoWorktreeCopy.cleanup();
+    }
+  });
+
+  it("reports HEAD for a detached HEAD and keeps ahead/behind against the upstream", { skip: needsGit }, () => {
+    const upstreamRepo = createTempGitWorkspace({
+      files: { "shared.txt": "v1\n" }
+    });
+    const localRepo = createTempGitWorkspace({ commit: false });
+    try {
+      assert.equal(localRepo.git(["remote", "add", "origin", upstreamRepo.root]).status, 0);
+      assert.equal(localRepo.git(["fetch", "origin"]).status, 0);
+      assert.equal(localRepo.git(["checkout", "-B", "main", "origin/main"]).status, 0);
+
+      // In sync: ahead 0, behind 0
+      let status = getGitStatus(localRepo.root);
+      assert.notEqual(status, null);
+      assert.equal(status.branch, "main");
+      assert.equal(status.ahead, 0);
+      assert.equal(status.behind, 0);
+
+      // Ahead by 1
+      localRepo.write("shared.txt", "v2 local\n");
+      assert.equal(localRepo.git(["commit", "-am", "local ahead"]).status, 0);
+      status = getGitStatus(localRepo.root);
+      assert.equal(status.ahead, 1);
+      assert.equal(status.behind, 0);
+
+      // Upstream adds another commit, local resets behind
+      upstreamRepo.write("shared.txt", "v2 remote\n");
+      assert.equal(upstreamRepo.git(["commit", "-am", "remote ahead"]).status, 0);
+      assert.equal(localRepo.git(["fetch", "origin"]).status, 0);
+      assert.equal(localRepo.git(["reset", "--hard", "origin/main~1"]).status, 0);
+      status = getGitStatus(localRepo.root);
+      assert.equal(status.ahead, 0);
+      assert.equal(status.behind, 1);
+
+      // Detached HEAD
+      assert.equal(localRepo.git(["checkout", "--detach", "-q", "HEAD"]).status, 0);
+      status = getGitStatus(localRepo.root);
+      assert.equal(status.branch, "HEAD");
+      assert.equal(status.ahead, 0);
+      assert.equal(status.behind, 0);
+    } finally {
+      upstreamRepo.cleanup();
+      localRepo.cleanup();
+    }
+  });
+
+  it("distinguishes an output-buffer overflow from a non-repository", async () => {
+    if (needsGit) return;
+    const repo = createTempGitWorkspace({ commit: false });
+    const nogit = createTempWorkspace({ prefix: "vibe-debrief-nogit-" });
+    try {
+      repo.write("file1.txt", "1\n");
+      repo.write("file2.txt", "2\n");
+      repo.write("file3.txt", "3\n");
+
+      // In real repository with small maxBuffer (16 bytes): status output overflows
+      const overflowStatus = getGitStatus(repo.root, { maxBuffer: 16 });
+      assert.notEqual(overflowStatus, null, "overflow status must not return null");
+      assert.equal(overflowStatus.errorCode, "ENOBUFS");
+      assert.equal(overflowStatus.porcelain, null);
+      assert.equal(overflowStatus.files, null);
+      assert.equal(overflowStatus.branch, "main");
+      assert.equal(overflowStatus.ahead, 0);
+      assert.equal(overflowStatus.behind, 0);
+
+      // In non-repository with default and small maxBuffer: returns null
+      await withEnv({ GIT_CEILING_DIRECTORIES: tmpdir() }, () => {
+        assert.equal(getGitStatus(nogit.root), null);
+        assert.equal(getGitStatus(nogit.root, { maxBuffer: 16 }), null);
+      });
+    } finally {
+      repo.cleanup();
+      nogit.cleanup();
     }
   });
 
@@ -218,6 +418,20 @@ describe("live-repo-engine getGitStatus", () => {
     } finally {
       repo.cleanup();
     }
+  });
+
+  it("parsePorcelain ignores empty, misaligned and truncated streams", () => {
+    assert.deepEqual(parsePorcelain(""), []);
+    assert.deepEqual(parsePorcelain(null), []);
+    assert.deepEqual(parsePorcelain(undefined), []);
+    assert.deepEqual(parsePorcelain("foo"), []);
+    assert.deepEqual(parsePorcelain("M"), []);
+    assert.deepEqual(parsePorcelain("M  "), []);
+    assert.deepEqual(parsePorcelain("XX file.txt\0"), []);
+    assert.deepEqual(parsePorcelain("R  new.txt"), []);
+    assert.deepEqual(parsePorcelain("R  new.txt\0"), []);
+    assert.deepEqual(parsePorcelain("M  file.txt"), [{ xy: "M ", relPath: "file.txt" }]);
+    assert.deepEqual(parsePorcelain("M  file.txt\0"), [{ xy: "M ", relPath: "file.txt" }]);
   });
 });
 
@@ -278,45 +492,167 @@ describe("live-repo-engine getGitDiff", () => {
     }
   });
 
-  it("TODO: rejects an option-like baseRef instead of letting git write a file", {
-    // getGitDiff pushes baseRef with no `--` separator and no leading-dash
-    // check, so `--output=<file>` reaches git as an option.
-    // Review finding: "getGitDiff passes the caller-supplied baseRef straight
-    // to git with no `--` separator" (scripts/live-repo-engine.mjs:150-157).
-    // Reproduced on win32: getGitDiff(root,{baseRef:"--output=inject.txt"})
-    // returned {files:[],raw:""} and created <root>/inject.txt.
-    skip: needsGit,
-  }, () => {
+  it("rejects an option-like baseRef before git runs and creates no file", { skip: needsGit }, () => {
     const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
     try {
       repo.write("a.txt", "one\ntwo\n");
-      getGitDiff(repo.root, { baseRef: "--output=injected-diff.txt" });
+      const before = readdirSync(repo.root).sort();
+      for (const baseRef of ["--output=injected-diff.txt", "--output", "-o"]) {
+        for (const staged of [false, true]) {
+          const result = getGitDiff(repo.root, { baseRef, staged });
+          assert.equal(
+            result,
+            null,
+            `baseRef ${JSON.stringify(baseRef)} (staged: ${staged}) must be rejected with null`
+          );
+        }
+      }
       assert.equal(
         existsSync(join(repo.root, "injected-diff.txt")),
         false,
         "an option-like ref must never create a file in the workspace"
+      );
+      assert.deepEqual(
+        readdirSync(repo.root).sort(),
+        before,
+        "no option-like variant may create any new file in the workspace root"
       );
     } finally {
       repo.cleanup();
     }
   });
 
-  it("TODO: reports a renamed path once, as a usable workspace-relative path", {
-    skip: needsGit,
-    // `--numstat --raw` without `-z` emits both a raw rename line (3 tab
-    // fields) and a numstat "old => new" line, and both pass the parser's
-    // 3-field check, so renames arrive twice with unusable path text.
-    // Review finding: "getGitDiff runs --numstat --raw together ... the raw
-    // line is pushed as a bogus numstat entry"
-    // (scripts/live-repo-engine.mjs:150-172). Reproduced on win32: files
-    // contained {path:"src/c.mjs"} and {path:"src/{b.mjs => c.mjs}"}.
-  }, () => {
+  it("reports a staged rename once with old and new paths and real counts", { skip: needsGit }, () => {
+    // Four committed lines plus one appended line keep similarity at >= 50%
+    // so default rename detection still fires; a 1-line file would fall
+    // below the threshold and arrive as delete+add.
+    const repo = createTempGitWorkspace({ files: { "src/b.txt": "l1\nl2\nl3\nl4\n" } });
+    try {
+      assert.equal(repo.git(["mv", "src/b.txt", "src/c.txt"]).status, 0);
+      repo.write("src/c.txt", "l1\nl2\nl3\nl4\nl5\n");
+      assert.equal(repo.git(["add", "-A"]).status, 0);
+      const diff = getGitDiff(repo.root, { staged: true });
+      const paths = diff.files.map((entry) => entry.path);
+      assert.deepEqual(paths, ["src/c.txt"], `expected one clean rename entry, got ${JSON.stringify(paths)}`);
+      assert.equal(diff.files.length, 1);
+      assert.equal(diff.files[0].origPath, "src/b.txt");
+      assert.equal(diff.files[0].added, 1);
+      assert.equal(diff.files[0].deleted, 0);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("reports a pure rename with zero counts and both paths", { skip: needsGit }, () => {
     const repo = createTempGitWorkspace({ files: { "src/b.txt": "same\n" } });
     try {
       assert.equal(repo.git(["mv", "src/b.txt", "src/c.txt"]).status, 0);
       const diff = getGitDiff(repo.root, { staged: true });
-      const paths = diff.files.map((entry) => entry.path);
-      assert.deepEqual(paths, ["src/c.txt"], `expected one clean rename entry, got ${JSON.stringify(paths)}`);
+      assert.deepEqual(
+        diff.files,
+        [{ added: 0, deleted: 0, path: "src/c.txt", origPath: "src/b.txt" }]
+      );
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("round-trips non-ASCII rename paths unquoted in files and raw", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "héllo-日本語.txt": "same\n" } });
+    try {
+      assert.equal(repo.git(["mv", "héllo-日本語.txt", "héllo-日本語-new.txt"]).status, 0);
+      const diff = getGitDiff(repo.root, { staged: true });
+      assert.equal(diff.files.length, 1, JSON.stringify(diff.files));
+      assert.equal(diff.files[0].path, "héllo-日本語-new.txt");
+      assert.equal(diff.files[0].origPath, "héllo-日本語.txt");
+      assert.ok(
+        diff.raw.includes("héllo-日本語.txt"),
+        `raw must carry the literal old path, got ${JSON.stringify(diff.raw)}`
+      );
+      assert.ok(
+        diff.raw.includes("héllo-日本語-new.txt"),
+        `raw must carry the literal new path, got ${JSON.stringify(diff.raw)}`
+      );
+      assert.equal(
+        diff.raw.includes("\\3"),
+        false,
+        `raw must never octal-quote non-ASCII paths, got ${JSON.stringify(diff.raw)}`
+      );
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("reports binary changes with zero counts", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "bin.dat": "\u0000\u0001\u0002" } });
+    try {
+      repo.write("bin.dat", "\u0000\u0001\u0002\u0003");
+      assert.equal(repo.git(["add", "bin.dat"]).status, 0);
+      const diff = getGitDiff(repo.root, { staged: true });
+      assert.equal(diff.files.length, 1, JSON.stringify(diff.files));
+      assert.deepEqual(diff.files[0], { added: 0, deleted: 0, path: "bin.dat" });
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("preserves embedded tabs in paths", {
+    skip: process.platform === "win32"
+      // Win32 refuses control characters (including 0x09) in filenames, so
+      // neither plain nor \\?\-prefixed writeFileSync can create the fixture;
+      // the parser branch it exercises is platform-independent.
+      ? "Windows forbids tab characters in filenames, so the fixture cannot exist"
+      : false,
+  }, () => {
+    const repo = createTempGitWorkspace({ files: { "tab\tname.txt": "one\n" } });
+    try {
+      repo.write("tab\tname.txt", "one\ntwo\n");
+      assert.equal(repo.git(["add", "tab\tname.txt"]).status, 0);
+      const diff = getGitDiff(repo.root, { staged: true });
+      assert.equal(diff.files.length, 1, JSON.stringify(diff.files));
+      assert.equal(diff.files[0].path, "tab\tname.txt");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("reports a detected copy once with origPath", { skip: needsGit }, () => {
+    // A copy is only detected when its source is modified in the same diff:
+    // the new file matches the committed source byte-for-byte while the
+    // source itself carries a staged edit.
+    const repo = createTempGitWorkspace({ files: { "src/orig.txt": "l1\nl2\nl3\nl4\n" } });
+    try {
+      repo.write("src/orig.txt", "l1\nl2\nl3\nl4\nl5\n");
+      repo.write("src/copy.txt", "l1\nl2\nl3\nl4\n");
+      assert.equal(repo.git(["config", "diff.renames", "copies"]).status, 0);
+      assert.equal(repo.git(["add", "-A"]).status, 0);
+      const diff = getGitDiff(repo.root, { staged: true });
+      assert.deepEqual(
+        diff.files.find((entry) => entry.path === "src/copy.txt"),
+        { added: 0, deleted: 0, path: "src/copy.txt", origPath: "src/orig.txt" }
+      );
+      const sourceEdit = diff.files.find((entry) => entry.path === "src/orig.txt");
+      assert.ok(sourceEdit, `source edit entry missing: ${JSON.stringify(diff.files)}`);
+      assert.equal(sourceEdit.added, 1);
+      assert.equal(sourceEdit.deleted, 0);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("returns null for a staged diff in an unborn repository (documented)", { skip: needsGit }, () => {
+    // Documented convention: an unborn HEAD has no diff baseline, so both the
+    // default and the staged comparison return null (staged adds remain
+    // visible via getGitStatus).
+    const repo = createTempGitWorkspace({
+      prefix: "vibe-debrief-repo-unborn-staged-",
+      files: { "a.txt": "one\n" },
+      commit: false
+    });
+    try {
+      assert.equal(repo.git(["add", "-A"]).status, 0);
+      assert.equal(getGitDiff(repo.root, { staged: true }), null);
+      assert.equal(getGitDiff(repo.root), null);
     } finally {
       repo.cleanup();
     }
@@ -376,50 +712,84 @@ describe("live-repo-engine blob SHAs and file reads", () => {
     }
   });
 
-  it("never throws for a leading-dash path and never reads outside the workspace", () => {
+  it("strictly refuses leading-dash paths on every path-taking export", () => {
+    // Story 8.1 containment: "-dash.txt", "./-dash.txt" and
+    // "--output=injected.txt" are refused by resolveWorkspacePath before any
+    // disk probe or git spawn, and `git hash-object` still receives `--`.
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-dash-",
       files: { "-dash.txt": "dash\n" }
     });
     try {
-      const sha = getFileBlobSha(workspace.root, "-dash.txt");
-      assert.ok(sha === null || HEX_SHA.test(sha), `sha must be null or a hex digest, got ${sha}`);
+      for (const hostile of ["-dash.txt", "./-dash.txt", "--output=injected.txt"]) {
+        assert.equal(getFileBlobSha(workspace.root, hostile), null, `${hostile} must hash to null`);
+        assert.deepEqual(
+          readLiveFile(workspace.root, hostile),
+          { content: null, blobSha: null, exists: false },
+          `${hostile} must not be read`
+        );
+        assert.deepEqual(extractFileSymbols(workspace.root, hostile), {
+          exports: [],
+          imports: [],
+          functions: [],
+          classes: []
+        });
+        assert.equal(batchGetBlobShas(workspace.root, [hostile]).size, 0, `${hostile} must be omitted`);
+        assert.equal(resolveWorkspacePath(workspace.root, hostile), null, `${hostile} must be refused`);
+      }
       assert.equal(existsSync(join(workspace.root, "injected.txt")), false, "no file may be created by git options");
+      // The dash-prefixed file exists on disk yet is still refused (option
+      // injection risk outranks "the file is right there").
+      assert.equal(existsSync(join(workspace.root, "-dash.txt")), true);
     } finally {
       workspace.cleanup();
     }
   });
 
-  it("TODO: resolves a workspace-relative path that contains spaces", {
-    // runGit joins argv with spaces and hands the string to execSync, so
-    // "sp ace.txt" is split into two arguments, git fails, and the catch
-    // returns null. The sibling runGitFull (spawnSync + argv array) is safe.
-    // Review finding: "runGit builds a shell command by joining args with
-    // spaces" (scripts/live-repo-engine.mjs:35-48; getFileBlobSha:185-190).
-    // Reproduced on win32 with git 2.56: getFileBlobSha(root,"sp ace.txt")
-    // -> null while `git hash-object -- "sp ace.txt"` -> a valid SHA.
-  }, () => {
+  it("resolves workspace-relative paths that contain spaces and shell metacharacters", () => {
+    // Regression guard for Story 8.1 (R1): the old runGit joined argv with
+    // spaces into an execSync shell string, so "sp ace.txt" was split and
+    // "&" backgrounded a process. spawnSync argument vectors pass names
+    // verbatim: a git 2.56/win32 reproduction returned null before the fix
+    // while `git hash-object -- "sp ace.txt"` returned a valid SHA.
+    // Both files hash identically because their content is identical: the
+    // blob SHA of "hello\n" is ce013625030ba8dba906f756967f9e9ca394464a.
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-space-",
-      files: { "sp ace.txt": "hello\n" }
+      files: { "sp ace.txt": "hello\n", "sp ace & x.txt": "hello\n" }
     });
+    const HELLO_SHA = "ce013625030ba8dba906f756967f9e9ca394464a";
     try {
-      assert.equal(getFileBlobSha(workspace.root, "sp ace.txt"), "ce013625030ba8dba906f756967f9e9ca394464a");
-      assert.equal(readLiveFile(workspace.root, "sp ace.txt").blobSha, "ce013625030ba8dba906f756967f9e9ca394464a");
+      assert.equal(getFileBlobSha(workspace.root, "sp ace.txt"), HELLO_SHA);
+      assert.equal(readLiveFile(workspace.root, "sp ace.txt").blobSha, HELLO_SHA);
+      assert.equal(getFileBlobSha(workspace.root, "sp ace & x.txt"), HELLO_SHA);
+      const read = readLiveFile(workspace.root, "sp ace & x.txt");
+      assert.equal(read.exists, true);
+      assert.equal(read.content, "hello\n");
+      assert.equal(read.blobSha, HELLO_SHA);
+      assert.equal(batchGetBlobShas(workspace.root, ["sp ace & x.txt"]).get("sp ace & x.txt"), HELLO_SHA);
+      // Parity with a direct plumbing call: `git hash-object -- 'sp ace & x.txt'`
+      // (spawned with an argv vector, so the engine and git see the same name).
+      if (gitAvailable) {
+        const direct = spawnSync("git", ["hash-object", "--", "sp ace & x.txt"], {
+          cwd: workspace.root,
+          encoding: "utf8",
+          windowsHide: true,
+          env: { ...process.env, ...ISOLATED_GIT_ENV }
+        });
+        assert.equal(direct.status, 0, direct.stderr);
+        assert.equal(getFileBlobSha(workspace.root, "sp ace & x.txt"), direct.stdout.trim());
+      }
     } finally {
       workspace.cleanup();
     }
   });
 
-  it("TODO: refuses to hash a path that escapes the workspace root", {
-    // getFileBlobSha/readLiveFile call resolve(workspaceRoot, relPath) with no
-    // containment check, so absolute, drive-letter and `..` paths are probed
-    // and hashed. mcp-server.mjs:1266/:1286 forwards args.filePath directly.
-    // Review finding: "readLiveFile and getFileBlobSha only call resolve(...)
-    // with no containment check" (scripts/live-repo-engine.mjs:185-190,
-    // 196-208, 421-423). Reproduced on win32: getFileBlobSha(root,
-    // "../outside-probe.txt") returned a SHA for a file outside the root.
-  }, () => {
+  it("refuses to hash or read a path that escapes the workspace root", () => {
+    // Story 8.1 containment (R7): before the fix, getFileBlobSha/readLiveFile
+    // called resolve(workspaceRoot, relPath) with no check and happily hashed
+    // files outside the root (win32 reproduction: "../outside-probe.txt"
+    // returned a SHA). mcp-server.mjs forwards args.filePath to these exports.
     const parent = mkdtempSync(join(tmpdir(), "vibe-debrief-outer-"));
     const workspace = createTempWorkspace({ prefix: "vibe-debrief-inner-", files: {} });
     try {
@@ -429,9 +799,63 @@ describe("live-repo-engine blob SHAs and file reads", () => {
       assert.equal(getFileBlobSha(workspace.root, escaped), null, "a `..` path must not be hashed");
       assert.equal(readLiveFile(workspace.root, escaped).exists, false, "a `..` path must not be read");
       assert.equal(getFileBlobSha(workspace.root, secret), null, "an absolute path must not be hashed");
+      assert.equal(readLiveFile(workspace.root, secret).exists, false, "an absolute path must not be read");
+      assert.equal(getFileBlobSha(workspace.root, "a/../../outside-secret.txt"), null, "nested `..` must be refused");
+      assert.equal(getFileBlobSha(workspace.root, "..\\outside-secret.txt"), null, "backslash `..` must be refused");
+      assert.equal(getFileBlobSha(workspace.root, "/etc/passwd"), null, "a POSIX absolute path must be refused");
     } finally {
       rmSync(parent, { recursive: true, force: true });
       workspace.cleanup();
+    }
+  });
+
+  it("refuses cross-drive and UNC paths without throwing", () => {
+    // Windows-specific containment: drive-letter-relative ("D:x.txt"),
+    // drive-absolute ("D:\\x.txt"), UNC backslash and forward-slash forms.
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-drive-", files: {} });
+    try {
+      for (const hostile of [
+        "D:outside.txt",
+        "D:\\outside.txt",
+        "\\\\server\\share\\file.txt",
+        "//server/share/file.txt"
+      ]) {
+        assert.equal(resolveWorkspacePath(workspace.root, hostile), null, `${hostile} must be refused`);
+        assert.equal(getFileBlobSha(workspace.root, hostile), null, `${hostile} must not be hashed`);
+        assert.equal(readLiveFile(workspace.root, hostile).exists, false, `${hostile} must not be read`);
+      }
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("keeps legitimate dot-prefixed names inside the workspace", () => {
+    // ".." containment must not over-refuse real dot-prefixed files such as
+    // "..foo.txt" (a file whose name starts with two dots).
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-dotfile-",
+      files: { "..foo.txt": "hello\n", "src/..bar.js": "export const b = 1;\n" }
+    });
+    try {
+      assert.deepEqual(resolveWorkspacePath(workspace.root, "..foo.txt"), {
+        rel: "..foo.txt",
+        abs: join(workspace.root, "..foo.txt")
+      });
+      assert.match(getFileBlobSha(workspace.root, "..foo.txt"), HEX_SHA);
+      assert.equal(readLiveFile(workspace.root, "src/..bar.js").exists, true);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("refuses an invalid workspaceRoot instead of throwing", () => {
+    // resolveWorkspacePath guards `typeof workspaceRoot !== "string" || !root`;
+    // before the fix, null/""/undefined roots threw TypeError from resolve().
+    for (const badRoot of [null, undefined, "", 0, {}, []]) {
+      assert.equal(resolveWorkspacePath(badRoot, "a.txt"), null, `root ${String(badRoot)} must be refused`);
+      assert.equal(getFileBlobSha(badRoot, "a.txt"), null);
+      assert.deepEqual(readLiveFile(badRoot, "a.txt"), { content: null, blobSha: null, exists: false });
+      assert.equal(batchGetBlobShas(badRoot, ["a.txt"]).size, 0);
     }
   });
 
@@ -456,25 +880,197 @@ describe("live-repo-engine blob SHAs and file reads", () => {
         result = readLiveFile(workspace.root, "blob.dat");
       });
       assert.equal(result.exists, true);
+      assert.equal(result.content, null, "a NUL byte must never be decoded as UTF-8");
     } finally {
       workspace.cleanup();
     }
   });
 
-  it("TODO: returns a null-content read instead of throwing on a directory", {
-    // readLiveFile guards only with existsSync (true for directories) and then
-    // readFileSync(dir,"utf8") throws EISDIR. extractFileSymbols
-    // (scripts/live-repo-engine.mjs:422) and the scanImportGraph loop (:611)
-    // call it with no catch, so one directory aborts the whole scan.
-    // Review finding: "readLiveFile throws on directories and unreadable
-    // files" (scripts/live-repo-engine.mjs:196-208). Reproduced on win32:
-    // readLiveFile(root,"lib") -> throws EISDIR.
-  }, () => {
+  it("returns null content for a NUL byte in the middle of an otherwise readable file", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-binary-mid-" });
+    try {
+      writeFileSync(workspace.path("mid.js"), Buffer.from("abc\0def", "utf8"));
+      const result = readLiveFile(workspace.root, "mid.js");
+      assert.equal(result.exists, true);
+      assert.equal(result.content, null, "binary detection must scan the whole buffer, not a prefix");
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("returns { content: null, blobSha: null, exists: false } without throwing on a directory", () => {
     const workspace = createTempWorkspace({ prefix: "vibe-debrief-eisdir-", files: { "lib/keep.js": "x\n" } });
     try {
       assert.doesNotThrow(() => readLiveFile(workspace.root, "lib"));
-      assert.equal(readLiveFile(workspace.root, "lib").content, null);
+      assert.deepEqual(readLiveFile(workspace.root, "lib"), { content: null, blobSha: null, exists: false });
+      assert.deepEqual(readLiveFile(workspace.root, "lib/keep.js/.."), {
+        content: null,
+        blobSha: null,
+        exists: false
+      });
     } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("reads a regular UTF-8 file and honors includeSha", () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-read-",
+      files: { "notes.md": "# Notes\n", "lib/keep.js": "x\n" }
+    });
+    try {
+      const withSha = readLiveFile(workspace.root, "notes.md");
+      assert.equal(withSha.content, "# Notes\n");
+      assert.equal(withSha.exists, true);
+      assert.ok(withSha.blobSha === null || HEX_SHA.test(withSha.blobSha), String(withSha.blobSha));
+
+      const withoutSha = readLiveFile(workspace.root, "notes.md", { includeSha: false });
+      assert.deepEqual(withoutSha, { content: "# Notes\n", blobSha: null, exists: true });
+      // Null/primitive option bags must not throw.
+      assert.equal(readLiveFile(workspace.root, "notes.md", null).content, "# Notes\n");
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("returns null content for oversized files without decoding them", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-oversized-" });
+    try {
+      writeFileSync(workspace.path("default-cap.txt"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+      const atDefaultCap = readLiveFile(workspace.root, "default-cap.txt", { includeSha: false });
+      assert.deepEqual(atDefaultCap, { content: null, blobSha: null, exists: true });
+
+      writeFileSync(workspace.path("custom.txt"), "abcdefghij");
+      assert.equal(readLiveFile(workspace.root, "custom.txt", { maxBytes: 10, includeSha: false }).content, "abcdefghij");
+      const overCustomCap = readLiveFile(workspace.root, "custom.txt", { maxBytes: 9, includeSha: false });
+      assert.deepEqual(overCustomCap, { content: null, blobSha: null, exists: true });
+
+      // A caller can lower the cap but never raise it above the 1 MiB default.
+      const raisedCap = readLiveFile(workspace.root, "default-cap.txt", { maxBytes: 1024 * 1024 * 64 });
+      assert.equal(raisedCap.content, null, "maxBytes above the default must be clamped");
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("ignores invalid maxBytes options and falls back to the default cap", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-maxbytes-", files: { "small.txt": "small\n" } });
+    try {
+      for (const maxBytes of [0, -5, NaN, Infinity, 1.5, "16", {}]) {
+        const result = readLiveFile(workspace.root, "small.txt", { maxBytes, includeSha: false });
+        assert.deepEqual(result, { content: "small\n", blobSha: null, exists: true }, `maxBytes ${String(maxBytes)}`);
+      }
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("returns exists:false for a broken symlink instead of throwing", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-broken-link-" });
+    try {
+      let linked = false;
+      try {
+        symlinkSync(workspace.path("does-not-exist.txt"), workspace.path("broken.txt"), "file");
+        linked = true;
+      } catch {
+        try {
+          symlinkSync(workspace.path("does-not-exist.txt"), workspace.path("broken.txt"));
+          linked = true;
+        } catch {
+          linked = false;
+        }
+      }
+      if (!linked) {
+        // Windows without symlink privileges cannot build this fixture.
+        return;
+      }
+      assert.deepEqual(readLiveFile(workspace.root, "broken.txt"), { content: null, blobSha: null, exists: false });
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("returns exists:false for a chmod 0o000 file on POSIX non-root", () => {
+    if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) {
+      return; // root and Windows ignore/deny permission bits differently
+    }
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-eacces-", files: { "secret.txt": "hidden\n" } });
+    try {
+      chmodSync(workspace.path("secret.txt"), 0o000);
+      assert.deepEqual(readLiveFile(workspace.root, "secret.txt"), { content: null, blobSha: null, exists: false });
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("spawns at most one git process per read and none for symbol/import scans", { skip: needsGit }, async () => {
+    const workspace = createTempGitWorkspace({
+      files: {
+        "a.txt": "alpha\n",
+        "dir/keep.js": "export const keep = 1;\n",
+        "src/index.js": "import './b.js';\n",
+        "src/b.js": "export const b = 1;\n"
+      }
+    });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-gittrace-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const traceLines = () => {
+      if (!existsSync(tracePath)) return [];
+      return readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"));
+    };
+    const gitCalls = () => traceLines().map((line) => line.slice(line.indexOf("trace: built-in: git ") + 21).trim());
+    try {
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        readLiveFile(workspace.root, "a.txt");
+        const reads = gitCalls();
+        assert.equal(reads.length, 1, `one read must spawn exactly one git call, got ${JSON.stringify(reads)}`);
+        assert.ok(reads[0].startsWith("hash-object -- a.txt"), JSON.stringify(reads));
+
+        resetTrace();
+        assert.deepEqual(readLiveFile(workspace.root, "a.txt", { includeSha: false }), {
+          content: "alpha\n",
+          blobSha: null,
+          exists: true
+        });
+        assert.deepEqual(gitCalls(), [], "includeSha:false must spawn no git process");
+
+        resetTrace();
+        readLiveFile(workspace.root, "dir");
+        readLiveFile(workspace.root, "missing.txt");
+        extractFileSymbols(workspace.root, "src/b.js");
+        scanImportGraph(workspace.root, { filePaths: ["src/index.js", "src/b.js"] });
+        const leftover = gitCalls();
+        assert.deepEqual(leftover, [], `directory/missing/scans must spawn no git process, got ${JSON.stringify(leftover)}`);
+
+        // Story 9.1: computeFreshnessLock folds git HEAD into the digest, so
+        // a non-empty snapshot costs exactly one `rev-parse HEAD` spawn.
+        resetTrace();
+        const tracedLock = computeFreshnessLock(workspace.root, { "a.txt": "deadbeef" });
+        const lockCalls = gitCalls();
+        assert.match(tracedLock, /^[0-9a-f]{8}$/);
+        assert.equal(lockCalls.length, 1, `the lock must be one git spawn, got ${JSON.stringify(lockCalls)}`);
+        assert.ok(lockCalls[0].startsWith("rev-parse HEAD"), JSON.stringify(lockCalls));
+
+        resetTrace();
+        computeFreshnessLock(workspace.root, { "a.txt": "deadbeef" }, { headSha: "0".repeat(40) });
+        computeFreshnessLock(workspace.root, {});
+        const pinnedCalls = gitCalls();
+        assert.deepEqual(pinnedCalls, [], `a pre-resolved headSha and an empty snapshot must spawn no git process, got ${JSON.stringify(pinnedCalls)}`);
+      });
+
+      // The whole trace must never show the dead `--stdin` form (only
+      // batchGetBlobShas' `--stdin-paths` is allowed anywhere in the module).
+      const everyCall = gitCalls();
+      assert.ok(
+        !everyCall.some((call) => /--stdin(?![-A-Za-z0-9])/.test(call)),
+        `the dead hash-object --stdin spawn must not exist: ${JSON.stringify(everyCall)}`
+      );
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
       workspace.cleanup();
     }
   });
@@ -496,13 +1092,23 @@ describe("live-repo-engine batch SHAs and freshness", () => {
     }
   });
 
-  it("maps tracked paths to their staged index SHA", { skip: needsGit }, () => {
+  it("maps tracked paths to their working-tree blob SHA, not the index blob SHA", { skip: needsGit }, () => {
     const repo = createTempGitWorkspace({ files: { "src/a.js": "a\n", "src/b.js": "b\n" } });
     try {
       const map = batchGetBlobShas(repo.root, ["src/a.js", "src/b.js"]);
       assert.equal(map.size, 2);
       assert.equal(map.get("src/a.js"), repo.git(["rev-parse", "HEAD:src/a.js"]).stdout.trim());
       assert.match(map.get("src/b.js"), HEX_SHA);
+      // An unstaged edit must move the batch value with the working tree, away
+      // from the committed blob: the index/HEAD SHA is not the comparison source.
+      repo.write("src/a.js", "a\nedited\n");
+      const afterEdit = batchGetBlobShas(repo.root, ["src/a.js"]);
+      assert.equal(afterEdit.get("src/a.js"), getFileBlobSha(repo.root, "src/a.js"));
+      assert.notEqual(
+        afterEdit.get("src/a.js"),
+        repo.git(["rev-parse", "HEAD:src/a.js"]).stdout.trim(),
+        "batch SHA must follow the working tree, not the index blob"
+      );
     } finally {
       repo.cleanup();
     }
@@ -539,18 +1145,7 @@ describe("live-repo-engine batch SHAs and freshness", () => {
     }
   });
 
-  it("TODO: keeps a file fresh when only the working tree was edited", {
-    // batchGetBlobShas reads `git ls-files -s` (staged index) while the SHAs
-    // stored by ratify/clear-fog come from `git hash-object` (working tree).
-    // An unstaged edit therefore looks unchanged, and an untracked file is
-    // never in the map so it always looks stale.
-    // Review finding: "batchGetBlobShas uses git ls-files -s ... while
-    // getFileBlobSha uses git hash-object"
-    // (scripts/live-repo-engine.mjs:215-233, 265-281). Reproduced on win32:
-    // checkFreshnessGate/detectFileChanges reported fresh/unchanged after an
-    // unstaged edit of a tracked file.
-    skip: needsGit,
-  }, () => {
+  it("keeps a file fresh when only the working tree was edited", { skip: needsGit }, () => {
     const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
     try {
       const before = getFileBlobSha(repo.root, "a.txt");
@@ -558,17 +1153,26 @@ describe("live-repo-engine batch SHAs and freshness", () => {
       const result = detectFileChanges(repo.root, { "a.txt": before });
       assert.deepEqual(result.changed, ["a.txt"], "an unstaged edit must count as changed");
       assert.equal(result.stale, true);
+      // Batch and single both hash the working tree via `git hash-object`, so
+      // the batch SHA is the post-edit value, never the committed blob.
+      assert.equal(
+        batchGetBlobShas(repo.root, ["a.txt"]).get("a.txt"),
+        getFileBlobSha(repo.root, "a.txt"),
+        "batch SHA must equal the post-edit working-tree hash"
+      );
+      assert.notEqual(
+        batchGetBlobShas(repo.root, ["a.txt"]).get("a.txt"),
+        repo.git(["rev-parse", "HEAD:a.txt"]).stdout.trim(),
+        "batch SHA must differ from the committed blob after an unstaged edit"
+      );
     } finally {
       repo.cleanup();
     }
   });
 
-  it("TODO: reports an untracked file as fresh when its content is unchanged", {
-    skip: needsGit,
-    // See the note above: untracked paths are absent from `git ls-files -s`.
-    // Review finding: "An untracked file is never in the map, so it is always
-    // reported as changed or stale" (scripts/live-repo-engine.mjs:215-233).
-  }, () => {
+  it("reports an untracked file as fresh when its content is unchanged", { skip: needsGit }, () => {
+    // `git hash-object` needs no index entry, so untracked files are
+    // first-class inputs to batch reads and freshness snapshots.
     const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
     try {
       repo.write("new.js", "console.log(1);\n");
@@ -584,21 +1188,222 @@ describe("live-repo-engine batch SHAs and freshness", () => {
     }
   });
 
-  it("TODO: keys batch SHAs by the full path when names contain spaces", {
-    skip: needsGit,
-    // Two independent causes: runGit shell-splits the pathspec, and the
-    // output parser uses split(/\s+/)[3] instead of a TAB/NUL split.
-    // Review finding: "Output is also parsed with split(/\\s+/) and no -z, so
-    // paths with spaces ... never match"
-    // (scripts/live-repo-engine.mjs:227-229). Reproduced on win32: the map
-    // never contained "sp ace.txt".
-  }, () => {
-    const repo = createTempGitWorkspace({ files: { "sp ace.txt": "one\n" } });
+  it("keys batch SHAs by the full path when names contain spaces or non-ASCII", { skip: needsGit }, () => {
+    // Keys come from our own normalized input list and are matched
+    // positionally against one SHA line per path, so no output parsing can
+    // truncate a key at a space or mangle non-ASCII bytes.
+    const repo = createTempGitWorkspace({
+      files: { "sp ace.txt": "one\n", "héhé 日本 file.txt": "two\n" }
+    });
     try {
-      const map = batchGetBlobShas(repo.root, ["sp ace.txt"]);
-      assert.equal(map.get("sp ace.txt"), repo.git(["rev-parse", "HEAD:sp ace.txt"]).stdout.trim());
+      const names = ["sp ace.txt", "héhé 日本 file.txt"];
+      const map = batchGetBlobShas(repo.root, names);
+      assert.deepEqual([...map.keys()], names, "batch keys must be the exact full paths");
+      for (const name of names) {
+        assert.equal(map.get(name), getFileBlobSha(repo.root, name), `value must agree for ${name}`);
+        assert.equal(
+          map.get(name),
+          repo.git(["rev-parse", `HEAD:${name}`]).stdout.trim(),
+          `clean-tree value must equal the committed blob for ${name}`
+        );
+      }
     } finally {
       repo.cleanup();
+    }
+  });
+
+  it("omits escaping paths from batch maps and reports them as changed", { skip: needsGit }, () => {
+    // Story 8.1 containment across batch exports: `..`, absolute, UNC and
+    // leading-dash keys never enter the SHA map, and detectFileChanges treats
+    // them as changed instead of probing outside the workspace root.
+    const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
+    try {
+      const hostileKeys = ["../outside.txt", "C:\\Windows\\win.ini", "//srv/share/x.txt", "-dash.txt"];
+      const map = batchGetBlobShas(repo.root, ["a.txt", ...hostileKeys]);
+      assert.deepEqual([...map.keys()], ["a.txt"]);
+      const result = detectFileChanges(repo.root, Object.fromEntries(hostileKeys.map((k) => [k, "0".repeat(40)])));
+      assert.deepEqual([...result.changed].sort(), [...hostileKeys].sort());
+      assert.deepEqual(result.unchanged, []);
+      assert.equal(result.stale, true);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("normalizes ./ and backslash keys to one forward-slash map key", { skip: needsGit }, () => {
+    // "./src/a.js", "src\\a.js" and "src/a.js" must land on the same map key
+    // and be reported unchanged against a snapshot taken via any of them.
+    // Backslash is a path separator only on Windows — on POSIX runners a
+    // backslash is a legal filename byte, so that spelling is asserted only
+    // where it means something.
+    const spellings = ["./src/a.js", "src/a.js"];
+    if (process.platform === "win32") spellings.push("src\\a.js");
+    const repo = createTempGitWorkspace({ files: { "src/a.js": "one\n" } });
+    try {
+      const map = batchGetBlobShas(repo.root, spellings);
+      assert.deepEqual([...map.keys()], ["src/a.js"], "all spellings must collapse to one key");
+      const sha = map.get("src/a.js");
+      assert.match(sha, HEX_SHA);
+      for (const key of spellings) {
+        assert.deepEqual(detectFileChanges(repo.root, { [key]: sha }), {
+          changed: [],
+          unchanged: [key],
+          stale: false
+        });
+      }
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("agrees with getFileBlobSha across every tree state and omits deleted files", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({
+      files: {
+        "a.txt": "one\n",
+        "sp ace.txt": "two\n",
+        "héhé 日本 file.txt": "three\n",
+        "gone.txt": "four\n"
+      }
+    });
+    try {
+      const goneSha = getFileBlobSha(repo.root, "gone.txt");
+      repo.write("a.txt", "one\nedited\n"); // unstaged edit
+      repo.write("new.js", "console.log(2);\n"); // untracked
+      unlinkSync(join(repo.root, "gone.txt")); // deleted from the working tree
+      const map = batchGetBlobShas(repo.root, [
+        "a.txt",
+        "sp ace.txt",
+        "héhé 日本 file.txt",
+        "new.js",
+        "gone.txt"
+      ]);
+      assert.equal(map.size, 4, `expected the four existing paths, got ${JSON.stringify([...map.keys()])}`);
+      assert.equal(map.has("gone.txt"), false, "a deleted file must be omitted from the map");
+      for (const name of ["a.txt", "sp ace.txt", "héhé 日本 file.txt", "new.js"]) {
+        assert.match(map.get(name), HEX_SHA);
+        assert.equal(
+          map.get(name),
+          getFileBlobSha(repo.root, name),
+          `single and batch SHAs must agree for ${name}`
+        );
+      }
+      assert.deepEqual(detectFileChanges(repo.root, { "gone.txt": goneSha }), {
+        changed: ["gone.txt"],
+        unchanged: [],
+        stale: true
+      });
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("keeps single and batch SHAs equal when text filters apply", { skip: needsGit }, () => {
+    // Both paths run `git hash-object` on the path, so clean filters
+    // (.gitattributes / core.autocrlf) apply identically; a switch to
+    // content-mode `--stdin` or `--no-filters` would break this equality.
+    const repo = createTempGitWorkspace({ commit: false });
+    try {
+      assert.equal(repo.git(["config", "core.autocrlf", "true"]).status, 0);
+      repo.write(".gitattributes", "* text=auto\n");
+      repo.write("crlf.txt", "alpha\r\nbeta\r\n");
+      assert.equal(repo.git(["add", "-A"]).status, 0);
+      assert.equal(repo.git(["commit", "-qm", "crlf fixture"]).status, 0);
+      const single = getFileBlobSha(repo.root, "crlf.txt");
+      const batch = batchGetBlobShas(repo.root, ["crlf.txt"]).get("crlf.txt");
+      const head = repo.git(["rev-parse", "HEAD:crlf.txt"]).stdout.trim();
+      assert.match(single, HEX_SHA);
+      assert.equal(single, batch, "single and batch reads must apply the same clean filters");
+      assert.equal(single, head, "the filtered working-tree hash must equal the committed blob");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("omits an embedded-newline path from the batch without corrupting other keys", {
+    skip: process.platform === "win32"
+      // Win32 refuses control characters (including 0x0A) in filenames, so
+      // neither plain nor \\?\-prefixed writeFileSync can create the fixture;
+      // the line-oriented --stdin-paths behavior it exercises is
+      // platform-independent.
+      ? "Windows forbids newline characters in filenames, so the fixture cannot exist"
+      : false,
+  }, () => {
+    const repo = createTempGitWorkspace({ files: { "ok.txt": "fine\n" } });
+    try {
+      writeFileSync(join(repo.root, "new\nline.txt"), "nl\n");
+      const map = batchGetBlobShas(repo.root, ["ok.txt", "new\nline.txt"]);
+      assert.deepEqual([...map.keys()], ["ok.txt"], "only the representable path enters the batch");
+      assert.match(map.get("ok.txt"), HEX_SHA);
+      const single = getFileBlobSha(repo.root, "new\nline.txt");
+      assert.match(single, HEX_SHA, "argv-based single reads still hash newline names");
+      assert.deepEqual(detectFileChanges(repo.root, { "new\nline.txt": single }), {
+        changed: ["new\nline.txt"],
+        unchanged: [],
+        stale: true
+      });
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("hashes a large batch and a snapshot in one git spawn each", { skip: needsGit }, async () => {
+    const files = {};
+    for (let i = 0; i < 200; i++) files[`f${String(i).padStart(3, "0")}.txt`] = `body ${i}\n`;
+    const repo = createTempGitWorkspace({ files });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-gittrace-batch-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const gitCalls = () => readFileSync(tracePath, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"))
+      .map((line) => line.slice(line.indexOf("trace: built-in: git ") + 21).trim());
+    try {
+      const paths = Object.keys(files);
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        const map = batchGetBlobShas(repo.root, paths);
+        const calls = gitCalls();
+        assert.equal(calls.length, 1, `a 200-path batch must be one git spawn, got ${JSON.stringify(calls)}`);
+        assert.ok(calls[0].startsWith("hash-object --stdin-paths"), JSON.stringify(calls));
+        assert.equal(map.size, 200);
+        for (const spot of ["f000.txt", "f100.txt", "f199.txt"]) {
+          assert.equal(map.get(spot), getFileBlobSha(repo.root, spot), `spot-check ${spot}`);
+        }
+
+        resetTrace();
+        const snapshotPaths = paths.slice(0, 3);
+        const snapshot = Object.fromEntries(snapshotPaths.map((p) => [p, map.get(p)]));
+        const result = detectFileChanges(repo.root, snapshot);
+        const snapshotCalls = gitCalls();
+        assert.equal(
+          snapshotCalls.length,
+          1,
+          `a 3-key snapshot must be one git spawn, got ${JSON.stringify(snapshotCalls)}`
+        );
+        assert.deepEqual(result, { changed: [], unchanged: snapshotPaths, stale: false });
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      repo.cleanup();
+    }
+  });
+
+  it("returns agreeing single and batch SHAs in a non-git workspace", () => {
+    // `git hash-object` needs no repository, so freshness semantics work
+    // unchanged in plain directories (the no-git fallback paths).
+    const plain = createTempWorkspace({ prefix: "vibe-debrief-nogit-sha-", files: { "f.txt": "plain\n" } });
+    try {
+      const single = getFileBlobSha(plain.root, "f.txt");
+      const batch = batchGetBlobShas(plain.root, ["f.txt"]);
+      assert.match(single, HEX_SHA);
+      assert.equal(single, batch.get("f.txt"), "single and batch must agree outside any repository");
+      assert.deepEqual(detectFileChanges(plain.root, { "f.txt": single }), {
+        changed: [],
+        unchanged: ["f.txt"],
+        stale: false
+      });
+    } finally {
+      plain.cleanup();
     }
   });
 
@@ -627,6 +1432,379 @@ describe("live-repo-engine batch SHAs and freshness", () => {
       workspace.cleanup();
     }
   });
+
+  it("changes the lock after an out-of-band working-tree edit", { skip: needsGit }, () => {
+    // Story 9.1 acceptance: the lock is grounded on live disk, not git's
+    // staged index — an edit that never touches `git add` must flip it.
+    const repo = createTempGitWorkspace({ files: { "a.txt": "one\n", "b.txt": "two\n" } });
+    try {
+      const files = ["a.txt", "b.txt"];
+      const before = Object.fromEntries(files.map((p) => [p, batchGetBlobShas(repo.root, files).get(p)]));
+      const lockBefore = computeFreshnessLock(repo.root, before);
+      repo.write("a.txt", "one\nedited out of band\n");
+      const after = Object.fromEntries(files.map((p) => [p, batchGetBlobShas(repo.root, files).get(p)]));
+      const lockAfter = computeFreshnessLock(repo.root, after);
+      assert.match(lockAfter, /^[0-9a-f]{8}$/);
+      assert.notEqual(lockBefore, lockAfter, "an out-of-band edit must flip the freshness lock");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("changes the lock when a commit advances HEAD with identical file SHAs", { skip: needsGit }, () => {
+    // Story 9.1 acceptance: HEAD is folded into the digest, so a
+    // commit/checkout/rebase that moves HEAD flips the lock even when the
+    // watched working-tree SHAs are byte-identical.
+    const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
+    try {
+      const snapshot = { "a.txt": getFileBlobSha(repo.root, "a.txt") };
+      assert.match(snapshot["a.txt"], HEX_SHA);
+      const lockBefore = computeFreshnessLock(repo.root, snapshot);
+      repo.write("b.txt", "two\n");
+      assert.equal(repo.git(["add", "-A"]).status, 0);
+      const stamp = "2026-01-06T10:00:00+00:00";
+      assert.equal(
+        repo.git(["commit", "-qm", "second commit"], { GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp }).status,
+        0
+      );
+      const lockAfter = computeFreshnessLock(repo.root, snapshot);
+      assert.match(lockAfter, /^[0-9a-f]{8}$/);
+      assert.notEqual(lockBefore, lockAfter, "a commit moving HEAD must flip the lock with unchanged SHAs");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("keeps the lock stable under key reordering and ./ spellings in a real repo", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "a.js": "export const a = 1;\n", "src/b.js": "export const b = 2;\n" } });
+    try {
+      const shas = batchGetBlobShas(repo.root, ["a.js", "src/b.js"]);
+      const shaA = shas.get("a.js");
+      const shaB = shas.get("src/b.js");
+      assert.match(shaA, HEX_SHA);
+      assert.match(shaB, HEX_SHA);
+      const one = computeFreshnessLock(repo.root, { "a.js": shaA, "src/b.js": shaB });
+      const reordered = computeFreshnessLock(repo.root, { "src/b.js": shaB, "a.js": shaA });
+      const dotted = computeFreshnessLock(repo.root, { "./a.js": shaA, "./src/b.js": shaB });
+      assert.match(one, /^[0-9a-f]{8}$/);
+      assert.equal(reordered, one, "key insertion order must not change the lock");
+      assert.equal(dotted, one, `"./" spellings must normalize to the same lock`);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("flags raw non-string snapshot values as changed, never fresh", { skip: needsGit }, () => {
+    // detectFileChanges keeps its strict Record<relPath, string> contract:
+    // a raw { blobSha } object (the pre-9.1 atlas_scan bug) fails safe.
+    const repo = createTempGitWorkspace({ files: { "a.txt": "one\n" } });
+    try {
+      const shaA = getFileBlobSha(repo.root, "a.txt");
+      assert.deepEqual(detectFileChanges(repo.root, { "a.txt": { blobSha: shaA } }), {
+        changed: ["a.txt"],
+        unchanged: [],
+        stale: true
+      });
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("sees unmodified atlas_scan-style litFiles as fresh via extractLitBlobShas", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "a.js": "export const a = 1;\n", "legacy.js": "module.exports = 1;\n" } });
+    try {
+      const shaA = getFileBlobSha(repo.root, "a.js");
+      const shaLegacy = getFileBlobSha(repo.root, "legacy.js");
+      const emptyNull = extractLitBlobShas(null);
+      assert.equal(
+        Object.getPrototypeOf(emptyNull),
+        null,
+        "extract map must use a null prototype so a file literally named __proto__ survives"
+      );
+      assert.deepEqual({ ...emptyNull }, {});
+      assert.deepEqual({ ...extractLitBlobShas({}) }, {});
+      const litFiles = {
+        "a.js": { blobSha: shaA, litAtMs: 1, inspectedSymbols: ["a"], aiChurnSinceLit: 0 },
+        "legacy.js": shaLegacy,
+        "ghost.js": { blobSha: null, litAtMs: 2 }
+      };
+      const snapshot = extractLitBlobShas(litFiles);
+      assert.deepEqual({ ...snapshot }, { "a.js": shaA, "legacy.js": shaLegacy, "ghost.js": "" });
+      const clean = detectFileChanges(repo.root, snapshot);
+      assert.deepEqual(clean.unchanged, ["a.js", "legacy.js"], "unmodified lit files must not be flagged stale");
+      assert.deepEqual(clean.changed, ["ghost.js"], "a corrupt/missing blobSha fails safe to changed");
+      assert.equal(clean.stale, true);
+
+      // The same lit map with only the healthy entries is fully fresh.
+      const healthy = extractLitBlobShas({ "a.js": litFiles["a.js"], "legacy.js": litFiles["legacy.js"] });
+      assert.deepEqual(detectFileChanges(repo.root, healthy), {
+        changed: [],
+        unchanged: ["a.js", "legacy.js"],
+        stale: false
+      });
+
+      repo.write("a.js", "export const a = 1;\n// touched out of band\n");
+      assert.deepEqual(detectFileChanges(repo.root, extractLitBlobShas({ "a.js": litFiles["a.js"] })), {
+        changed: ["a.js"],
+        unchanged: [],
+        stale: true
+      }, "an out-of-band edit of a lit file must be reported changed");
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("captures a git-hash freshness lock and its components", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "src/a.js": "const a = 1;\n", "docs/note.txt": "hi\n" } });
+    try {
+      const lock = captureFreshnessLock(repo.root, ["src/a.js", "docs/note.txt"]);
+      assert.notEqual(lock, null);
+      assert.match(lock.lock, /^[0-9a-f]{8}$/);
+      assert.match(lock.headSha, HEX_SHA);
+      assert.equal(typeof lock.files, "object");
+      assert.match(lock.files["src/a.js"], HEX_SHA);
+      assert.match(lock.files["docs/note.txt"], HEX_SHA);
+      assert.match(lock.lockedAt, /^\d{4}-\d{2}-\d{2}T/);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("captureFreshnessLock returns an empty lock with zero spawns when no hashable paths exist", { skip: needsGit }, async () => {
+    const repo = createTempGitWorkspace({ files: { "a.js": "1\n" } });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-trace-capture-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const traceLines = () => {
+      if (!existsSync(tracePath)) return [];
+      return readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"));
+    };
+    const gitCalls = () => traceLines().map((line) => line.slice(line.indexOf("trace: built-in: git ") + 21).trim());
+
+    try {
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        const emptyArr = captureFreshnessLock(repo.root, []);
+        assert.deepEqual(emptyArr, {
+          lock: "empty",
+          headSha: null,
+          files: {},
+          lockedAt: emptyArr.lockedAt
+        });
+        assert.match(emptyArr.lockedAt, /^\d{4}-\d{2}-\d{2}T/);
+        assert.deepEqual(gitCalls(), [], "empty paths array must spawn zero git processes");
+
+        resetTrace();
+        const missing = captureFreshnessLock(repo.root, ["missing.js", "../escape.js"]);
+        assert.equal(missing.lock, "empty");
+        assert.equal(missing.headSha, null);
+        assert.deepEqual(missing.files, {});
+        assert.deepEqual(gitCalls(), [], "unresolvable/missing paths must spawn zero git processes");
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      repo.cleanup();
+    }
+  });
+
+  it("captureFreshnessLock returns null when git is unavailable", () => {
+    const ws = createTempWorkspace({ files: { "src/a.js": "1\n" } });
+    try {
+      withEnv({ GIT_PATH: join(tmpdir(), "missing-git-binary-xyz") }, () => {
+        const lock = captureFreshnessLock(ws.root, ["src/a.js"]);
+        assert.equal(lock, null);
+      });
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("detectFileChanges with options.currentShas skips spawn and matches two-argument result", { skip: needsGit }, async () => {
+    const repo = createTempGitWorkspace({ files: { "a.js": "1\n", "b.js": "2\n" } });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-trace-detect-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const traceLines = () => {
+      if (!existsSync(tracePath)) return [];
+      return readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"));
+    };
+    const gitCalls = () => traceLines().map((line) => line.slice(line.indexOf("trace: built-in: git ") + 21).trim());
+
+    try {
+      const shas = batchGetBlobShas(repo.root, ["a.js", "b.js"]);
+      const since = { "a.js": shas.get("a.js"), "b.js": "old-sha" };
+
+      const standard = detectFileChanges(repo.root, since);
+      assert.deepEqual(standard, {
+        changed: ["b.js"],
+        unchanged: ["a.js"],
+        stale: true
+      });
+
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        const optimized = detectFileChanges(repo.root, since, { currentShas: shas });
+        assert.deepEqual(optimized, standard);
+        assert.deepEqual(gitCalls(), [], "detectFileChanges with options.currentShas must spawn zero git processes");
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      repo.cleanup();
+    }
+  });
+
+  it("assessFreshnessLocks reports live then flips to stale on an out-of-band disk edit", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "src/a.js": "export const a = 1;\n" } });
+    try {
+      const lock = captureFreshnessLock(repo.root, ["src/a.js"]);
+      assert.notEqual(lock, null);
+
+      const { results: assessedLive } = assessFreshnessLocks(repo.root, [lock]);
+      assert.equal(assessedLive.length, 1);
+      assert.equal(assessedLive[0].status, "live");
+      assert.equal(assessedLive[0].stale, false);
+      assert.equal(assessedLive[0].currentLock, lock.lock);
+      assert.equal(assessedLive[0].headChanged, false);
+      assert.deepEqual(assessedLive[0].changed, []);
+      assert.deepEqual(assessedLive[0].unchanged, ["src/a.js"]);
+
+      // Out-of-band edit on disk
+      repo.write("src/a.js", "export const a = 2;\n");
+
+      const { results: assessedStale } = assessFreshnessLocks(repo.root, [lock]);
+      assert.equal(assessedStale.length, 1);
+      assert.equal(assessedStale[0].status, "stale");
+      assert.equal(assessedStale[0].stale, true);
+      assert.notEqual(assessedStale[0].currentLock, lock.lock);
+      assert.equal(assessedStale[0].lock, lock.lock);
+      assert.equal(assessedStale[0].headChanged, false);
+      assert.deepEqual(assessedStale[0].changed, ["src/a.js"]);
+      assert.deepEqual(assessedStale[0].unchanged, []);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("assessFreshnessLocks reports stale on HEAD commit even when watched files are unchanged", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "src/a.js": "export const a = 1;\n" } });
+    try {
+      const lock = captureFreshnessLock(repo.root, ["src/a.js"]);
+      assert.notEqual(lock, null);
+
+      // Make a new commit that touches unrelated file
+      repo.write("unrelated.txt", "new file\n");
+      assert.equal(repo.git(["add", "-A"]).status, 0);
+      assert.equal(repo.git(["commit", "-qm", "second commit"]).status, 0);
+
+      const { results: assessed } = assessFreshnessLocks(repo.root, [lock]);
+      assert.equal(assessed.length, 1);
+      assert.equal(assessed[0].status, "stale");
+      assert.equal(assessed[0].stale, true);
+      assert.equal(assessed[0].headChanged, true);
+      assert.notEqual(assessed[0].currentHeadSha, lock.headSha);
+      assert.notEqual(assessed[0].currentLock, lock.lock);
+      assert.deepEqual(assessed[0].changed, []);
+      assert.deepEqual(assessed[0].unchanged, ["src/a.js"]);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("assessFreshnessLocks reports stale when a watched file is deleted", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "src/a.js": "export const a = 1;\n" } });
+    try {
+      const lock = captureFreshnessLock(repo.root, ["src/a.js"]);
+      rmSync(repo.path("src/a.js"));
+
+      const { results: assessed } = assessFreshnessLocks(repo.root, [lock]);
+      assert.equal(assessed.length, 1);
+      assert.equal(assessed[0].status, "stale");
+      assert.equal(assessed[0].stale, true);
+      assert.deepEqual(assessed[0].changed, ["src/a.js"]);
+      assert.notEqual(assessed[0].currentLock, lock.lock);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("assessFreshnessLocks degrades to git-unavailable when git binary is missing", () => {
+    const ws = createTempWorkspace({ files: { "src/a.js": "1\n" } });
+    try {
+      const fakeLock = {
+        lock: "12345678",
+        headSha: "0".repeat(40),
+        files: { "src/a.js": "0".repeat(40) },
+        lockedAt: new Date().toISOString()
+      };
+      withEnv({ GIT_PATH: join(tmpdir(), "missing-git-binary-xyz") }, () => {
+        const { results: assessed } = assessFreshnessLocks(ws.root, [fakeLock]);
+        assert.equal(assessed.length, 1);
+        assert.equal(assessed[0].status, "degraded");
+        assert.equal(assessed[0].stale, true);
+        assert.equal(assessed[0].reason, "git-unavailable");
+        assert.equal(assessed[0].currentLock, null);
+        assert.equal(assessed[0].currentHeadSha, null);
+        assert.equal(assessed[0].headChanged, false);
+        assert.deepEqual(assessed[0].changed, []);
+        assert.deepEqual(assessed[0].unchanged, []);
+      });
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("assessFreshnessLocks spawns at most 2 git processes for multiple locks, and 0 when empty", { skip: needsGit }, async () => {
+    const repo = createTempGitWorkspace({
+      files: {
+        "src/a.js": "1\n",
+        "src/b.js": "2\n",
+        "src/c.js": "3\n"
+      }
+    });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-trace-assess-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const traceLines = () => {
+      if (!existsSync(tracePath)) return [];
+      return readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"));
+    };
+    const gitCalls = () => traceLines().map((line) => line.slice(line.indexOf("trace: built-in: git ") + 21).trim());
+
+    try {
+      const lock1 = captureFreshnessLock(repo.root, ["src/a.js"]);
+      const lock2 = captureFreshnessLock(repo.root, ["src/b.js"]);
+      const lock3 = captureFreshnessLock(repo.root, ["src/c.js"]);
+
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        const { results: assessed } = assessFreshnessLocks(repo.root, [lock1, lock2, lock3]);
+        assert.equal(assessed.length, 3);
+        const calls = gitCalls();
+        assert.equal(calls.length, 2, `assessFreshnessLocks must spawn exactly 2 git calls, got ${JSON.stringify(calls)}`);
+        assert.ok(calls.some((c) => c.startsWith("hash-object --stdin-paths")), JSON.stringify(calls));
+        assert.ok(calls.some((c) => c.startsWith("rev-parse HEAD")), JSON.stringify(calls));
+
+        resetTrace();
+        const { results: emptyLocks } = assessFreshnessLocks(repo.root, [
+          { lock: "empty", files: {} },
+          { lock: "empty", files: {} },
+          { lock: "empty", files: {} }
+        ]);
+        assert.equal(emptyLocks.length, 3);
+        assert.equal(emptyLocks[0].status, "live");
+        assert.deepEqual(gitCalls(), [], "assessing only empty locks must spawn zero git processes");
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      repo.cleanup();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -634,6 +1812,26 @@ describe("live-repo-engine batch SHAs and freshness", () => {
 // ---------------------------------------------------------------------------
 
 describe("live-repo-engine buildChangeTimeline", () => {
+  function commitHistory(repo, steps) {
+    for (const step of steps) {
+      if (step.files) {
+        for (const [relPath, content] of Object.entries(step.files)) {
+          repo.write(relPath, content);
+        }
+        assert.equal(repo.git(["add", "-A"]).status, 0);
+      }
+      const commitArgs = ["commit", "-qm", step.subject];
+      if (!step.files || Object.keys(step.files).length === 0) {
+        commitArgs.push("--allow-empty");
+      }
+      const env = {
+        GIT_AUTHOR_DATE: step.stamp,
+        GIT_COMMITTER_DATE: step.stamp
+      };
+      assert.equal(repo.git(commitArgs, env).status, 0);
+    }
+  }
+
   it("returns empty collections outside a repository and for an unborn HEAD", () => {
     const plain = createTempWorkspace({ prefix: "vibe-debrief-norepo-" });
     const unborn = createTempGitWorkspace({ prefix: "vibe-debrief-repo-unborn2-", commit: false });
@@ -664,22 +1862,28 @@ describe("live-repo-engine buildChangeTimeline", () => {
     }
   });
 
-  it("TODO: attaches each commit's changed files and aggregates the file timeline", {
-    // The parser splits the log on "\n\n", but `git log --name-only` puts the
-    // blank line between a commit header and its file list, not between
-    // commits. So a commit's files land in the next block and are dropped.
-    // Not in the review list; reproduced on win32 with git 2.56: one commit
-    // touching a.js and docs/b.md parsed to
-    // commits:[{subject:"initial commit",files:[]}] and fileTimeline:[].
-    skip: needsGit,
-  }, () => {
+  it("attaches each commit's changed files and aggregates the file timeline", { skip: needsGit }, () => {
     const repo = createTempGitWorkspace({ files: { "a.js": "1\n", "docs/b.md": "x\n" } });
     try {
       const timeline = buildChangeTimeline(repo.root, { sinceDays: 3650 });
       assert.deepEqual([...timeline.commits[0].files].sort(), ["a.js", "docs/b.md"]);
-      const counts = Object.fromEntries(timeline.fileTimeline.map((e) => [e.relPath, e.commitCount]));
-      assert.deepEqual(counts, { "a.js": 1, "docs/b.md": 1 });
-      assert.deepEqual(timeline.fileTimeline[0].authors, ["Vibe Debrief Tests"]);
+      assert.deepEqual(
+        [...timeline.fileTimeline].sort((a, b) => a.relPath.localeCompare(b.relPath)),
+        [
+          {
+            relPath: "a.js",
+            lastTouched: timeline.commits[0].date,
+            commitCount: 1,
+            authors: ["Vibe Debrief Tests"]
+          },
+          {
+            relPath: "docs/b.md",
+            lastTouched: timeline.commits[0].date,
+            commitCount: 1,
+            authors: ["Vibe Debrief Tests"]
+          }
+        ]
+      );
     } finally {
       repo.cleanup();
     }
@@ -707,35 +1911,148 @@ describe("live-repo-engine buildChangeTimeline", () => {
     }
   });
 
-  it("TODO: reports every commit in a multi-commit history", {
-    // Blocks are split on "\n\n", but `git log --format=... --name-only`
-    // inserts the blank line between a commit header and its file list, not
-    // between commits. Only the newest commit survives parsing, and the
-    // dropped headers leak into fileTimeline as bogus relPaths.
-    // Not in the review list; found while writing these tests. Reproduced on
-    // win32 with git 2.56: two commits ("second" touching a.js/c.js, "first"
-    // touching a.js/b.js) parsed to commits:[{subject:"second",files:[]}] and
-    // a fileTimeline containing raw NUL-separated header lines.
-    skip: needsGit,
-  }, () => {
-    const repo = createTempGitWorkspace({ files: { "a.js": "1\n", "b.js": "1\n" } });
+  it("reports every commit in a multi-commit history within the default cap", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ commit: false });
     try {
-      repo.write("a.js", "2\n");
-      repo.write("c.js", "1\n");
-      assert.equal(repo.git(["add", "-A"]).status, 0);
-      assert.equal(
-        repo.git(["commit", "-qm", "second"], {
-          GIT_AUTHOR_DATE: "2026-01-06T11:00:00+00:00",
-          GIT_COMMITTER_DATE: "2026-01-06T11:00:00+00:00"
-        }).status,
-        0
-      );
+      commitHistory(repo, [
+        { subject: "c1", stamp: "2026-01-05T10:00:00+00:00", files: { "a.js": "1\n", "b.js": "1\n" } },
+        { subject: "c2", stamp: "2026-01-05T11:00:00+00:00", files: { "a.js": "2\n" } },
+        { subject: "c3", stamp: "2026-01-05T12:00:00+00:00", files: { "a.js": "3\n", "c.js": "1\n" } },
+        { subject: "c4", stamp: "2026-01-05T13:00:00+00:00", files: {} },
+        { subject: "c5", stamp: "2026-01-05T14:00:00+00:00", files: { "d.js": "1\n" } }
+      ]);
       const timeline = buildChangeTimeline(repo.root, { sinceDays: 3650 });
-      assert.deepEqual(timeline.commits.map((c) => c.subject), ["second", "initial commit"]);
-      assert.deepEqual(timeline.commits[1].files.sort(), ["a.js", "b.js"]);
+      assert.deepEqual(timeline.commits.map((c) => c.subject), ["c5", "c4", "c3", "c2", "c1"]);
+      assert.deepEqual(timeline.commits[0].files, ["d.js"]);
+      assert.deepEqual(timeline.commits[1].files, []);
+      assert.deepEqual([...timeline.commits[2].files].sort(), ["a.js", "c.js"]);
+      assert.deepEqual(timeline.commits[3].files, ["a.js"]);
+      assert.deepEqual([...timeline.commits[4].files].sort(), ["a.js", "b.js"]);
+
+      const counts = Object.fromEntries(timeline.fileTimeline.map((e) => [e.relPath, e.commitCount]));
+      assert.deepEqual(counts, { "a.js": 3, "b.js": 1, "c.js": 1, "d.js": 1 });
+
       for (const entry of timeline.fileTimeline) {
         assert.ok(!entry.relPath.includes("\0"), `bogus timeline entry: ${entry.relPath}`);
       }
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("keeps lastTouched on the real latest touch across UTC offsets", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ commit: false });
+    try {
+      commitHistory(repo, [
+        { subject: "c1", stamp: "2026-01-06T09:00:00+01:00", files: { "a.js": "1\n" } },
+        { subject: "c2", stamp: "2026-01-06T08:30:00+00:00", files: { "a.js": "2\n" } }
+      ]);
+      const timeline = buildChangeTimeline(repo.root, { sinceDays: 3650 });
+      assert.equal(timeline.commits.length, 2);
+      const aEntry = timeline.fileTimeline.find((e) => e.relPath === "a.js");
+      assert.ok(aEntry);
+      assert.equal(aEntry.commitCount, 2);
+      assert.ok(aEntry.lastTouched.startsWith("2026-01-06T08:30:00"));
+      assert.equal(aEntry.lastTouched, timeline.commits[0].date);
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("clamps maxCommits to a hard ceiling and treats non-finite values as the default", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ commit: false });
+    try {
+      commitHistory(repo, [
+        { subject: "c1", stamp: "2026-01-05T10:00:00+00:00", files: { "a.js": "1\n", "b.js": "1\n" } },
+        { subject: "c2", stamp: "2026-01-05T11:00:00+00:00", files: { "a.js": "2\n" } },
+        { subject: "c3", stamp: "2026-01-05T12:00:00+00:00", files: { "a.js": "3\n", "c.js": "1\n" } },
+        { subject: "c4", stamp: "2026-01-05T13:00:00+00:00", files: {} },
+        { subject: "c5", stamp: "2026-01-05T14:00:00+00:00", files: { "d.js": "1\n" } }
+      ]);
+      assert.deepEqual(
+        buildChangeTimeline(repo.root, { maxCommits: 3, sinceDays: 3650 }).commits.map((c) => c.subject),
+        ["c5", "c4", "c3"]
+      );
+      assert.deepEqual(
+        buildChangeTimeline(repo.root, { maxCommits: 1e9, sinceDays: 3650 }).commits.map((c) => c.subject),
+        ["c5", "c4", "c3", "c2", "c1"]
+      );
+      assert.deepEqual(
+        buildChangeTimeline(repo.root, { maxCommits: Infinity, sinceDays: 3650 }).commits.map((c) => c.subject),
+        ["c5", "c4", "c3", "c2", "c1"]
+      );
+      assert.deepEqual(
+        buildChangeTimeline(repo.root, { maxCommits: -5, sinceDays: 3650 }).commits.map((c) => c.subject),
+        ["c5"]
+      );
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("passes --since and the commit cap as single argv elements", { skip: needsGit }, async () => {
+    const repo = createTempGitWorkspace({ files: { "a.js": "1\n" } });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-trace2-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const getStartArgv = () => {
+      const lines = readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((l) => l.trim().length > 0)
+        .map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return null;
+          }
+        })
+        .filter((obj) => obj && obj.event === "start");
+      assert.equal(lines.length, 1, `expected 1 start event, got ${lines.length}`);
+      return lines[0].argv;
+    };
+    try {
+      await withEnv({ GIT_TRACE2_EVENT: tracePath }, () => {
+        resetTrace();
+        buildChangeTimeline(repo.root, { maxCommits: 20, sinceDays: 30 });
+        const argv1 = getStartArgv();
+        assert.ok(argv1.includes("-20"));
+        assert.equal(argv1.filter((arg) => arg === "--since=30 days ago").length, 1);
+        assert.ok(!argv1.some((arg) => arg.includes('"')));
+
+        resetTrace();
+        buildChangeTimeline(repo.root, { maxCommits: 1e9, sinceDays: 3650 });
+        const argv2 = getStartArgv();
+        assert.ok(argv2.includes("-500"));
+        assert.equal(argv2.filter((arg) => arg === "--since=3650 days ago").length, 1);
+        assert.ok(!argv2.some((arg) => arg.includes('"')));
+
+        resetTrace();
+        buildChangeTimeline(repo.root, { maxCommits: Infinity, sinceDays: 3650 });
+        const argv3 = getStartArgv();
+        assert.ok(argv3.includes("-20"));
+        assert.ok(!argv3.includes("-Infinity"));
+        assert.ok(!argv3.some((arg) => arg.includes('"')));
+
+        resetTrace();
+        buildChangeTimeline(repo.root, { maxCommits: 20, sinceDays: 0 });
+        const argv4 = getStartArgv();
+        assert.ok(argv4.includes("-20"));
+        assert.ok(!argv4.some((arg) => arg.startsWith("--since")));
+        assert.ok(!argv4.some((arg) => arg.includes('"')));
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      repo.cleanup();
+    }
+  });
+
+  it("treats null and non-object options as the default without throwing", { skip: needsGit }, () => {
+    const repo = createTempGitWorkspace({ files: { "a.js": "1\n" } });
+    try {
+      const def = buildChangeTimeline(repo.root);
+      assert.deepEqual(buildChangeTimeline(repo.root, null), def);
+      assert.deepEqual(buildChangeTimeline(repo.root, undefined), def);
+      assert.deepEqual(buildChangeTimeline(repo.root, 42), def);
     } finally {
       repo.cleanup();
     }
@@ -747,6 +2064,54 @@ describe("live-repo-engine buildChangeTimeline", () => {
 // ---------------------------------------------------------------------------
 
 describe("live-repo-engine deriveRepoStructure", () => {
+  function linkDirectory(target, linkPath) {
+    try {
+      symlinkSync(target, linkPath, "junction");
+      return true;
+    } catch {
+      try {
+        symlinkSync(target, linkPath, "dir");
+        return true;
+      } catch {
+        try {
+          symlinkSync(target, linkPath);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+  }
+
+  function linkFile(target, linkPath) {
+    try {
+      symlinkSync(target, linkPath, "file");
+      return true;
+    } catch {
+      try {
+        symlinkSync(target, linkPath);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  function generateTree(workspace) {
+    for (let i = 0; i < 5; i++) {
+      workspace.write(`r${i}.txt`, `r${i}\n`);
+    }
+    for (let i = 0; i < 30; i++) {
+      const pad = String(i).padStart(2, "0");
+      workspace.write(`pkg/d${pad}/x.js`, `export const d${pad} = ${i};\n`);
+    }
+    for (let i = 0; i < 30; i++) {
+      const pad = String(i).padStart(2, "0");
+      workspace.write(`wide/f${pad}.txt`, `wide ${pad}\n`);
+    }
+    workspace.write("l1/l2/l3/l4/l5/l6/deep.txt", "deep\n");
+  }
+
   it("skips ignored directories and normalizes separators", () => {
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-structure-",
@@ -763,6 +2128,8 @@ describe("live-repo-engine deriveRepoStructure", () => {
     try {
       const structure = deriveRepoStructure(workspace.root);
       assert.equal(structure.rootDir, workspace.root);
+      assert.equal(structure.truncated, false);
+      assert.deepEqual(Object.keys(structure).sort(), ["dirs", "files", "rootDir", "truncated"]);
       const paths = structure.files.map((f) => f.relPath);
       assert.ok(paths.includes("src/app.js"), JSON.stringify(paths));
       assert.ok(!paths.some((p) => p.startsWith("node_modules/")), "node_modules must be skipped");
@@ -789,35 +2156,230 @@ describe("live-repo-engine deriveRepoStructure", () => {
     const workspace = createTempWorkspace({ prefix: "vibe-debrief-depth-" });
     try {
       workspace.write("l1/l2/l3/shallow.js", "x\n");
+      workspace.write("l1/l2/l3/l4/edge.js", "x\n");
       workspace.write("l1/l2/l3/l4/l5/deep.js", "x\n");
-      const paths = deriveRepoStructure(workspace.root).files.map((f) => f.relPath);
+      const structure = deriveRepoStructure(workspace.root);
+      const paths = structure.files.map((f) => f.relPath);
       assert.ok(paths.includes("l1/l2/l3/shallow.js"), JSON.stringify(paths));
+      assert.ok(paths.includes("l1/l2/l3/l4/edge.js"), "edge.js at depth 5 must be listed");
       assert.ok(!paths.includes("l1/l2/l3/l4/l5/deep.js"), "depth beyond the cap must be ignored");
+      assert.ok(structure.dirs.includes("l1/l2/l3/l4/l5"), "directory at depth 5 must be listed");
     } finally {
       workspace.cleanup();
     }
   });
 
-  it("terminates on a link-heavy tree without duplicating the entry list forever", () => {
-    const workspace = createTempWorkspace({ prefix: "vibe-debrief-links-", files: { "real/x.js": "x\n" } });
+  it("never follows directory links: a loop terminates without duplicate entries", (t) => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-loop-",
+      files: { "a/x.js": "x\n" }
+    });
+    const loopLink = join(workspace.root, "a", "loop");
+    const selfLink = join(workspace.root, "a", "self");
+    let l1 = false;
+    let l2 = false;
     try {
-      let linked = false;
-      try {
-        symlinkSync(join(workspace.root, "real"), join(workspace.root, "mirror"), "junction");
-        linked = true;
-      } catch {
-        try {
-          symlinkSync(join(workspace.root, "real"), join(workspace.root, "mirror"));
-          linked = true;
-        } catch {
-          linked = false;
-        }
+      l1 = linkDirectory(workspace.root, loopLink);
+      l2 = linkDirectory(join(workspace.root, "a"), selfLink);
+      if (!l1 || !l2) {
+        t.skip("symlinks/junctions cannot be created on this host");
+        return;
       }
       const structure = deriveRepoStructure(workspace.root);
-      assert.ok(Array.isArray(structure.dirs) && Array.isArray(structure.files));
-      if (linked) {
-        assert.ok(structure.files.some((f) => f.relPath === "real/x.js"));
+      assert.deepEqual(structure.dirs, ["a"]);
+      assert.deepEqual(structure.files.map((f) => f.relPath), ["a/x.js"]);
+    } finally {
+      if (l1) {
+        try {
+          unlinkSync(loopLink);
+        } catch {}
       }
+      if (l2) {
+        try {
+          unlinkSync(selfLink);
+        } catch {}
+      }
+      workspace.cleanup();
+    }
+  });
+
+  it("never reports entries reached through a link that leaves the workspace or through a file symlink", (t) => {
+    const outside = createTempWorkspace({ prefix: "vibe-debrief-outside-", files: { "secret.txt": "secret\n" } });
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-extlink-",
+      files: {
+        "README.md": "# Readme\n",
+        "docs/guide.md": "# Guide\n"
+      }
+    });
+    const extLink = join(workspace.root, "docs", "ext");
+    const fileLink = join(workspace.root, "docs", "readme.md");
+    let lExt = false;
+    let lFile = false;
+    try {
+      lExt = linkDirectory(outside.root, extLink);
+      lFile = linkFile(join(workspace.root, "README.md"), fileLink);
+      if (!lExt || !lFile) {
+        t.skip("symlinks/junctions cannot be created on this host");
+        return;
+      }
+      const structure = deriveRepoStructure(workspace.root);
+      assert.deepEqual(structure.dirs, ["docs"]);
+      assert.deepEqual(structure.files.map((f) => f.relPath), ["README.md", "docs/guide.md"]);
+    } finally {
+      if (lExt) {
+        try {
+          unlinkSync(extLink);
+        } catch {}
+      }
+      if (lFile) {
+        try {
+          unlinkSync(fileLink);
+        } catch {}
+      }
+      workspace.cleanup();
+      outside.cleanup();
+    }
+  });
+
+  it("skips dot-directories with the same rule as dot-files", () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-dotdirs-",
+      files: {
+        ".github/workflows/ci.yml": "name: CI\n",
+        ".husky/pre-commit": "exit 0\n",
+        ".config/x.json": "{}\n",
+        ".env": "SECRET=1\n",
+        ".gitignore": "node_modules\n",
+        "src/.hidden/a.js": "export const a = 1;\n",
+        "src/app.js": "export const app = 1;\n",
+        "node_modules/pkg/index.js": "1\n",
+        "__pycache__/mod.pyc": "1\n",
+        "dist/app.js": "1\n",
+        "build/out.js": "1\n",
+        "coverage/lcov.info": "1\n"
+      }
+    });
+    try {
+      const structure = deriveRepoStructure(workspace.root);
+      assert.deepEqual(structure.dirs, ["src"]);
+      assert.deepEqual(structure.files.map((f) => f.relPath), ["src/app.js"]);
+      assert.equal(structure.truncated, false);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("caps files in sorted depth-first order, keeps listing every directory, and ignores invalid cap values", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-filecap-" });
+    try {
+      generateTree(workspace);
+      const def = deriveRepoStructure(workspace.root);
+      const def2 = deriveRepoStructure(workspace.root);
+      assert.deepEqual(def, def2);
+      assert.equal(def.files.length, 65);
+      assert.equal(def.dirs.length, 37);
+      assert.equal(def.truncated, false);
+      assert.deepEqual(def.dirs, [...def.dirs].sort());
+      assert.deepEqual(def.files.map((f) => f.relPath), [...def.files.map((f) => f.relPath)].sort());
+
+      const capped = deriveRepoStructure(workspace.root, { maxFiles: 10 });
+      assert.equal(capped.files.length, 10);
+      assert.equal(capped.dirs.length, 37);
+      assert.equal(capped.truncated, true);
+      const expectedFiles = Array.from({ length: 10 }, (_, i) => `pkg/d${String(i).padStart(2, "0")}/x.js`);
+      assert.deepEqual(capped.files.map((f) => f.relPath), expectedFiles);
+
+      for (const bad of [0, -1, NaN, "9"]) {
+        assert.deepEqual(deriveRepoStructure(workspace.root, { maxFiles: bad }), def);
+      }
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("caps directories and does not walk the ones it stops listing", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-dircap-" });
+    try {
+      generateTree(workspace);
+      const capped = deriveRepoStructure(workspace.root, { maxDirs: 3 });
+      assert.deepEqual(capped.dirs, ["l1", "l1/l2", "l1/l2/l3"]);
+      assert.deepEqual(capped.files.map((f) => f.relPath), ["r0.txt", "r1.txt", "r2.txt", "r3.txt", "r4.txt"]);
+      assert.equal(capped.truncated, true);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("caps entries per directory without hiding sibling directories", () => {
+    const files = {
+      "a.txt": "a\n",
+      "src/app.js": "app\n"
+    };
+    for (let i = 0; i < 30; i++) {
+      files[`wide/f${String(i).padStart(2, "0")}.txt`] = `${i}\n`;
+    }
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-perdir-", files });
+    try {
+      const structure = deriveRepoStructure(workspace.root, { maxEntriesPerDir: 5 });
+      assert.deepEqual(structure.dirs, ["src", "wide"]);
+      const expectedWide = Array.from({ length: 5 }, (_, i) => `wide/f${String(i).padStart(2, "0")}.txt`);
+      assert.deepEqual(structure.files.map((f) => f.relPath), ["a.txt", "src/app.js", ...expectedWide]);
+      assert.equal(structure.truncated, true);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("holds the default per-directory ceiling and refuses to raise it", () => {
+    const files = {};
+    for (let i = 0; i < 2001; i++) {
+      files[`bulk/f${String(i).padStart(4, "0")}.txt`] = "x\n";
+    }
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-bulk-", files });
+    try {
+      const def = deriveRepoStructure(workspace.root);
+      const raised = deriveRepoStructure(workspace.root, { maxEntriesPerDir: 1e9 });
+      assert.deepEqual(def, raised);
+      assert.equal(def.files.length, 2000);
+      assert.equal(def.files[0].relPath, "bulk/f0000.txt");
+      assert.equal(def.files[1999].relPath, "bulk/f1999.txt");
+      assert.equal(def.truncated, true);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("returns an empty structure for an invalid, missing or non-directory root without scanning the working directory", () => {
+    for (const bad of [null, undefined, "", 123, {}]) {
+      assert.deepEqual(deriveRepoStructure(bad), {
+        rootDir: null,
+        dirs: [],
+        files: [],
+        truncated: false
+      });
+    }
+
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-missing-",
+      files: { "a.txt": "a\n" }
+    });
+    try {
+      const missing = join(workspace.root, "does-not-exist");
+      assert.deepEqual(deriveRepoStructure(missing), {
+        rootDir: resolve(missing),
+        dirs: [],
+        files: [],
+        truncated: false
+      });
+
+      const filePath = join(workspace.root, "a.txt");
+      assert.deepEqual(deriveRepoStructure(filePath), {
+        rootDir: resolve(filePath),
+        dirs: [],
+        files: [],
+        truncated: false
+      });
     } finally {
       workspace.cleanup();
     }
@@ -874,16 +2436,34 @@ describe("live-repo-engine symbol extraction", () => {
     }
   });
 
-  it("TODO: extracts Python and Go symbols without throwing", {
-    // `let m` is declared inside the JavaScript case block
-    // (scripts/live-repo-engine.mjs:440), so the Python (:471/:477/:481) and
-    // Go (:488) loops assign to an undeclared binding. ESM is strict mode, so
-    // every .py and .go read throws ReferenceError and aborts the caller loop.
-    // Not in the review list; found by running these tests on win32:
-    // extractFileSymbols(root, "tools/script.py") ->
-    // "ReferenceError: m is not defined at extractFileSymbols
-    // (scripts/live-repo-engine.mjs:471:17)".
-  }, () => {
+  it("returns the empty symbol shape for escaping and option-like paths", () => {
+    // Story 8.1: extractFileSymbols funnels through readLiveFile ->
+    // resolveWorkspacePath, so escaping paths yield the empty shape instead
+    // of leaking symbols (or throwing) for files outside the workspace.
+    const parent = mkdtempSync(join(tmpdir(), "vibe-debrief-outer-sym-"));
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-inner-sym-" });
+    const emptyShape = { exports: [], imports: [], functions: [], classes: [] };
+    try {
+      writeFileSync(join(parent, "leak.js"), "export const secret = 1;\n", "utf8");
+      for (const hostile of [
+        "../leak.js",
+        join("..", "leak.js"),
+        "C:\\leak.js",
+        "//srv/share/leak.js",
+        "\\\\srv\\share\\leak.js",
+        "-leak.js",
+        "/etc/leak.js"
+      ]) {
+        assert.doesNotThrow(() => extractFileSymbols(workspace.root, hostile));
+        assert.deepEqual(extractFileSymbols(workspace.root, hostile), emptyShape, `${hostile} must yield no symbols`);
+      }
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+      workspace.cleanup();
+    }
+  });
+
+  it("extracts Python and Go symbols without throwing", () => {
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-symbols-py-",
       files: {
@@ -892,11 +2472,17 @@ describe("live-repo-engine symbol extraction", () => {
       }
     });
     try {
+      assert.doesNotThrow(() => extractFileSymbols(workspace.root, "tools/script.py"));
       const py = extractFileSymbols(workspace.root, "tools/script.py");
       assert.deepEqual(py.functions, ["run"]);
       assert.deepEqual(py.classes, ["Job"]);
       assert.deepEqual(py.imports.map((i) => i.specifier).sort(), ["os", "pathlib"]);
+      assert.ok(
+        py.imports.every((i) => i.source === "tools/script.py"),
+        `imports must carry the normalized source: ${JSON.stringify(py.imports)}`
+      );
 
+      assert.doesNotThrow(() => extractFileSymbols(workspace.root, "cmd/main.go"));
       const go = extractFileSymbols(workspace.root, "cmd/main.go");
       assert.deepEqual([...go.functions].sort(), ["Load", "Run"]);
     } finally {
@@ -904,15 +2490,35 @@ describe("live-repo-engine symbol extraction", () => {
     }
   });
 
-  it("TODO: skips an unreadable path instead of aborting symbol extraction", {
-    // extractFileSymbols -> readLiveFile has no try/catch around readFileSync
-    // and no isFile() check. Review finding: "readLiveFile throws on
-    // directories ... Callers do not catch this"
-    // (scripts/live-repo-engine.mjs:196-208, 421-423).
-  }, () => {
-    const workspace = createTempWorkspace({ prefix: "vibe-debrief-symbols3-", files: { "src/keep.js": "x\n" } });
+  it("skips directory, binary, oversized and invalid-root path without aborting symbol extraction", () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-symbols3-",
+      files: {
+        "src/keep.js": "import './dep.js';\nexport const keep = 1;\n",
+        "src/dep.js": "export const dep = 1;\n"
+      }
+    });
     try {
-      assert.doesNotThrow(() => extractFileSymbols(workspace.root, "src"));
+      const emptyShape = { exports: [], imports: [], functions: [], classes: [] };
+
+      // A directory is not a source file.
+      assert.deepEqual(extractFileSymbols(workspace.root, "src"), emptyShape);
+
+      // Binary and oversized files return the empty shape instead of decoded junk.
+      writeFileSync(workspace.path("blob.js"), Buffer.from([0x61, 0x00, 0x62]));
+      assert.deepEqual(extractFileSymbols(workspace.root, "blob.js"), emptyShape);
+      writeFileSync(workspace.path("big.js"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+      assert.deepEqual(extractFileSymbols(workspace.root, "big.js"), emptyShape);
+
+      // Invalid roots never throw.
+      for (const badRoot of [null, undefined, "", 0, {}, []]) {
+        assert.deepEqual(extractFileSymbols(badRoot, "src/keep.js"), emptyShape, `root ${String(badRoot)}`);
+      }
+
+      // A valid sibling still extracts after every bad input above.
+      const kept = extractFileSymbols(workspace.root, "src/keep.js");
+      assert.deepEqual(kept.exports, ["keep"]);
+      assert.deepEqual(kept.imports, [{ specifier: "./dep.js", source: "src/keep.js" }]);
     } finally {
       workspace.cleanup();
     }
@@ -1044,6 +2650,36 @@ describe("live-repo-engine scanImportGraph", () => {
     }
   });
 
+  it("normalizes filePaths through containment and skips escaping entries", () => {
+    // Story 8.1: graph nodes must be forward-slash workspace-relative keys.
+    // "./src/index.js" (and "src\\index.js" on win32) collapse onto
+    // "src/index.js"; `..`, absolute, UNC and leading-dash entries produce no
+    // nodes and never read outside the workspace.
+    const parent = mkdtempSync(join(tmpdir(), "vibe-debrief-outer-graph-"));
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-graph-guard-",
+      files: { "src/index.js": "import u from './lib/util.js';\n", "src/lib/util.js": "export const u = 1;\n" }
+    });
+    try {
+      writeFileSync(join(parent, "out.js"), "import leaked from './x.js';\n", "utf8");
+      const escaped = join("..", "out.js");
+      const spellings = ["./src/index.js"];
+      if (process.platform === "win32") spellings.push("src\\index.js");
+      const { adjacency } = scanImportGraph(workspace.root, {
+        filePaths: [...spellings, escaped, "C:\\out.js", "//srv/share/out.js", "-opt.js"]
+      });
+      assert.deepEqual([...adjacency.keys()], ["src/index.js"], "spellings must collapse to one normalized node");
+      assert.ok([...(adjacency.get("src/index.js") || [])].includes("src/lib/util.js"));
+      assert.ok(
+        ![...adjacency.keys(), ...[...adjacency.values()].flatMap((s) => [...s])].some((k) => k.includes("out.js")),
+        "escaping paths must not appear anywhere in the graph"
+      );
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+      workspace.cleanup();
+    }
+  });
+
   it("scans source files from the repo structure when no list is given, honoring maxFiles", () => {
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-graph2-",
@@ -1065,14 +2701,7 @@ describe("live-repo-engine scanImportGraph", () => {
     }
   });
 
-  it("TODO: resolves a bare directory import to its index file", {
-    // Candidate extensions are tried in order starting with "", so a directory
-    // named like the specifier wins before ./dir/index.js.
-    // Review finding: "Directory accepted as an import target ... a specifier
-    // like ./dir matches the directory" (scripts/live-repo-engine.mjs:634).
-    // Reproduced on win32: `import { z } from './sub'` produced the edge to
-    // "sub" (the directory), never "sub/index.js".
-  }, () => {
+  it("resolves a bare directory import to its index file", () => {
     const workspace = createTempWorkspace({
       prefix: "vibe-debrief-graph3-",
       files: {
@@ -1081,8 +2710,99 @@ describe("live-repo-engine scanImportGraph", () => {
       }
     });
     try {
-      const { adjacency } = scanImportGraph(workspace.root, { filePaths: ["src/index.js"] });
+      const { adjacency, reverseEdges } = scanImportGraph(workspace.root, { filePaths: ["src/index.js"] });
       assert.deepEqual([...(adjacency.get("src/index.js") || [])], ["src/sub/index.js"]);
+      assert.deepEqual([...reverseEdges.get("src/sub/index.js")], ["src/index.js"]);
+      assert.ok(!adjacency.has("src/sub"), "a directory must never be a graph node");
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("resolves directory imports across index extensions and ignores a directory without one", () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-graph-index-",
+      files: {
+        "index.js": ["import './sub-mjs';", "import './sub-ts';", "import './empty-dir';", "import './';"].join("\n"),
+        "sub-mjs/index.mjs": "export const m = 1;\n",
+        "sub-ts/index.ts": "export const t = 1;\n",
+        "empty-dir/readme.txt": "no index file here\n"
+      }
+    });
+    try {
+      const { adjacency } = scanImportGraph(workspace.root, { filePaths: ["index.js"] });
+      const edges = [...(adjacency.get("index.js") || [])].sort();
+      assert.ok(edges.includes("sub-mjs/index.mjs"), JSON.stringify(edges));
+      assert.ok(edges.includes("sub-ts/index.ts"), JSON.stringify(edges));
+      assert.ok(edges.includes("index.js"), `"./" must resolve inside the root, got ${JSON.stringify(edges)}`);
+      assert.ok(
+        !edges.some((e) => e === "empty-dir" || e === "" || e.startsWith("/")),
+        `directories and root-absolute paths must never be edges: ${JSON.stringify(edges)}`
+      );
+      assert.ok(!adjacency.has("empty-dir"));
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("skips mixed bad inputs without aborting the scan and keeps the valid file's edges", () => {
+    const parent = mkdtempSync(join(tmpdir(), "vibe-debrief-graph-bad-outside-"));
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-graph-bad-",
+      files: {
+        "src/index.js": "import './b.js';\n",
+        "src/b.js": "export const b = 1;\n",
+        "src/dir/keep.js": "export const k = 1;\n"
+      }
+    });
+    try {
+      writeFileSync(workspace.path("blob.js"), Buffer.from([0x00, 0x01, 0x02]));
+      writeFileSync(workspace.path("big.js"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+      writeFileSync(join(parent, "out.js"), "import './x.js';\n");
+      let result;
+      assert.doesNotThrow(() => {
+        result = scanImportGraph(workspace.root, {
+          filePaths: [
+            "src/index.js",
+            "src/dir",
+            "blob.js",
+            "big.js",
+            "missing.js",
+            join("..", "out.js"),
+            null
+          ]
+        });
+      });
+      const edges = [...(result.adjacency.get("src/index.js") || [])];
+      assert.deepEqual(edges, ["src/b.js"], JSON.stringify(edges));
+      for (const bad of ["src/dir", "blob.js", "big.js", "missing.js", "out.js"]) {
+        assert.ok(!result.adjacency.has(bad), `${bad} must not become a node`);
+      }
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+      workspace.cleanup();
+    }
+  });
+
+  it("returns empty maps for an invalid root or non-array filePaths without throwing", () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-graph-args-",
+      files: { "a.js": "import './b.js';\n", "b.js": "export const b = 1;\n" }
+    });
+    try {
+      for (const badRoot of [null, undefined, "", 0, {}, []]) {
+        const empty = scanImportGraph(badRoot, { filePaths: ["a.js"] });
+        assert.equal(empty.adjacency.size, 0, `root ${String(badRoot)}`);
+        assert.equal(empty.reverseEdges.size, 0, `root ${String(badRoot)}`);
+      }
+      for (const badFilePaths of ["a.js", {}, 42, true]) {
+        const empty = scanImportGraph(workspace.root, { filePaths: badFilePaths });
+        assert.equal(empty.adjacency.size, 0, `filePaths ${String(badFilePaths)}`);
+        assert.equal(empty.reverseEdges.size, 0, `filePaths ${String(badFilePaths)}`);
+      }
+      assert.doesNotThrow(() => scanImportGraph(workspace.root, null));
+      assert.ok(scanImportGraph(workspace.root, null).adjacency instanceof Map);
+      assert.doesNotThrow(() => scanImportGraph(workspace.root, { filePaths: ["a.js"], maxFiles: "many" }));
     } finally {
       workspace.cleanup();
     }

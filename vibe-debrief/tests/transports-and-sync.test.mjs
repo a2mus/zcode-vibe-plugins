@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -15,11 +16,23 @@ import {
   REPO_ROOT,
   buildDebriefFixture,
   createTempFixture,
+  createTempGitWorkspace,
+  createTempHome,
+  createTempWorkspace,
   readJsonFile,
   runHookRunner,
   runMcpServer,
   runNodeProcess
 } from "./helpers.mjs";
+
+const gitAvailable = (() => {
+  try {
+    return spawnSync("git", ["--version"], { encoding: "utf8", windowsHide: true }).status === 0;
+  } catch {
+    return false;
+  }
+})();
+const needsGit = gitAvailable ? false : "git binary is not available";
 
 const PANEL_URI = "ui://vibe-debrief/panel.html";
 const PANEL_MIME = "text/html;profile=mcp-app";
@@ -1371,3 +1384,237 @@ function respondWithChatJson(response, payload) {
     })
   );
 }
+
+// ---------------------------------------------------------------------------
+// Story 9.2: Stdio freshness lifecycle integration (zero-AI)
+// ---------------------------------------------------------------------------
+
+describe("Story 9.2 — stdio freshness lifecycle integration (zero-AI)", () => {
+  it(
+    "verifies freshness flow end-to-end across hooks and MCP with zero AI calls",
+    { skip: needsGit },
+    async () => {
+      const workspace = createTempGitWorkspace({
+        prefix: "vibe-debrief-freshness-stdio-",
+        files: { "src/view.mjs": "export const view = 1;\n" }
+      });
+      const home = createTempHome({ prefix: "vibe-debrief-freshness-home-" });
+
+      let aiRequestCount = 0;
+      const server = await startChatCompletionServer(() => {
+        aiRequestCount++;
+      });
+
+      const zeroAiEnv = {
+        VIBE_DEBRIEF_OPENAI_KEY: "",
+        OPENAI_API_KEY: "",
+        VIBE_DEBRIEF_OPENAI_BASE_URL: server.url
+      };
+
+      try {
+        // 1. user-prompt hook
+        const promptRes = await runHookRunner(
+          "user-prompt",
+          { user_prompt: "Refactor the view" },
+          { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) }
+        );
+        assert.deepEqual(parseHookFrame(promptRes, "user-prompt"), {});
+
+        // 2. post-tool hook with an Edit
+        const postToolRes = await runHookRunner(
+          "post-tool",
+          { tool_name: "Edit", tool_input: { file_path: "src/view.mjs" } },
+          { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) }
+        );
+        assert.deepEqual(parseHookFrame(postToolRes, "post-tool"), {});
+
+        // 3. vibe_debrief_publish
+        const publishArgs = {
+          responseType: "implementation",
+          tldrHeadline: "Refactored the view component cleanly.",
+          realWorldAnalogy: "Like updating a blueprint.",
+          touchedFiles: ["src/view.mjs"]
+        };
+        const publishResult = await callTool("vibe_debrief_publish", publishArgs, {
+          workspace,
+          home,
+          env: zeroAiEnv
+        });
+        const publishedState = publishResult.structuredContent;
+        const initialLock = publishedState.currentDebrief.freshness?.lock;
+        assert.match(initialLock, /^[0-9a-f]{8}$/);
+        assert.equal(publishedState.freshness.status, "live");
+        assert.equal(publishedState.freshness.stale, false);
+        assert.equal(publishedState.freshness.surfaces.currentDebrief.status, "live");
+        assert.equal(publishedState.freshness.surfaces.currentDebrief.lock, initialLock);
+        assert.equal(publishedState.freshness.surfaces.currentDebrief.currentLock, initialLock);
+        assert.match(publishResult.content[0].text, /> \*\*Freshness:\*\* Live/);
+
+        // 4. vibe_debrief_get_state (live)
+        const getStateLive = await callTool("vibe_debrief_get_state", {}, {
+          workspace,
+          home,
+          env: zeroAiEnv
+        });
+        const liveState = getStateLive.structuredContent;
+        assert.equal(liveState.freshness.status, "live");
+        assert.equal(liveState.freshness.stale, false);
+        assert.equal(liveState.freshness.surfaces.currentDebrief.lock, initialLock);
+        assert.match(getStateLive.content[0].text, /> \*\*Freshness:\*\* Live/);
+
+        // 5. Out-of-band file rewrite on disk
+        workspace.write("src/view.mjs", "export const view = 2;\n// out of band edit\n");
+
+        // 6. vibe_debrief_get_state (stale)
+        const getStateStale = await callTool("vibe_debrief_get_state", {}, {
+          workspace,
+          home,
+          env: zeroAiEnv
+        });
+        const staleState = getStateStale.structuredContent;
+        assert.equal(staleState.freshness.status, "stale");
+        assert.equal(staleState.freshness.stale, true);
+        assert.deepEqual(staleState.freshness.surfaces.currentDebrief.changed, ["src/view.mjs"]);
+        assert.equal(staleState.freshness.surfaces.currentDebrief.lock, initialLock, "carried lock must remain unchanged");
+        assert.notEqual(staleState.freshness.surfaces.currentDebrief.currentLock, initialLock);
+        assert.match(getStateStale.content[0].text, /Edited on disk since render: src\/view\.mjs/);
+
+        // 7. stop hook (agentPublishedThisTurn was cleared, or agent published early return)
+        const stopRes = await runHookRunner(
+          "stop",
+          { last_assistant_message: "Done with refactoring" },
+          { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) }
+        );
+        assert.deepEqual(parseHookFrame(stopRes, "stop"), {});
+
+        // 8. vibe_debrief_get_state again (still stale, lock identical to publish-time lock)
+        const getStateFinal = await callTool("vibe_debrief_get_state", {}, {
+          workspace,
+          home,
+          env: zeroAiEnv
+        });
+        const finalState = getStateFinal.structuredContent;
+        assert.equal(finalState.freshness.status, "stale");
+        assert.equal(finalState.freshness.stale, true);
+        assert.equal(finalState.freshness.surfaces.currentDebrief.lock, initialLock);
+        assert.deepEqual(finalState.freshness.surfaces.currentDebrief.changed, ["src/view.mjs"]);
+
+        // Zero AI requests received by the tripwire
+        assert.equal(aiRequestCount, 0, "must make zero AI requests");
+      } finally {
+        await server.close();
+        workspace.cleanup();
+        home.cleanup();
+      }
+    }
+  );
+
+  it(
+    "stop hook renders heuristic debrief with freshness lock, and advancing HEAD flags stale",
+    { skip: needsGit },
+    async () => {
+      const workspace = createTempGitWorkspace({
+        prefix: "vibe-debrief-stop-lock-",
+        files: { "src/engine.mjs": "export const ok = true;\n" }
+      });
+      const home = createTempHome({ prefix: "vibe-debrief-stop-home-" });
+
+      const zeroAiEnv = {
+        VIBE_DEBRIEF_OPENAI_KEY: "",
+        OPENAI_API_KEY: ""
+      };
+
+      try {
+        savePersistedState(workspace.root, {
+          lastUserPrompt: "Fix engine bug",
+          recentTouchedFiles: ["src/engine.mjs"],
+          agentPublishedThisTurn: false
+        });
+
+        // Run stop hook (renders heuristic debrief)
+        const stopRes = await runHookRunner(
+          "stop",
+          { last_assistant_message: "Fixed the engine error cleanly." },
+          { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) }
+        );
+        assert.deepEqual(parseHookFrame(stopRes, "stop"), {});
+
+        // Initial get_state is live
+        const get1 = await callTool("vibe_debrief_get_state", {}, { workspace, home, env: zeroAiEnv });
+        const state1 = get1.structuredContent;
+        assert.equal(state1.freshness.status, "live");
+        assert.equal(state1.freshness.stale, false);
+        const lock1 = state1.currentDebrief.freshness.lock;
+        assert.match(lock1, /^[0-9a-f]{8}$/);
+        assert.equal(state1.history.length, 1);
+        assert.equal(state1.history[0].freshness.lock, lock1);
+
+        // Make an out-of-band commit that moves HEAD without touching src/engine.mjs
+        workspace.write("other.txt", "unrelated\n");
+        assert.equal(workspace.git(["add", "-A"]).status, 0);
+        assert.equal(workspace.git(["commit", "-qm", "advance HEAD"]).status, 0);
+
+        // Next get_state reports stale with headChanged: true and changed: []
+        const get2 = await callTool("vibe_debrief_get_state", {}, { workspace, home, env: zeroAiEnv });
+        const state2 = get2.structuredContent;
+        assert.equal(state2.freshness.status, "stale");
+        assert.equal(state2.freshness.stale, true);
+        assert.equal(state2.freshness.surfaces.currentDebrief.headChanged, true);
+        assert.deepEqual(state2.freshness.surfaces.currentDebrief.changed, []);
+        assert.match(get2.content[0].text, /HEAD moved/);
+      } finally {
+        workspace.cleanup();
+        home.cleanup();
+      }
+    }
+  );
+
+  it(
+    "reports degraded when git is unavailable at read time, staying protocol-clean",
+    async () => {
+      const workspace = createTempWorkspace({
+        prefix: "vibe-debrief-missing-git-",
+        files: { "src/file.mjs": "export const x = 1;\n" }
+      });
+      const home = createTempHome({ prefix: "vibe-debrief-missing-git-home-" });
+
+      const missingGitEnv = {
+        GIT_PATH: join(workspace.root, "nonexistent-git-binary-xyz"),
+        VIBE_DEBRIEF_OPENAI_KEY: "",
+        OPENAI_API_KEY: ""
+      };
+
+      try {
+        savePersistedState(workspace.root, {
+          currentDebrief: {
+            id: "deb-with-lock",
+            responseType: "implementation",
+            tldrHeadline: "Locked debrief",
+            touchedFiles: ["src/file.mjs"],
+            freshness: {
+              lock: "aabbccdd",
+              headSha: "0".repeat(40),
+              files: { "src/file.mjs": "1".repeat(40) },
+              lockedAt: new Date().toISOString()
+            }
+          }
+        });
+
+        const getRes = await callTool("vibe_debrief_get_state", {}, {
+          workspace,
+          home,
+          env: missingGitEnv
+        });
+        const state = getRes.structuredContent;
+        assert.equal(state.freshness.status, "degraded");
+        assert.equal(state.freshness.stale, true);
+        assert.equal(state.freshness.surfaces.currentDebrief.reason, "git-unavailable");
+        assert.equal(state.freshness.surfaces.currentDebrief.currentLock, null);
+        assert.match(getRes.content[0].text, /Cannot verify freshness \(git-unavailable\)/);
+      } finally {
+        workspace.cleanup();
+        home.cleanup();
+      }
+    }
+  );
+});

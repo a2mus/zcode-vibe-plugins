@@ -415,14 +415,14 @@ describe("anti-rot-engine hot ring and freshness gate", () => {
     }
   });
 
-  it("TODO: compares the same SHA source on both sides of the gate", {
-    // checkFreshnessGate reads staged-index SHAs from batchGetBlobShas while
-    // litFiles entries are written from getFileBlobSha (working tree). The two
-    // semantics disagree, and checkFreshnessGate has no caller at all.
-    // Review finding: "Freshness and staleness checks are unreliable"
-    // (scripts/anti-rot-engine.mjs:122, scripts/live-repo-engine.mjs:215-233).
-    // Reproduced on win32: after an unstaged edit of a tracked file,
-    // checkFreshnessGate returned {fresh:true,stale:[]}.
+  it("compares the same working-tree SHA source on both sides of the gate", {
+    // Story 9.1 rewired checkFreshnessGate onto detectFileChanges, so both
+    // sides of the gate read the same unified working-tree blob SHAs (8.6)
+    // through resolveWorkspacePath containment (8.1).
+    // Pre-fix review finding: "Freshness and staleness checks are unreliable"
+    // — the gate read staged-index SHAs while litFiles entries were written
+    // from getFileBlobSha (working tree), and after an unstaged edit of a
+    // tracked file it returned {fresh:true,stale:[]} on win32.
     skip: gitAvailable ? false : "git binary is not available",
   }, () => {
     const workspace = createStateWorkspace({ files: { "a.txt": "one\n" } });
@@ -436,6 +436,16 @@ describe("anti-rot-engine hot ring and freshness gate", () => {
       const gate = checkFreshnessGate(workspace.root, { "a.txt": before });
       assert.deepEqual(gate.stale, ["a.txt"], "an unstaged edit must be reported stale");
       assert.equal(gate.fresh, false);
+      // Same source both sides: the current working-tree SHA now reads fresh,
+      // and "./" spellings normalize to the same entry via containment.
+      const current = getFileBlobSha(workspace.root, "a.txt");
+      assert.match(current, HEX_SHA);
+      assert.deepEqual(checkFreshnessGate(workspace.root, { "./a.txt": current }), { fresh: true, stale: [] });
+      // Escaping keys are refused by resolveWorkspacePath and fail safe stale.
+      assert.deepEqual(checkFreshnessGate(workspace.root, { "../outside.txt": current }), {
+        fresh: false,
+        stale: ["../outside.txt"]
+      });
     } finally {
       workspace.cleanup();
     }

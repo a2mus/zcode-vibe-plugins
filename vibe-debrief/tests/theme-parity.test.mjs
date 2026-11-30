@@ -6,6 +6,7 @@ import vm from "node:vm";
 import {
   PANEL_HTML_PATH,
   buildDebriefFixture,
+  buildFreshnessStatusFixture,
   contrastRatio,
   extractInlineScript,
   extractStyleContent,
@@ -40,7 +41,11 @@ function createPanelTestHarness({
   initTheme = "dark",
   omitInitTheme = false,
   debrief = buildDebriefFixture(),
-  emptyComputedStyles = false
+  emptyComputedStyles = false,
+  // STORY 9.3 — additive option: install a window.matchMedia stub that only
+  // matches "(prefers-color-scheme: light)", so tests can prove the OS-level
+  // light fallback. Default keeps today's no-matchMedia (dark) behavior.
+  osLight = false
 } = {}) {
   const styleText = extractStyleContent(PANEL_HTML);
   const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
@@ -310,11 +315,41 @@ function createPanelTestHarness({
     window: null
   };
 
+  let colorSchemeQuery = null;
+  const colorSchemeQueries = new Map();
+  let osLightNow = Boolean(osLight);
   sandbox.window = {
     addEventListener(type, fn) {
       if (!windowListeners.has(type)) windowListeners.set(type, []);
       windowListeners.get(type).push(fn);
     },
+    ...(osLight
+      ? {
+          matchMedia: (q) => {
+            // Same query string → same persistent object, so listeners
+            // registered once survive later matchMedia reads (a real browser
+            // keeps MediaQueryList state alive per query).
+            if (colorSchemeQueries.has(q)) return colorSchemeQueries.get(q);
+            const isLightQuery = String(q).includes("prefers-color-scheme: light");
+            const query = {
+              // Stateful: fireColorSchemeChange mutates osLightNow, so later
+              // matchMedia reads (applyEffectiveTheme re-queries) agree with
+              // the fired change event, like a real MediaQueryList.
+              get matches() {
+                return isLightQuery ? osLightNow : false;
+              },
+              _changeListeners: [],
+              addEventListener(type, fn) {
+                if (type === "change") query._changeListeners.push(fn);
+              },
+              removeEventListener() {}
+            };
+            if (isLightQuery) colorSchemeQuery = query;
+            colorSchemeQueries.set(q, query);
+            return query;
+          }
+        }
+      : {}),
     parent: {
       postMessage(msg) {
         outboundMessages.push(msg);
@@ -345,6 +380,7 @@ function createPanelTestHarness({
     documentElement,
     diagramSvg: elements.get("diagramSvg"),
     microBlockConcepts: elements.get("microBlockConcepts"),
+    freshnessPulse: elements.get("freshnessPulse"),
     canvasOps,
     outboundMessages,
     notifyHostTheme(theme) {
@@ -353,6 +389,11 @@ function createPanelTestHarness({
         method: "ui/notifications/host-context-changed",
         params: { theme }
       });
+    },
+    fireColorSchemeChange(matches) {
+      if (!colorSchemeQuery) return;
+      osLightNow = Boolean(matches);
+      for (const fn of colorSchemeQuery._changeListeners) fn({ matches: osLightNow });
     },
     pushDebrief(nextDebrief) {
       currentDebrief = nextDebrief;
@@ -953,5 +994,206 @@ describe("Story 7.1 — Stage 1 104px micro-visual theme parity", () => {
     assert.ok(block.innerHTML.includes("#0284c7"), "light micro-visual must use Field Desk Light --accent");
     assert.equal(block.innerHTML.includes("#121924"), false, "dark-only bg-panel must not leak into light micro-visual");
     assert.equal(block.innerHTML.includes("#38bdf8"), false, "dark-only accent must not leak into light micro-visual");
+  });
+});
+
+describe("Story 9.3 — freshness-pulse dual-theme parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/);
+  const lightVars = parseCssBlockVars(
+    styleText,
+    /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/
+  );
+  const pulseRendererSource = extractFunctionSource(scriptText, "renderFreshnessPulse");
+
+  const liveDebrief = () => buildDebriefFixture({ freshness: buildFreshnessStatusFixture() });
+  const staleDebrief = () =>
+    buildDebriefFixture({
+      freshness: buildFreshnessStatusFixture({
+        status: "stale",
+        stale: true,
+        changed: ["src/a.mjs", "src/b.mjs"],
+        unchanged: []
+      })
+    });
+
+  it("defines the freshness-pulse stroke & soft tokens with exact DESIGN.md values in both themes", () => {
+    // ux-vibecompass-v1/DESIGN.md 8-digit hex tokens converted to rgba:
+    // alpha = round(byte / 255, 2).
+    const expectedDark = {
+      "--fresh-stroke": "rgba(52, 211, 153, 0.44)", // fresh-stroke #34d39970
+      "--stale-stroke": "rgba(251, 191, 36, 0.52)", // stale-stroke #fbbf2485
+      "--fresh-soft": "rgba(52, 211, 153, 0.12)", // fresh-soft #34d3991f
+      "--stale-soft": "rgba(251, 191, 36, 0.12)" // stale-soft #fbbf241f
+    };
+    const expectedLight = {
+      "--fresh-stroke": "rgba(5, 150, 105, 0.44)", // fresh-stroke-light #05966970
+      "--stale-stroke": "rgba(217, 119, 6, 0.52)", // stale-stroke-light #d9770685
+      "--fresh-soft": "rgba(5, 150, 105, 0.1)", // fresh-soft-light #0596691a
+      "--stale-soft": "rgba(217, 119, 6, 0.12)" // stale-soft-light #d977061f
+    };
+    for (const [token, expected] of Object.entries(expectedDark)) {
+      assert.equal(darkVars[token], expected, `Dark HUD pulse token ${token} mismatch`);
+    }
+    for (const [token, expected] of Object.entries(expectedLight)) {
+      assert.equal(lightVars[token], expected, `Field Desk Light pulse token ${token} mismatch`);
+    }
+  });
+
+  it("encodes all three states via 1.5px stroke style + opacity from theme variables, never bare colors", () => {
+    assert.match(
+      styleText,
+      /\.freshness-pulse\s*\{[^}]*border:\s*1\.5px\s+solid\s+transparent/,
+      "pulse base must carry the 1.5px border width"
+    );
+    assert.match(
+      styleText,
+      /\.freshness-pulse\.is-live\s*\{[^}]*border-style:\s*solid[^}]*border-color:\s*var\(--fresh-stroke\)[^}]*background:\s*var\(--fresh-soft\)/,
+      "live state must be 1.5px solid fresh-stroke over fresh-soft"
+    );
+    assert.match(
+      styleText,
+      /\.freshness-pulse\.is-stale\s*\{[^}]*border-style:\s*dashed[^}]*border-color:\s*var\(--stale-stroke\)[^}]*background:\s*var\(--stale-soft\)[^}]*opacity:\s*0\.78/,
+      "stale state must be dashed stale-stroke at 0.78 opacity"
+    );
+    assert.match(
+      styleText,
+      /\.freshness-pulse\.is-degraded\s*\{[^}]*border-style:\s*dashed[^}]*border-color:\s*var\(--risk-border\)[^}]*background:\s*var\(--risk-soft\)/,
+      "degraded state must be dashed rose over risk-soft"
+    );
+    // The stale/live dot encoding uses the shared status dot tokens.
+    assert.match(
+      styleText,
+      /\.freshness-pulse \.pulse-dot\s*\{[^}]*background:\s*var\(--ok\)/,
+      "live dot must use the --ok token"
+    );
+    assert.match(
+      styleText,
+      /\.freshness-pulse\.is-stale \.pulse-dot\s*\{[^}]*background:\s*var\(--warn\)/,
+      "stale dot must use the --warn token"
+    );
+    // No transition may gate the state flip (latency contract: synchronous swap).
+    assert.equal(
+      /\.freshness-pulse[^{]*\{[^}]*transition/.test(styleText),
+      false,
+      "freshness-pulse must not declare CSS transitions"
+    );
+  });
+
+  it("keeps the pulse builder free of hardcoded color literals in both themes", () => {
+    assert.equal(
+      /#[0-9a-fA-F]{3,8}\b/.test(pulseRendererSource),
+      false,
+      "renderFreshnessPulse must not hardcode hex colors"
+    );
+    assert.equal(
+      /rgba?\(/.test(pulseRendererSource),
+      false,
+      "renderFreshnessPulse must not hardcode rgb/rgba colors"
+    );
+  });
+
+  it("renders live and stale pulses under both themes and keeps the state class across host toggles", async () => {
+    for (const theme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({ initTheme: theme, debrief: liveDebrief() });
+      await harness.flush();
+      const pill = harness.freshnessPulse;
+      assert.ok(pill, `freshnessPulse must register in the ${theme} harness`);
+      assert.equal(pill.classList.contains("is-live"), true, `${theme}: live pulse expected`);
+      assert.equal(pill.style.display, "inline-flex", `${theme}: live pulse must be visible`);
+
+      harness.pushDebrief(staleDebrief());
+      assert.equal(pill.classList.contains("is-stale"), true, `${theme}: stale pulse expected after push`);
+      assert.equal(pill.classList.contains("is-live"), false, `${theme}: stale must not keep is-live`);
+
+      harness.notifyHostTheme(theme === "dark" ? "light" : "dark");
+      assert.equal(
+        pill.classList.contains("is-stale"),
+        true,
+        `${theme}: state class must survive a host theme toggle`
+      );
+      harness.notifyHostTheme(theme);
+      assert.equal(pill.classList.contains("is-stale"), true, `${theme}: state class must survive the toggle back`);
+    }
+  });
+
+  it("applies Field Desk Light from prefers-color-scheme when the host omits its theme and preference is auto", async () => {
+    const harness = createPanelTestHarness({
+      omitInitTheme: true,
+      osLight: true,
+      debrief: liveDebrief()
+    });
+    await harness.flush();
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
+    assert.equal(harness.body.classList.contains("theme-light"), true);
+    assert.equal(harness.freshnessPulse.classList.contains("is-live"), true);
+  });
+
+  it("keeps an explicit host dark theme winning over an OS light preference", async () => {
+    const harness = createPanelTestHarness({
+      initTheme: "dark",
+      osLight: true,
+      debrief: liveDebrief()
+    });
+    await harness.flush();
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(harness.body.classList.contains("theme-light"), false);
+    assert.equal(harness.freshnessPulse.classList.contains("is-live"), true);
+  });
+
+  it("still defaults to dark when the host omits its theme and matchMedia is unavailable", async () => {
+    const harness = createPanelTestHarness({ omitInitTheme: true, debrief: liveDebrief() });
+    await harness.flush();
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(harness.freshnessPulse.classList.contains("is-live"), true);
+  });
+
+  it("re-applies the OS theme when prefers-color-scheme flips mid-session while unresolved and auto", async () => {
+    const harness = createPanelTestHarness({ omitInitTheme: true, osLight: true, debrief: liveDebrief() });
+    await harness.flush();
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
+
+    harness.fireColorSchemeChange(false);
+    assert.equal(
+      harness.documentElement.getAttribute("data-theme"),
+      "dark",
+      "OS flip to dark must re-apply the theme"
+    );
+
+    harness.fireColorSchemeChange(true);
+    assert.equal(
+      harness.documentElement.getAttribute("data-theme"),
+      "light",
+      "OS flip back to light must re-apply"
+    );
+    assert.equal(harness.body.classList.contains("theme-light"), true);
+  });
+
+  it("keeps the resolved host theme when the OS preference flips mid-session", async () => {
+    const harness = createPanelTestHarness({ omitInitTheme: true, osLight: true, debrief: liveDebrief() });
+    await harness.flush();
+    // OS starts light (osLight) and the panel follows it while unresolved.
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
+
+    harness.notifyHostTheme("dark");
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "dark");
+
+    harness.fireColorSchemeChange(false);
+    assert.equal(
+      harness.documentElement.getAttribute("data-theme"),
+      "dark",
+      "explicit host theme must win over a mid-session OS flip"
+    );
+  });
+
+  it("hides the pulse when the payload carries no freshness signal (never fabricates live)", async () => {
+    const harness = createPanelTestHarness({ initTheme: "light", debrief: buildDebriefFixture() });
+    await harness.flush();
+    const pill = harness.freshnessPulse;
+    assert.equal(pill.style.display, "none", "pulse must stay hidden without a freshness signal");
+    assert.equal(pill.classList.contains("is-live"), false);
+    assert.equal(pill.classList.contains("is-stale"), false);
+    assert.equal(pill.classList.contains("is-degraded"), false);
   });
 });

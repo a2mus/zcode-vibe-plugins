@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -54,6 +54,60 @@ export function createTempWorkspace({ prefix = "vibe-debrief-ws-", files = {} } 
   };
   for (const [relativePath, content] of Object.entries(files)) {
     workspace.write(relativePath, content);
+  }
+  return workspace;
+}
+
+export const ISOLATED_GIT_ENV = {
+  // Ignore the developer's global/system config so identity and hooks cannot
+  // leak into (or break) the temp repos these tests create.
+  GIT_CONFIG_GLOBAL: join(tmpdir(), "vibe-debrief-missing-gitconfig"),
+  GIT_CONFIG_SYSTEM: join(tmpdir(), "vibe-debrief-missing-gitconfig"),
+  GIT_TERMINAL_PROMPT: "0"
+};
+
+function runGitInDir(cwd, args, env = {}) {
+  return spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    windowsHide: true,
+    env: { ...process.env, ...ISOLATED_GIT_ENV, ...env }
+  });
+}
+
+/**
+ * Create a disposable git workspace with a fixed identity and deterministic
+ * commit dates. Returns the same shape as createTempWorkspace plus `git()`.
+ */
+export function createTempGitWorkspace({ prefix = "vibe-debrief-repo-", branch = "main", files = {}, commit = true } = {}) {
+  const root = createTempRoot(prefix);
+  const tools = createFileTools(root);
+  const workspace = {
+    root,
+    ...tools,
+    statePath: join(root, ".zcode", "vibe-debrief-state.json"),
+    git(args, env = {}) {
+      return runGitInDir(root, args, env);
+    },
+    cleanup() {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const init = workspace.git(["init", "-q", "-b", branch]);
+  assert.equal(init.status, 0, `git init failed: ${init.stderr}`);
+  assert.equal(workspace.git(["config", "user.email", "tests@vibe-debrief.local"]).status, 0);
+  assert.equal(workspace.git(["config", "user.name", "Vibe Debrief Tests"]).status, 0);
+  for (const [relativePath, content] of Object.entries(files)) {
+    workspace.write(relativePath, content);
+  }
+  if (commit) {
+    const stamp = "2026-01-05T10:00:00+00:00";
+    assert.equal(workspace.git(["add", "-A"]).status, 0);
+    const result = workspace.git(["commit", "-qm", "initial commit"], {
+      GIT_AUTHOR_DATE: stamp,
+      GIT_COMMITTER_DATE: stamp
+    });
+    assert.equal(result.status, 0, `git commit failed: ${result.stderr}`);
   }
   return workspace;
 }
@@ -219,6 +273,32 @@ export function buildPanelStateFixture({ debrief = {}, ...overrides } = {}) {
     ste100Enabled: true,
     turnCount: 1,
     currentDebrief: buildDebriefFixture(debrief),
+    ...overrides
+  };
+}
+
+/**
+ * Build one per-surface freshness status object with the full Story 9.2 shape
+ * (scripts/live-repo-engine.mjs assessFreshnessSurfaces output): `lock`,
+ * `headSha`, `files`, `lockedAt`, `status`, `stale`, `currentLock`,
+ * `currentHeadSha`, `headChanged`, `changed`, `unchanged`, `checkedAt`.
+ * Overrides replace any field, so tests build live/stale/degraded variants
+ * without duplicating the payload contract.
+ */
+export function buildFreshnessStatusFixture(overrides = {}) {
+  return {
+    lock: "3fa1c2d9",
+    headSha: "8f2c11d4e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0",
+    files: { "scripts/live-repo-engine.mjs": "aa51bb20" },
+    lockedAt: "2026-01-01T00:00:00.000Z",
+    status: "live",
+    stale: false,
+    currentLock: "3fa1c2d9",
+    currentHeadSha: "8f2c11d4e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0",
+    headChanged: false,
+    changed: [],
+    unchanged: ["scripts/live-repo-engine.mjs"],
+    checkedAt: "2026-01-01T00:05:00.000Z",
     ...overrides
   };
 }

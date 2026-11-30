@@ -17,10 +17,10 @@ import {
   loadPersistedState,
   PERSONAS,
   savePersistedState,
-  saveStandaloneHtmlArtifact
+  saveStandaloneHtmlArtifact,
+  withFreshnessLock
 } from "./debrief-engine.mjs";
 import {
-  getGitStatus,
   getFileBlobSha,
   computeFreshnessLock,
   detectFileChanges,
@@ -40,7 +40,8 @@ import {
   autoClearFog,
   checkImmuneTolerance,
   hashStructuralPair,
-  synthesizeGuardrailRule
+  synthesizeGuardrailRule,
+  extractLitBlobShas
 } from "./anti-rot-engine.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -65,6 +66,31 @@ function formatDebriefMarkdown(panelState) {
   const isBug = d.responseType === "bug";
   const metrics = d.ste100Metrics || {};
   const complexity = d.complexity || { level: "simple" };
+  const freshness = d.freshness || panelState.freshness || {};
+  let freshnessText = "Live";
+  if (freshness.status === "stale") {
+    const changed = Array.isArray(freshness.changed) ? freshness.changed : [];
+    const headChanged = Boolean(freshness.headChanged);
+    if (changed.length === 0 && !headChanged) {
+      // Digest-only drift (e.g. an unborn-HEAD lock meeting its first commit):
+      // "Edited on disk" would dangle with an empty file list.
+      freshnessText = "Out of date since render";
+    } else {
+      let text = "Edited on disk since render: ";
+      if (changed.length > 0) {
+        text += changed.slice(0, 5).join(", ");
+        if (changed.length > 5) text += " …";
+      }
+      if (headChanged) {
+        text += (changed.length > 0 ? " · " : "") + "HEAD moved";
+      }
+      freshnessText = text;
+    }
+  } else if (freshness.status === "degraded") {
+    const reason = freshness.reason || "unknown";
+    const detail = freshness.detail ? `: ${freshness.detail}` : "";
+    freshnessText = `Cannot verify freshness (${reason})${detail}`;
+  }
 
   const lines = [
     `# Vibe Debrief (${isBug ? "🐛 Bug / Error Fix" : "🚀 Implementation"}) — ${personaObj.badge}`,
@@ -72,6 +98,7 @@ function formatDebriefMarkdown(panelState) {
     `> **TL;DR:** ${d.tldrHeadline || "Visual summary ready."}`,
     `> **💡 Picture It Like This:** ${d.realWorldAnalogy || ""}`,
     `> **📖 Clarity:** \`${metrics.grade || "STE-80"} (${metrics.score || 85}%)\` · ~${metrics.estimatedReadSeconds || 30}s read · **Complexity:** \`${complexity.level}\``,
+    `> **Freshness:** ${freshnessText}`,
     ``
   ];
 
@@ -190,7 +217,7 @@ const TOOLS = [
   {
     name: "vibe_debrief_get_state",
     description:
-      "Get the current Vibe Debrief right-side panel state, including the latest STE-80 breakdown, SVG diagram, proof & uncertainty audit, verification checklist, complex explainer scenes, turn history, and ZCode Memory lessons.",
+      "Get the current Vibe Debrief right-side panel state, including freshness status against git/disk, the latest STE-80 breakdown, SVG diagram, proof & uncertainty audit, verification checklist, complex explainer scenes, turn history, and ZCode Memory lessons.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1039,7 +1066,8 @@ async function handleToolCall(name, args = {}) {
       concepts: args.concepts
     };
 
-    const newDebrief = ensureDebriefEnriched(draftDebrief, state);
+    const enriched = ensureDebriefEnriched(draftDebrief, state);
+    const newDebrief = withFreshnessLock(workspaceRoot, enriched);
 
     const prevHistory = Array.isArray(state.history) ? state.history : [];
     savePersistedState(workspaceRoot, {
@@ -1238,8 +1266,10 @@ async function handleToolCall(name, args = {}) {
     const guardrailStatus = checkGuardrailAnchors(workspaceRoot);
     const activeGuardrails = loadActiveGuardrails(workspaceRoot);
 
-    // Freshness gate
-    const freshStatus = detectFileChanges(workspaceRoot, atlasState.litFiles || {});
+    // Freshness gate — litFiles entries are { blobSha, ... } objects, so map
+    // them to the Record<relPath, string> shape detectFileChanges requires
+    // (Story 9.1: passing raw objects flagged every lit file stale).
+    const freshStatus = detectFileChanges(workspaceRoot, extractLitBlobShas(atlasState.litFiles));
 
     return {
       content: [

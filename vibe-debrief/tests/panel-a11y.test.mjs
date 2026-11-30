@@ -5,6 +5,8 @@ import vm from "node:vm";
 
 import {
   PANEL_HTML_PATH,
+  buildDebriefFixture,
+  buildFreshnessStatusFixture,
   contrastRatio,
   extractInlineScript,
   extractStyleContent,
@@ -13,6 +15,28 @@ import {
 } from "./helpers.mjs";
 
 const PANEL_HTML = readFileSync(PANEL_HTML_PATH, "utf8");
+
+/** Extract one function body by name from the inline panel script (balanced braces). */
+function extractFunctionSource(source, fnName) {
+  const marker = `function ${fnName}(`;
+  const start = source.indexOf(marker);
+  assert.ok(start !== -1, `Expected ${fnName}() in panel.html script`);
+  let depth = 0;
+  let inBody = false;
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === "{") {
+      depth += 1;
+      inBody = true;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (inBody && depth === 0) {
+        return source.slice(start, i + 1);
+      }
+    }
+  }
+  assert.fail(`Could not find closing brace for ${fnName}()`);
+}
 
 /**
  * Story 6.3 — read one representation out of a pre-bound dual-coded element.
@@ -202,6 +226,10 @@ function createPanelDomEnvironment({
   initialPersistedState = null
 } = {}) {
   const elements = new Map();
+  // Ids simulated as unresolvable (a real browser's setButtonBusy destroys
+  // the pulse spans via textContent); cleared again when a re-render parses
+  // them back into the tree via innerHTML.
+  const detachedIds = new Set();
   let activeElement = null;
   let rafCalls = 0;
   let speechCancels = 0;
@@ -242,7 +270,7 @@ function createPanelDomEnvironment({
 
   function parseRenderedChildren(html) {
     const children = [];
-    const tagRe = /<(g|div|button)\s+([^>]*class="[^"]*(?:diagram-node-group|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|concept-pill|stage1-drawer|popout-btn|stage1-close)[^"]*"[^>]*)>/gi;
+    const tagRe = /<(g|div|button|span)\s+([^>]*class="[^"]*(?:diagram-node-group|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|concept-pill|stage1-drawer|popout-btn|stage1-close|pulse-dot|pulse-icon|pulse-label)[^"]*"[^>]*)>/gi;
     for (const m of html.matchAll(tagRe)) {
       // Extract the id attribute if present so the element gets registered in the global map
       const idMatch = m[2].match(/\bid="([^"]+)"/);
@@ -334,6 +362,11 @@ function createPanelDomEnvironment({
       set(val) {
         el._innerHTML = String(val ?? "");
         el._children = parseRenderedChildren(el._innerHTML);
+        // Re-parsed children re-register: a detached id rendered back into
+        // the tree resolves again, like a real DOM after innerHTML.
+        for (const child of el._children) {
+          if (child.id) detachedIds.delete(child.id);
+        }
       }
     });
     if (id) elements.set(id, el);
@@ -441,7 +474,10 @@ function createPanelDomEnvironment({
     document: {
       documentElement,
       body,
-      getElementById: (id) => elements.get(id) || makeElement(id),
+      getElementById: (id) => {
+        if (detachedIds.has(id)) return null;
+        return elements.get(id) || makeElement(id);
+      },
       querySelectorAll(selector) {
         if (selector === ".view-tab") return tabIds.map((id) => elements.get(id));
         if (selector === ".scene-pill") {
@@ -567,6 +603,9 @@ function createPanelDomEnvironment({
   return {
     sandbox,
     elements,
+    detachElement(id) {
+      detachedIds.add(id);
+    },
     documentElement,
     body,
     canvasDrawOps,
@@ -3307,5 +3346,377 @@ describe("UX Views, Flows & Ergonomics Parity (v0.4.0)", () => {
     await env.flush();
     assert.equal(banner.style.display, "none");
     assert.equal(env.getActiveElement(), env.elements.get("tabBtnHud"));
+  });
+});
+
+describe("Story 9.3 — freshness-pulse ARIA, wordless encoding & click re-derive", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const pulseRendererSource = extractFunctionSource(scriptText, "renderFreshnessPulse");
+  // Banned VibeCompass jargon (epic-calm-hud-day1 owns the legacy-shell
+  // rename; this scan covers only the new pulse markup and rendered copy).
+  const BANNED_JARGON = /\b(STE-80|Rungs|Diff|Decoder|Debrief)\b/i;
+
+  const liveFreshness = () => buildFreshnessStatusFixture();
+  const staleFreshness = (overrides = {}) =>
+    buildFreshnessStatusFixture({
+      status: "stale",
+      stale: true,
+      changed: ["src/a.mjs", "src/b.mjs", "src/c.mjs", "src/d.mjs"],
+      unchanged: [],
+      ...overrides
+    });
+  const degradedFreshness = (overrides = {}) =>
+    buildFreshnessStatusFixture({
+      status: "degraded",
+      stale: true,
+      currentLock: null,
+      currentHeadSha: null,
+      reason: "git-unavailable",
+      ...overrides
+    });
+
+  const assertPulseCopyJargonFree = (env) => {
+    const pill = env.elements.get("freshnessPulse");
+    const label = env.elements.get("pulseLabel");
+    for (const text of [pill.getAttribute("aria-label"), pill.getAttribute("title"), label.textContent, pill.textContent]) {
+      if (!text) continue;
+      assert.equal(BANNED_JARGON.test(text), false, `Banned jargon leaked into pulse copy: "${text}"`);
+    }
+  };
+
+  it("announces through a wrapper status region while keeping the pulse an operable button without inline handlers", () => {
+    // role="status" is not a permitted role on <button>: placing it on the
+    // button overrides its operable semantics, so a wrapper div carries the
+    // status region while the button keeps its implicit button role.
+    const wrapperMatch = PANEL_HTML.match(/<div[^>]*id="freshnessPulseStatus"[^>]*>/);
+    assert.ok(wrapperMatch, "freshness status wrapper must exist in the static markup");
+    const wrapperTag = wrapperMatch[0];
+    assert.match(wrapperTag, /role="status"/, "announcements must come from the wrapper status region");
+    assert.match(wrapperTag, /aria-live="polite"/, "announcements must be polite");
+    const buttonMatch = PANEL_HTML.match(/<button[^>]*id="freshnessPulse"[^>]*>/);
+    assert.ok(buttonMatch, "freshnessPulse button must exist in the static markup");
+    const buttonTag = buttonMatch[0];
+    assert.match(buttonTag, /type="button"/, "pulse must be a real type=button");
+    assert.match(buttonTag, /class="freshness-pulse"/);
+    assert.equal(
+      /role="/.test(buttonTag),
+      false,
+      "button must keep its implicit operable role (no ARIA role override)"
+    );
+    assert.equal(/\son[a-z]+\s*=/i.test(buttonTag), false, "pulse button must not use inline event handlers");
+    // Icon + dot + label carriers exist statically.
+    assert.match(PANEL_HTML, /<span class="pulse-dot" id="pulseDot" aria-hidden="true"><\/span>/);
+    assert.match(PANEL_HTML, /<span class="pulse-icon" id="pulseIcon" aria-hidden="true"><\/span>/);
+    assert.match(PANEL_HTML, /<span class="pulse-label" id="pulseLabel"><\/span>/);
+  });
+
+  it("encodes state by stroke style + opacity + icon in markup, never color alone", () => {
+    // Stroke style + width live in CSS shared by both themes.
+    assert.match(styleText, /\.freshness-pulse\s*\{[^}]*border:\s*1\.5px\s+solid\s+transparent/);
+    assert.match(styleText, /\.freshness-pulse\.is-live\s*\{[^}]*border-style:\s*solid/);
+    assert.match(styleText, /\.freshness-pulse\.is-stale\s*\{[^}]*border-style:\s*dashed/);
+    assert.match(styleText, /\.freshness-pulse\.is-stale\s*\{[^}]*opacity:\s*0\.78/);
+    assert.match(styleText, /\.freshness-pulse\.is-degraded\s*\{[^}]*border-style:\s*dashed/);
+    // The non-color icon glyphs are wired in the renderer: refresh for
+    // stale, warning for degraded; the live steady dot stays glyph-free.
+    assert.ok(pulseRendererSource.includes('"↻"'), "stale state must wire the refresh glyph");
+    assert.ok(pulseRendererSource.includes('"⚠"'), "degraded state must wire the warning glyph");
+    assert.equal(pulseRendererSource.includes('"↻"') && pulseRendererSource.includes('"⚠"'), true);
+  });
+
+  it("keeps banned VibeCompass jargon out of the pulse markup and builder copy", () => {
+    const buttonTag = PANEL_HTML.match(/<button[^>]*id="freshnessPulse"[^>]*>/)[0];
+    assert.equal(BANNED_JARGON.test(buttonTag), false, "static pulse markup must stay jargon-free");
+    assert.equal(
+      BANNED_JARGON.test(pulseRendererSource),
+      false,
+      "pulse builder labels, aria strings, and titles must stay jargon-free"
+    );
+  });
+
+  it("renders the live state with steady dot and no icon after the initial state load", async () => {
+    const debrief = buildDebriefFixture({ freshness: liveFreshness() });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-live"), true);
+    assert.equal(pill.style.display, "inline-flex");
+    assert.equal(pill.classList.contains("is-stale"), false);
+    assert.equal(pill.classList.contains("is-degraded"), false);
+    assert.equal(env.elements.get("pulseIcon").textContent, "", "live pulse carries no icon glyph");
+    assert.equal(env.elements.get("pulseDot").style.display, "", "live steady dot stays visible");
+    assert.equal(env.elements.get("pulseLabel").textContent, "Live");
+    assert.match(pill.getAttribute("aria-label"), /Live/);
+    assertPulseCopyJargonFree(env);
+  });
+
+  it("flips live to stale synchronously inside the tool-result render pass (<500ms budget, no flush)", async () => {
+    const debrief = buildDebriefFixture({ freshness: liveFreshness() });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-live"), true);
+
+    debrief.freshness = staleFreshness({ changed: ["src/late.mjs"] });
+    env.pushState({
+      projectName: "demo-hud-app",
+      activePersona: "vibe-mentor",
+      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "Vibe Mentor" }],
+      ste100Enabled: true,
+      confirmedLessons: [],
+      history: [],
+      currentDebrief: debrief
+    });
+
+    // No flush: the flip must complete inside the synchronous render pass.
+    assert.equal(pill.classList.contains("is-stale"), true);
+    assert.equal(pill.classList.contains("is-live"), false);
+    assert.equal(env.elements.get("pulseIcon").textContent, "↻");
+    assert.equal(env.elements.get("pulseLabel").textContent, "Edited on disk");
+    const aria = pill.getAttribute("aria-label");
+    assert.match(aria, /Files edited on disk/);
+    assert.match(aria, /src\/late\.mjs/);
+    assertPulseCopyJargonFree(env);
+  });
+
+  it("caps changed-path naming at 3 paths in the stale aria label", async () => {
+    const debrief = buildDebriefFixture({ freshness: staleFreshness() });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    const aria = env.elements.get("freshnessPulse").getAttribute("aria-label");
+    assert.match(aria, /src\/a\.mjs/);
+    assert.match(aria, /src\/b\.mjs/);
+    assert.match(aria, /src\/c\.mjs/);
+    assert.equal(aria.includes("src/d.mjs"), false, "aria must name at most 3 changed paths");
+  });
+
+  it("uses the HEAD-moved stale label when only the git HEAD changed", async () => {
+    const debrief = buildDebriefFixture({
+      freshness: staleFreshness({ changed: [], headChanged: true })
+    });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-stale"), true);
+    assert.equal(env.elements.get("pulseIcon").textContent, "↻");
+    assert.equal(env.elements.get("pulseLabel").textContent, "HEAD moved");
+    assert.match(pill.getAttribute("aria-label"), /Git HEAD moved/);
+    assertPulseCopyJargonFree(env);
+  });
+
+  it("renders the degraded git-unavailable state naming the first unreadable path (up to 3 in aria)", async () => {
+    const debrief = buildDebriefFixture({
+      freshness: degradedFreshness({
+        files: {
+          "src/unreadable.mjs": "deadbeef",
+          "src/other.mjs": "cafebabe",
+          "src/third.mjs": "beefcafe",
+          "src/fourth.mjs": "aaaaaaaa"
+        }
+      })
+    });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-degraded"), true);
+    assert.equal(pill.classList.contains("is-live"), false, "degraded must never read as live");
+    assert.equal(env.elements.get("pulseIcon").textContent, "⚠");
+    assert.equal(env.elements.get("pulseDot").style.display, "none");
+    assert.equal(env.elements.get("pulseLabel").textContent, "Can't verify · git unavailable");
+    const aria = pill.getAttribute("aria-label");
+    assert.match(aria, /Can't verify against disk/);
+    assert.match(aria, /src\/unreadable\.mjs/);
+    assert.equal(aria.includes("src/fourth.mjs"), false, "aria must name at most 3 unreadable paths");
+    assertPulseCopyJargonFree(env);
+  });
+
+  it("renders the degraded unlocked-legacy state without a path and never as live", async () => {
+    const debrief = buildDebriefFixture({
+      freshness: degradedFreshness({ reason: "unlocked", files: {} })
+    });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-degraded"), true);
+    assert.equal(pill.classList.contains("is-live"), false);
+    assert.equal(env.elements.get("pulseIcon").textContent, "⚠");
+    assert.equal(env.elements.get("pulseLabel").textContent, "Can't verify · no freshness lock");
+    assertPulseCopyJargonFree(env);
+  });
+
+  it("clamps degraded git-failed detail to 120 chars in the title only", async () => {
+    const detail = "fatal: " + "a".repeat(120) + "ENDMARK";
+    const debrief = buildDebriefFixture({
+      freshness: degradedFreshness({ reason: "git-failed", detail, files: { "src/locked.mjs": "aa" } })
+    });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    const title = env.elements.get("freshnessPulse").getAttribute("title");
+    assert.ok(title, "degraded git-failed must expose a title");
+    assert.ok(title.includes(detail.slice(0, 120)), "title must carry the first 120 chars of detail");
+    assert.equal(title.includes("ENDMARK"), false, "title must clamp detail at 120 chars");
+  });
+
+  it("hides the pulse when the displayed payload carries no freshness signal (never fabricates live)", async () => {
+    const debrief = buildDebriefFixture({ freshness: liveFreshness() });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-live"), true);
+
+    const bareDebrief = buildDebriefFixture();
+    delete bareDebrief.freshness;
+    env.pushState({
+      projectName: "demo-hud-app",
+      activePersona: "vibe-mentor",
+      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "Vibe Mentor" }],
+      ste100Enabled: true,
+      confirmedLessons: [],
+      history: [],
+      currentDebrief: bareDebrief
+    });
+    assert.equal(pill.style.display, "none", "missing freshness signal must hide the pulse");
+    assert.equal(pill.classList.contains("is-live"), false, "pulse must never claim live without a signal");
+  });
+
+  it("reflects the freshness of the viewed history snapshot and re-derives latest on click", async () => {
+    const liveDebrief = buildDebriefFixture({ freshness: liveFreshness() });
+    const staleSnapshot = buildDebriefFixture({
+      id: "turn-past",
+      createdAt: "2026-11-23T11:30:00.000Z",
+      tldrHeadline: "Past snapshot turn.",
+      freshness: staleFreshness({ changed: ["src/old.mjs"], unchanged: [] })
+    });
+    const env = createPanelDomEnvironment();
+    env.pushState({
+      projectName: "demo-hud-app",
+      activePersona: "vibe-mentor",
+      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "Vibe Mentor" }],
+      ste100Enabled: true,
+      confirmedLessons: [],
+      history: [staleSnapshot],
+      currentDebrief: liveDebrief
+    });
+
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-live"), true);
+
+    const items = env.elements.get("historyListContainer").querySelectorAll(".history-item");
+    assert.equal(items.length, 1);
+    items[0].dispatchEvent({ type: "click" });
+    assert.equal(pill.classList.contains("is-stale"), true, "snapshot freshness must drive the pulse");
+    assert.equal(env.elements.get("pulseLabel").textContent, "Edited on disk");
+    assert.match(pill.getAttribute("aria-label"), /src\/old\.mjs/);
+  });
+
+  it("re-derives from disk on click via vibe_debrief_get_state { refresh: true } and re-renders", async () => {
+    const debrief = buildDebriefFixture({ freshness: liveFreshness() });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-live"), true);
+
+    // Simulate an out-of-band disk edit: mutate the held debrief so the next
+    // get_state payload (built at call time) reports stale.
+    debrief.freshness = staleFreshness({ changed: ["src/late.mjs"], unchanged: [] });
+    const callsBefore = env.toolCalls.length;
+    pill.dispatchEvent({ type: "click" });
+
+    const pulseCalls = env.toolCalls.slice(callsBefore).filter((c) => c.name === "vibe_debrief_get_state");
+    assert.equal(pulseCalls.length, 1, "click must issue exactly one get_state call");
+    // Spread into a local object: arguments live in the vm realm, and
+    // deepStrictEqual compares prototypes across realms.
+    assert.deepEqual({ ...pulseCalls[0].arguments }, { refresh: true });
+    assert.equal(pill.disabled, true, "pill must signal busy while re-deriving");
+    assert.equal(pill.getAttribute("aria-busy"), "true");
+
+    await env.flush();
+    assert.equal(pill.disabled, false, "busy state must clear after re-derive");
+    assert.equal(pill.hasAttribute("aria-busy"), false);
+    assert.equal(pill.classList.contains("is-stale"), true, "pill must re-render from the returned disk truth");
+    assert.equal(env.elements.get("pulseIcon").textContent, "↻");
+    assert.equal(env.getActiveElement(), pill, "focus must return to the pill after the busy cycle");
+    assertPulseCopyJargonFree(env);
+  });
+
+  it("labels digest-only drift without a file story as Out of date (never claims a disk edit it cannot name)", async () => {
+    const debrief = buildDebriefFixture({
+      freshness: staleFreshness({ changed: [], unchanged: [], headChanged: false })
+    });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    const pill = env.elements.get("freshnessPulse");
+    assert.equal(pill.classList.contains("is-stale"), true);
+    assert.equal(env.elements.get("pulseLabel").textContent, "Out of date");
+    assert.equal(pill.getAttribute("aria-label"), "Out of date since this view. Click to re-check now.");
+    assertPulseCopyJargonFree(env);
+  });
+
+  it("rebuilds the busy-destroyed child spans through innerHTML and lands the state text", async () => {
+    const debrief = buildDebriefFixture({ freshness: liveFreshness() });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+
+    // setButtonBusy replaces the pill's textContent, destroying the carrier
+    // spans in a real browser; simulate that by detaching them from the
+    // stub lookup so only the innerHTML rebuild path can restore them.
+    env.detachElement("pulseDot");
+    env.detachElement("pulseIcon");
+    env.detachElement("pulseLabel");
+
+    debrief.freshness = staleFreshness({ changed: ["src/late.mjs"], unchanged: [] });
+    env.pushState({
+      projectName: "demo-hud-app",
+      activePersona: "vibe-mentor",
+      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "Vibe Mentor" }],
+      ste100Enabled: true,
+      confirmedLessons: [],
+      history: [],
+      currentDebrief: debrief
+    });
+
+    const rebuiltLabel = env.elements.get("pulseLabel");
+    assert.ok(rebuiltLabel, "rebuild markup must re-register pulseLabel");
+    assert.equal(rebuiltLabel.textContent, "Edited on disk");
+    assert.equal(env.elements.get("pulseIcon").textContent, "↻");
+    assert.equal(env.elements.get("freshnessPulse").classList.contains("is-stale"), true);
+  });
+
+  it("re-derives on Enter as well as click (keyboard parity)", async () => {
+    const debrief = buildDebriefFixture({ freshness: liveFreshness() });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: debrief } });
+    await env.flush();
+    const pill = env.elements.get("freshnessPulse");
+    const callsBefore = env.toolCalls.length;
+
+    let preventedCount = 0;
+    const trackPreventDefault = () => {
+      preventedCount += 1;
+    };
+    pill.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: trackPreventDefault });
+    const pulseCalls = env.toolCalls.slice(callsBefore).filter((c) => c.name === "vibe_debrief_get_state");
+    assert.equal(pulseCalls.length, 1, "Enter must issue the same re-derive call");
+    assert.equal(
+      preventedCount,
+      1,
+      "Enter must preventDefault so the browser's native click translation cannot double-fire the handler"
+    );
+    assert.deepEqual({ ...pulseCalls[0].arguments }, { refresh: true });
+
+    await env.flush();
+    const spaceCalls = env.toolCalls.slice(callsBefore + 1);
+    pill.dispatchEvent({ type: "keydown", key: " ", preventDefault: trackPreventDefault });
+    const afterSpace = env.toolCalls.filter((c) => c.name === "vibe_debrief_get_state").length;
+    assert.equal(afterSpace > spaceCalls.length, true, "Space must also trigger the re-derive");
+    assert.equal(preventedCount, 2, "Space must preventDefault too");
+    assert.deepEqual({ ...env.toolCalls.at(-1).arguments }, { refresh: true });
   });
 });

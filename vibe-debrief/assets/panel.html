@@ -41,6 +41,14 @@
         --teal-soft: rgba(45, 212, 191, 0.14);
         --teal-border: rgba(45, 212, 191, 0.35);
 
+        /* STORY 9.3 freshness-pulse strokes & washes (ux-vibecompass-v1 DESIGN.md
+           fresh-stroke #34d39970 / stale-stroke #fbbf2485 / fresh-soft #34d3991f /
+           stale-soft #fbbf241f; 8-digit alpha converted to 2-decimal rgba) */
+        --fresh-stroke: rgba(52, 211, 153, 0.44);
+        --stale-stroke: rgba(251, 191, 36, 0.52);
+        --fresh-soft: rgba(52, 211, 153, 0.12);
+        --stale-soft: rgba(251, 191, 36, 0.12);
+
         /* Fixed media & external canvas stages */
         --brand-sky: #0ea5e9;
         --brand-indigo: #6366f1;
@@ -105,6 +113,14 @@
         --teal: #0d9488;
         --teal-soft: rgba(13, 148, 136, 0.1);
         --teal-border: rgba(13, 148, 136, 0.3);
+
+        /* STORY 9.3 freshness-pulse strokes & washes (Field Desk Light:
+           fresh-stroke #05966970 / stale-stroke #d9770685 / fresh-soft
+           #0596691a / stale-soft #d977061f) */
+        --fresh-stroke: rgba(5, 150, 105, 0.44);
+        --stale-stroke: rgba(217, 119, 6, 0.52);
+        --fresh-soft: rgba(5, 150, 105, 0.1);
+        --stale-soft: rgba(217, 119, 6, 0.12);
         --grid-dot: rgba(30, 41, 59, 0.12);
 
         /* Light canvas stages: DESIGN.md bg-elevated-light + accent-light grid */
@@ -726,6 +742,80 @@
         background: var(--teal-soft);
         color: var(--teal);
         border: 1px solid var(--teal-border);
+      }
+
+      /* STORY 9.3: Visual Freshness Pulse — wordless live/stale/degraded cue
+         (ux-vibecompass-v1 DESIGN.md freshness-pulse). State is encoded by
+         stroke style + opacity + icon, never color alone (Accessibility
+         Floor). Colors come only from the theme variables above; no
+         transition on border/opacity so the state flip is instant inside
+         the render pass (<500ms budget), and the global reduced-motion
+         block keeps the flip animation-free. */
+      .freshness-pulse {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 9999px;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.2;
+        font-family: var(--font-sans);
+        color: var(--text-primary);
+        background: transparent;
+        border: 1.5px solid transparent;
+        cursor: pointer;
+        text-align: left;
+        max-width: 100%;
+      }
+
+      .freshness-pulse.is-live {
+        border-style: solid;
+        border-color: var(--fresh-stroke);
+        background: var(--fresh-soft);
+      }
+
+      .freshness-pulse.is-stale {
+        border-style: dashed;
+        border-color: var(--stale-stroke);
+        background: var(--stale-soft);
+        opacity: 0.78;
+      }
+
+      .freshness-pulse.is-degraded {
+        border-style: dashed;
+        border-color: var(--risk-border);
+        background: var(--risk-soft);
+      }
+
+      .freshness-pulse .pulse-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background: var(--ok);
+        flex: none;
+      }
+
+      .freshness-pulse.is-stale .pulse-dot {
+        background: var(--warn);
+      }
+
+      .freshness-pulse.is-degraded .pulse-dot {
+        display: none;
+      }
+
+      .freshness-pulse .pulse-icon {
+        font-size: 11px;
+        line-height: 1;
+      }
+
+      /* Long paths must never stretch the pill: ellipsize the visible copy
+         (full paths stay available in aria-label/title). */
+      .freshness-pulse .pulse-label {
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
 
       .pill-neutral {
@@ -2050,7 +2140,7 @@
           <div class="pop-row">
             <label for="gearThemeSelect">Surface Theme</label>
             <select class="pop-chip" id="gearThemeSelect" aria-label="Surface Theme">
-              <option value="auto">Auto (Host)</option>
+              <option value="auto">Auto (Host → OS → Dark)</option>
               <option value="dark">Dark HUD</option>
               <option value="light">Field Desk Light</option>
             </select>
@@ -2126,6 +2216,20 @@
             <span class="minimal-badge" id="minimalStripBadge">✅ Minimal Mode · Verified</span>
             <span class="minimal-label" id="minimalStripLabel">Trivial turn verified.</span>
             <button class="btn minimal-expand" id="btnMinimalExpand" type="button" aria-expanded="false" aria-controls="radarCard" aria-label="Expand the full debrief for this minimal turn">Expand</button>
+          </div>
+
+          <!-- STORY 9.3: VISUAL FRESHNESS PULSE — wordless live/stale/degraded cue.
+               State = stroke style + opacity + icon, never color alone; a wrapper
+               status region (role="status" is not a permitted role on <button>
+               and would override its operable semantics) carries the polite
+               announcements while the pill stays a real button, and clicking it
+               re-derives freshness from disk. Hidden until a signal arrives. -->
+          <div class="freshness-status" id="freshnessPulseStatus" role="status" aria-live="polite">
+            <button type="button" class="freshness-pulse" id="freshnessPulse" style="display: none;">
+              <span class="pulse-dot" id="pulseDot" aria-hidden="true"></span>
+              <span class="pulse-icon" id="pulseIcon" aria-hidden="true"></span>
+              <span class="pulse-label" id="pulseLabel"></span>
+            </button>
           </div>
 
           <!-- 10s Radar Card (Top of Fold) -->
@@ -2446,6 +2550,7 @@
           activeView: "hud",
           xrayMode: "plain",
           hostTheme: "dark",
+          hostThemeResolved: false,
           selectedNodeId: null,
           selectedFilePath: null,
           activeConceptSlug: null,
@@ -2669,10 +2774,32 @@
           };
         }
 
+        // STORY 9.3 — OS-level light preference fallback. Guarded like
+        // prefersReducedMotion(): harnesses and hosts without matchMedia
+        // simply resolve to dark.
+        function prefersColorSchemeLight() {
+          try {
+            return Boolean(
+              typeof window.matchMedia === "function" &&
+                window.matchMedia("(prefers-color-scheme: light)").matches
+            );
+          } catch {
+            return false;
+          }
+        }
+
+        // Theme precedence (STORY 9.3): explicit gear preference > resolved
+        // host theme > OS prefers-color-scheme > dark. An omitted host theme
+        // is no longer treated as an explicit dark signal, so the OS
+        // fallback can win when the host says nothing.
         function resolveEffectiveTheme() {
           const pref = currentState?.themePreference;
           if (pref === "dark" || pref === "light") return pref;
-          return uiState.hostTheme === "light" ? "light" : "dark";
+          if (uiState.hostThemeResolved) {
+            return uiState.hostTheme === "light" ? "light" : "dark";
+          }
+          if (prefersColorSchemeLight()) return "light";
+          return "dark";
         }
 
         function applyEffectiveTheme() {
@@ -2695,6 +2822,7 @@
 
         function applyHostTheme(theme) {
           uiState.hostTheme = theme === "light" ? "light" : "dark";
+          uiState.hostThemeResolved = true;
           applyEffectiveTheme();
         }
 
@@ -2997,6 +3125,237 @@
           }
         }
 
+        // ---------------------------------------------------------------------
+        // STORY 9.3 — Visual Freshness Pulse (FR-5/SM-3; DESIGN.md
+        // freshness-pulse component). Binds to the DISPLAYED debrief's
+        // `freshness` status object (loadHistoryEntry swaps currentDebrief for
+        // snapshots, so history views are covered for free), falling back to
+        // the top-level freshness.surfaces.currentDebrief mirror from Story
+        // 9.2. The live/stale/degraded flip is a synchronous class +
+        // attribute swap inside the render pass — no setTimeout, debounce, or
+        // transition — so a stale payload pushed via ui/notifications/
+        // tool-result lands visibly well inside the 500ms budget. State is
+        // encoded by stroke style (solid vs dashed) + opacity (0.78 stale) +
+        // icon (steady dot / refresh / warning), never color alone
+        // (Accessibility Floor). Dynamic paths/detail flow only through
+        // textContent and setAttribute — never HTML interpolation — so no
+        // escaping gap exists. renderFreshnessPulse(status) is the handoff
+        // API for Epics 13/14/17 surfaces: pass any surface's freshness
+        // object to render it. The fixed freshnessPulse/pulse* element IDs
+        // make this instance single-surface (the HUD); mounting a second
+        // instance needs a parameterized-root refactor first.
+        // ---------------------------------------------------------------------
+        const FRESHNESS_MAX_PATHS = 3;
+        const FRESHNESS_DETAIL_MAX_CHARS = 120;
+        const FRESHNESS_PATH_MAX_CHARS = 60;
+
+        function isFreshnessObject(value) {
+          return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+        }
+
+        function resolveFreshnessSignal() {
+          const debrief = currentState && currentState.currentDebrief;
+          if (isFreshnessObject(debrief && debrief.freshness)) return debrief.freshness;
+          const top = currentState && currentState.freshness;
+          if (isFreshnessObject(top && top.surfaces && top.surfaces.currentDebrief)) {
+            return top.surfaces.currentDebrief;
+          }
+          return null;
+        }
+
+        function collectFreshnessPaths(status, key) {
+          const values = Array.isArray(status && status[key]) ? status[key] : [];
+          const paths = [];
+          for (const value of values) {
+            const path = String(
+              typeof value === "string" ? value : (value && (value.path || value.file)) || ""
+            ).trim();
+            if (path && !paths.includes(path)) paths.push(path);
+            if (paths.length >= FRESHNESS_MAX_PATHS) break;
+          }
+          return paths;
+        }
+
+        function collectFreshnessFileKeys(status) {
+          const files = isFreshnessObject(status) && isFreshnessObject(status.files) ? status.files : {};
+          return Object.keys(files)
+            .map((key) => String(key).trim())
+            .filter(Boolean)
+            .slice(0, FRESHNESS_MAX_PATHS);
+        }
+
+        // Visible pill copy only; full paths stay in the aria label so
+        // assistive tech keeps the complete picture.
+        function truncateFreshnessPath(path) {
+          return path.length > FRESHNESS_PATH_MAX_CHARS
+            ? path.slice(0, FRESHNESS_PATH_MAX_CHARS - 1) + "…"
+            : path;
+        }
+
+        function renderFreshnessPulse(freshness) {
+          const pill = document.getElementById("freshnessPulse");
+          if (!pill) return;
+          const status = freshness === undefined ? resolveFreshnessSignal() : freshness;
+          const state =
+            isFreshnessObject(status) &&
+            (status.status === "live" || status.status === "stale" || status.status === "degraded")
+              ? status.status
+              : "";
+          if (!state) {
+            // Fail-safe: a missing or unknown freshness signal hides the
+            // pulse — the panel never claims live without disk truth.
+            pill._freshnessRenderKey = "";
+            pill.style.display = "none";
+            pill.classList.remove("is-live", "is-stale", "is-degraded");
+            return;
+          }
+
+          const changedPaths = state === "stale" ? collectFreshnessPaths(status, "changed") : [];
+          const headOnly = state === "stale" && changedPaths.length === 0 && Boolean(status.headChanged);
+          const degradedPaths = state === "degraded" ? collectFreshnessFileKeys(status) : [];
+          const detail =
+            state === "degraded" && status.detail
+              ? String(status.detail).trim().slice(0, FRESHNESS_DETAIL_MAX_CHARS)
+              : "";
+
+          let visibleLabel = "Live";
+          let ariaLabel = "Live: matches the files on disk. Click to re-check now.";
+          if (state === "stale") {
+            if (headOnly) {
+              visibleLabel = "HEAD moved";
+              ariaLabel = "Git HEAD moved since this view. Click to re-check now.";
+            } else if (changedPaths.length === 0 && !status.headChanged) {
+              // Digest-only drift with no file story (e.g. an unborn-HEAD
+              // lock meeting its first commit): "Edited on disk" would name
+              // nothing and mislead.
+              visibleLabel = "Out of date";
+              ariaLabel = "Out of date since this view. Click to re-check now.";
+            } else {
+              visibleLabel = "Edited on disk";
+              ariaLabel =
+                "Files edited on disk" +
+                (changedPaths.length ? ": " + changedPaths.join(", ") : "") +
+                ". Click to re-check now.";
+            }
+          } else if (state === "degraded") {
+            // The degraded state is repo-wide (git itself unavailable, or the
+            // surface was never locked) — blame the reason, never a watched
+            // file that is actually readable. Full paths stay in the aria
+            // label for assistive tech.
+            const reasonText =
+              status.reason === "git-unavailable"
+                ? "git unavailable"
+                : status.reason === "git-failed"
+                  ? "git failed"
+                  : status.reason === "unlocked"
+                    ? "no freshness lock"
+                    : "";
+            visibleLabel = reasonText
+              ? "Can't verify · " + reasonText
+              : degradedPaths.length
+                ? "Can't verify · " + truncateFreshnessPath(degradedPaths[0])
+                : "Can't verify";
+            ariaLabel =
+              "Can't verify against disk" +
+              (degradedPaths.length ? ": " + degradedPaths.join(", ") : "") +
+              ". Click to re-check now.";
+          }
+
+          // Idempotence guard: rewriting an unchanged polite status region
+          // re-announces it on every render pass. Skip when state, labels,
+          // and detail are identical and the carriers still resolve —
+          // setButtonBusy() destroys the spans, which forces this render.
+          const renderKey = [state, visibleLabel, ariaLabel, detail].join("\u0000");
+          const existingLabel = document.getElementById("pulseLabel");
+          if (
+            pill._freshnessRenderKey === renderKey &&
+            pill.style.display === "inline-flex" &&
+            existingLabel
+          ) {
+            return;
+          }
+          pill._freshnessRenderKey = renderKey;
+
+          pill.classList.remove("is-live", "is-stale", "is-degraded");
+          pill.classList.add("is-" + state);
+          pill.style.display = "inline-flex";
+          pill.setAttribute("aria-label", ariaLabel);
+          if (detail) {
+            pill.setAttribute("title", ariaLabel + " Detail: " + detail);
+          } else if (typeof pill.removeAttribute === "function") {
+            pill.removeAttribute("title");
+          }
+
+          // setButtonBusy() restores idle text through textContent, which
+          // destroys the child spans; rebuild them when the ids no longer
+          // resolve. Rebuild markup is static — dynamic strings are written
+          // through textContent below, never HTML interpolation.
+          let dotEl = document.getElementById("pulseDot");
+          let iconEl = document.getElementById("pulseIcon");
+          let labelEl = document.getElementById("pulseLabel");
+          if (!dotEl || !iconEl || !labelEl) {
+            pill.innerHTML =
+              '<span class="pulse-dot" id="pulseDot" aria-hidden="true"></span>' +
+              '<span class="pulse-icon" id="pulseIcon" aria-hidden="true"></span>' +
+              '<span class="pulse-label" id="pulseLabel"></span>';
+            dotEl = document.getElementById("pulseDot");
+            iconEl = document.getElementById("pulseIcon");
+            labelEl = document.getElementById("pulseLabel");
+          }
+          if (iconEl) {
+            iconEl.textContent = state === "stale" ? "↻" : state === "degraded" ? "⚠" : "";
+          }
+          if (dotEl) {
+            dotEl.style.display = state === "degraded" ? "none" : "";
+          }
+          if (labelEl) {
+            labelEl.textContent = visibleLabel;
+          }
+        }
+
+        // Click (or Enter/Space) re-derives freshness from disk through the
+        // existing server-side refresh path — the panel never spawns git.
+        // On RPC failure refreshState already raises the risk toast and the
+        // trailing re-render keeps the pill's last known state. A history
+        // snapshot stays mounted: a re-check must never silently eject the
+        // user to the latest turn. Focus returns to the pill afterwards
+        // (disabling an element blurs it).
+        async function handleFreshnessPulseActivate() {
+          const pill = document.getElementById("freshnessPulse");
+          if (!pill || pill.disabled) return;
+          const snapshotIdx = viewingHistoryIdx;
+          setButtonBusy(pill, true, "Re-checking…");
+          try {
+            const synced = await refreshState({ silent: false });
+            if (synced && snapshotIdx !== null) {
+              showHistorySnapshot(snapshotIdx);
+            }
+          } finally {
+            setButtonBusy(pill, false);
+            renderFreshnessPulse();
+            if (typeof pill.focus === "function") pill.focus();
+          }
+        }
+
+        // Mount a history snapshot into the HUD. Shared by the history list
+        // and the freshness pill's refresh path so both stay consistent.
+        function showHistorySnapshot(idx) {
+          const history = currentState && Array.isArray(currentState.history) ? currentState.history : null;
+          const item = history ? history[idx] : null;
+          if (!item || !currentState) return false;
+          if (!latestDebriefSnapshot) {
+            latestDebriefSnapshot = currentState.currentDebrief;
+          }
+          viewingHistoryIdx = idx;
+          uiState.selectedNodeId = null;
+          uiState.selectedFilePath = null;
+          stopExplainerPlayback();
+          currentState.currentDebrief = item;
+          renderPanelState(currentState, { fromHistory: true });
+          switchTab("hud");
+          return true;
+        }
+
         function syncGearPopoverControls(state, activePersonaId) {
           const themeSel = document.getElementById("gearThemeSelect");
           if (themeSel) {
@@ -3092,6 +3451,7 @@
           syncXrayControls();
           updateSnapshotBanner();
           renderMissingBanner();
+          renderFreshnessPulse();
 
           const personas = state.personas || [];
           const activePersonaId = debrief.persona || state.activePersona || "vibe-mentor";
@@ -5281,18 +5641,7 @@
             .join("");
 
           const loadHistoryEntry = (idx) => {
-            const item = history[idx];
-            if (!item || !currentState) return;
-            if (!latestDebriefSnapshot) {
-              latestDebriefSnapshot = currentState.currentDebrief;
-            }
-            viewingHistoryIdx = idx;
-            uiState.selectedNodeId = null;
-            uiState.selectedFilePath = null;
-            stopExplainerPlayback();
-            currentState.currentDebrief = item;
-            renderPanelState(currentState, { fromHistory: true });
-            switchTab("hud");
+            if (!showHistorySnapshot(idx)) return;
             const returnBtn = document.getElementById("btnReturnLatest");
             if (returnBtn && typeof returnBtn.focus === "function") returnBtn.focus();
           };
@@ -5975,6 +6324,42 @@
           }
         });
 
+        // STORY 9.3 — freshness-pulse activation (idempotent: bound once at
+        // init). The pill is a real <button>, so Enter/Space already produce
+        // native clicks in browsers; the keydown branch additionally covers
+        // hosts that skip synthetic-click translation, and preventDefault
+        // keeps native click translation from double-firing the handler.
+        const freshnessPulseBtn = document.getElementById("freshnessPulse");
+        if (freshnessPulseBtn) {
+          freshnessPulseBtn.addEventListener("click", () => {
+            handleFreshnessPulseActivate();
+          });
+          freshnessPulseBtn.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              handleFreshnessPulseActivate();
+            }
+          });
+        }
+
+        // STORY 9.3 — OS light-theme fallback: while the gear preference is
+        // auto and no host theme has been resolved, follow
+        // prefers-color-scheme and re-apply when the OS setting flips.
+        try {
+          if (typeof window.matchMedia === "function") {
+            const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: light)");
+            if (colorSchemeQuery && typeof colorSchemeQuery.addEventListener === "function") {
+              colorSchemeQuery.addEventListener("change", () => {
+                const pref = currentState && currentState.themePreference;
+                const prefAuto = pref === undefined || pref === null || pref === "auto";
+                if (!uiState.hostThemeResolved && prefAuto) {
+                  applyEffectiveTheme();
+                }
+              });
+            }
+          }
+        } catch {}
+
         async function initMcpApp() {
           try {
             const res = await sendRpcRequest("ui/initialize", {
@@ -5984,11 +6369,20 @@
               },
               protocolVersion: PROTOCOL_VERSION
             });
-            const theme = res && res.hostContext && res.hostContext.theme ? res.hostContext.theme : "dark";
-            applyHostTheme(theme);
+            // STORY 9.3: an omitted hostContext.theme is no longer treated as
+            // an explicit dark signal — leaving hostThemeResolved false lets
+            // the OS prefers-color-scheme fallback decide instead.
+            const theme = res && res.hostContext && res.hostContext.theme ? res.hostContext.theme : null;
+            if (theme) {
+              applyHostTheme(theme);
+            }
             sendRpcNotification("ui/notifications/initialized", {});
           } catch (err) {
-            applyHostTheme("dark");
+            // Host said nothing (or the handshake failed): leave the host
+            // theme unresolved so the OS prefers-color-scheme fallback
+            // decides, matching the omit-init-theme rule above. Forcing
+            // dark here would pin light-OS users until reload.
+            applyEffectiveTheme();
             console.warn("Vibe Debrief standalone/init fallback:", err);
           }
           await refreshState();

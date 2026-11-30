@@ -13,7 +13,8 @@ import {
   loadPersistedState,
   PERSONAS,
   savePersistedState,
-  synthesizeHeuristicDebrief
+  synthesizeHeuristicDebrief,
+  withFreshnessLock
 } from "./debrief-engine.mjs";
 import { getFileBlobSha } from "./live-repo-engine.mjs";
 import { recordAttribution } from "./anti-rot-engine.mjs";
@@ -363,6 +364,8 @@ async function main() {
       };
       finalDebrief.ste100Metrics = computeSte100Metrics(finalDebrief);
     }
+
+    finalDebrief = withFreshnessLock(workspaceRoot, finalDebrief);
 
     const prevHistory = Array.isArray(state.history) ? state.history : [];
     savePersistedState(workspaceRoot, {

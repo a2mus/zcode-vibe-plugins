@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { builtinModules } from "node:module";
 import { createHash } from "node:crypto";
-import { getFileBlobSha, batchGetBlobShas } from "./live-repo-engine.mjs";
+import { getFileBlobSha, detectFileChanges } from "./live-repo-engine.mjs";
 
 // ---------------------------------------------------------------------------
 // Internal: atomic file write (reuse the existing debrief-engine pattern)
@@ -180,19 +180,19 @@ export function getCachedFingerprints(workspaceRoot, blobSha) {
 
 /**
  * Check whether the cached state is fresh against the current disk state.
- * Returns { fresh: boolean, stale: string[] }.
+ *
+ * Story 9.1 rewired this gate onto `detectFileChanges` so both sides of the
+ * comparison use the same unified working-tree blob-SHA semantics (8.6) and
+ * the same `resolveWorkspacePath` containment/normalization: "./a.txt" keys
+ * match, escaping keys are refused (fail-safe: stale), and non-string values
+ * (raw `{ blobSha }` objects included) classify as changed, never fresh.
+ *
+ * Returns { fresh: boolean, stale: string[] } — `stale` lists the caller's
+ * original key spellings of every changed (or refused) entry.
  */
 export function checkFreshnessGate(workspaceRoot, fileShas) {
-  if (!fileShas || Object.keys(fileShas).length === 0) return { fresh: true, stale: [] };
-  const currentShas = batchGetBlobShas(workspaceRoot, Object.keys(fileShas));
-  const stale = [];
-  for (const [relPath, cachedSha] of Object.entries(fileShas)) {
-    const curSha = currentShas.get(String(relPath).replace(/\\/g, "/"));
-    if (!curSha || curSha !== cachedSha) {
-      stale.push(relPath);
-    }
-  }
-  return { fresh: stale.length === 0, stale };
+  const { changed, stale } = detectFileChanges(workspaceRoot, fileShas);
+  return { fresh: !stale, stale: changed };
 }
 
 /**
@@ -690,6 +690,37 @@ export function loadAtlasState(workspaceRoot) {
 export function saveAtlasState(workspaceRoot, state) {
   state.updatedAt = new Date().toISOString();
   atomicWriteJson(getAtlasPath(workspaceRoot), state, { backup: true });
+}
+
+/**
+ * Map `atlasState.litFiles` entries into the strict `Record<relPath, string>`
+ * input shape `detectFileChanges` requires (Story 9.1, FR-9).
+ *
+ * Lit entries are persisted as `{ blobSha, litAtMs, inspectedSymbols,
+ * aiChurnSinceLit }` objects (legacy states may carry a bare string). Passing
+ * those objects straight through broke the freshness contract: every lit file
+ * compared a string SHA against an object and was flagged stale. Entries whose
+ * `blobSha` is missing or not a string map to `""` so corrupt entries still
+ * classify fail-safe as changed downstream.
+ *
+ * @param {Record<string, { blobSha?: string }|string>|null|undefined} litFiles
+ * @returns {Record<string, string>}
+ */
+export function extractLitBlobShas(litFiles) {
+  // Null prototype: a lit file literally named "__proto__" must survive the
+  // mapping, not vanish into a prototype setter.
+  const out = Object.create(null);
+  if (!litFiles || typeof litFiles !== "object") return out;
+  for (const [relPath, entry] of Object.entries(litFiles)) {
+    if (typeof entry === "string") {
+      out[relPath] = entry;
+    } else if (entry && typeof entry === "object" && typeof entry.blobSha === "string") {
+      out[relPath] = entry.blobSha;
+    } else {
+      out[relPath] = "";
+    }
+  }
+  return out;
 }
 
 /**

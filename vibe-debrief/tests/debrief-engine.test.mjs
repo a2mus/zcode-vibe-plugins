@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { createContext, runInContext } from "node:vm";
@@ -39,7 +40,8 @@ import {
   saveStandaloneHtmlArtifact,
   synthesizeHeuristicDebrief,
   synthesizeLaneSafeEdges,
-  VALID_DIAGRAM_GRAMMARS
+  VALID_DIAGRAM_GRAMMARS,
+  withFreshnessLock
 } from "../scripts/debrief-engine.mjs";
 import {
   ENGINE_PATH,
@@ -47,6 +49,7 @@ import {
   buildPanelStateFixture,
   contrastRatio,
   createTempFixture,
+  createTempGitWorkspace,
   createTempHome,
   createTempWorkspace,
   extractInlineScript,
@@ -2016,6 +2019,16 @@ describe("Story 5.1 — OQ-5 schema enrichment & normalizers", () => {
       assert.equal(hist.verdict, "Solved");
       assert.equal(typeof hist.waitingOnYou, "object");
       assert.equal(typeof hist.diagramSpec, "object");
+
+      // Story 9.2: Legacy debrief with touchedFiles but no lock reads unlocked / degraded
+      assert.equal(panelState.freshness.status, "degraded");
+      assert.equal(panelState.freshness.stale, true);
+      assert.equal(panelState.freshness.surfaces.currentDebrief.reason, "unlocked");
+      assert.equal(panelState.freshness.surfaces.currentDebrief.lock, null);
+      assert.equal(panelState.freshness.surfaces.currentDebrief.currentLock, null);
+      assert.equal(current.freshness.reason, "unlocked");
+      assert.equal(panelState.freshness.surfaces.history[0].status, "live");
+      assert.equal(hist.freshness.status, "live");
     } finally {
       workspace.cleanup();
     }
@@ -2801,6 +2814,23 @@ describe("Story 5.3 — Model-agnostic cheapest model & visual plugin discovery"
 // AD-3 / AD-4: Dependency-free and stdout-isolated engine guarantees
 // ============================================================================
 
+// Story 8.1 guard helper: pull STATIC import specifiers out of a test source.
+// Matching is line-anchored, so fixture strings (which embed fake `import`
+// statements inside object literals on the same line, e.g. the anti-rot
+// engine's `added: "import express from 'express';"` diff samples) are not
+// mistaken for real imports, while genuine statements still match — including
+// multi-line `import {\n x\n} from 'pkg'` (the `} from` continuation line)
+// and side-effect `import 'pkg';` forms.
+const GUARD_FROM_RE = /^[ \t]*(?:(?:import|export)\b[^;\n]*?|\}[ \t]*)\bfrom\s+["']([^"']+)["']/gm;
+const GUARD_SIDE_EFFECT_RE = /^[ \t]*import\s+["']([^"']+)["']/gm;
+
+function findTestImportSpecifiers(source) {
+  const specifiers = [];
+  for (const match of source.matchAll(GUARD_FROM_RE)) specifiers.push(match[1]);
+  for (const match of source.matchAll(GUARD_SIDE_EFFECT_RE)) specifiers.push(match[1]);
+  return specifiers;
+}
+
 describe("zero-dependency engine guarantees", () => {
   it("does not depend on package.json or node_modules", () => {
     assert.equal(existsSync(join(REPO_ROOT, "package.json")), false);
@@ -2813,9 +2843,7 @@ describe("zero-dependency engine guarantees", () => {
 
     for (const file of testFiles) {
       const source = readFileSync(join(testsDir, file), "utf8");
-      const specifiers = [...source.matchAll(/^[ \t]*(?:(?:import|export)\b[^;\n]*?|\}[ \t]*)\bfrom\s+["']([^"']+)["']/gm)].map(
-        (match) => match[1]
-      );
+      const specifiers = findTestImportSpecifiers(source);
       for (const specifier of specifiers) {
         assert.ok(
           specifier.startsWith("node:") ||
@@ -2825,6 +2853,55 @@ describe("zero-dependency engine guarantees", () => {
         );
       }
     }
+  });
+
+  it("ignores fixture strings while flagging genuine external imports", () => {
+    // Positive controls: the fixture shapes used by the engine test suites.
+    // The fake imports share a line with other code, so the line anchor
+    // skips them. (These literals are written so they never start a line of
+    // this file either — otherwise the guard above would flag this test.)
+    assert.deepEqual(
+      findTestImportSpecifiers('      { added: "import express from \'express\';\\nconst token = 1;" }'),
+      [],
+      "object-literal fixture strings must not match"
+    );
+    assert.deepEqual(
+      findTestImportSpecifiers("    const short = detectBigFiveAiGuesses([{ added: \"import { z } from 'zod';\" }]);"),
+      [],
+      "inline array fixture must not match"
+    );
+    assert.deepEqual(
+      findTestImportSpecifiers("  const scoped = detectBigFiveAiGuesses([{ added: \"import { thing } from '@acme/thing';\" }]);"),
+      [],
+      "scoped-package fixture must not match"
+    );
+    assert.deepEqual(
+      findTestImportSpecifiers("import assert from \"node:assert/strict\";\nimport { x } from \"./helpers.mjs\";\n"),
+      ["node:assert/strict", "./helpers.mjs"],
+      "allowed specifiers must still be visible to the guard"
+    );
+
+    // Negative controls: genuine external imports the guard must catch.
+    assert.deepEqual(
+      findTestImportSpecifiers("import x from 'left-pad';"),
+      ["left-pad"],
+      "single-line external import must be flagged"
+    );
+    assert.deepEqual(
+      findTestImportSpecifiers("import {\n  x\n} from 'left-pad';"),
+      ["left-pad"],
+      "multi-line external import must be flagged via the } from continuation"
+    );
+    assert.deepEqual(
+      findTestImportSpecifiers("import { parse } from \"@babel/parser\";"),
+      ["@babel/parser"],
+      "scoped external import must be flagged"
+    );
+    assert.deepEqual(
+      findTestImportSpecifiers("import 'left-pad';"),
+      ["left-pad"],
+      "side-effect external import must be flagged"
+    );
   });
 
   it("never reads stdin or writes stdout from the Core Engine", () => {
@@ -3022,6 +3099,159 @@ describe("Story 7.3 — saveStandaloneHtmlArtifact Stage 2 options", () => {
       assert.equal(plainHtml.includes('id="stage2Popout"'), false);
     } finally {
       workspace.cleanup();
+    }
+  });
+});
+
+describe("Story 9.2 — Freshness payload plumbing in debrief-engine", () => {
+  it("withFreshnessLock stamps from touchedFiles, excludes .zcode/ and escaping paths, and never mutates its input", () => {
+    const ws = createTempGitWorkspace({
+      files: {
+        "src/component.mjs": "export const c = 1;\n",
+        "README.md": "# Readme\n",
+        ".zcode/vibe-debrief-state.json": "{}\n"
+      }
+    });
+    try {
+      const original = {
+        id: "d1",
+        tldrHeadline: "Headline",
+        touchedFiles: [
+          "src/component.mjs",
+          { path: "README.md" },
+          ".zcode/vibe-debrief-state.json",
+          "../escaping.txt",
+          "missing.mjs"
+        ]
+      };
+      const stamped = withFreshnessLock(ws.root, original);
+      assert.notEqual(stamped, original, "must return a new debrief object, never mutate");
+      assert.equal(original.freshness, undefined, "input debrief must not be mutated");
+      assert.notEqual(stamped.freshness, null);
+      assert.match(stamped.freshness.lock, /^[0-9a-f]{8}$/);
+      assert.ok(stamped.freshness.files["src/component.mjs"]);
+      assert.ok(stamped.freshness.files["README.md"]);
+      assert.equal(stamped.freshness.files[".zcode/vibe-debrief-state.json"], undefined, "must exclude .zcode/");
+      assert.equal(stamped.freshness.files["../escaping.txt"], undefined, "must exclude escaping paths");
+      assert.equal(stamped.freshness.files["missing.mjs"], undefined, "must exclude missing paths");
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("buildFullPanelState attaches freshness to currentDebrief, history, and top level", () => {
+    const ws = createTempGitWorkspace({
+      files: {
+        "src/a.mjs": "export const a = 1;\n",
+        "src/b.mjs": "export const b = 2;\n"
+      }
+    });
+    try {
+      const current = withFreshnessLock(ws.root, {
+        id: "cur",
+        responseType: "implementation",
+        tldrHeadline: "Current",
+        touchedFiles: ["src/a.mjs"]
+      });
+      const hist = withFreshnessLock(ws.root, {
+        id: "hist",
+        responseType: "bug",
+        tldrHeadline: "History",
+        touchedFiles: ["src/b.mjs"]
+      });
+
+      savePersistedState(ws.root, {
+        currentDebrief: current,
+        history: [hist]
+      });
+
+      const panelState = buildFullPanelState(ws.root);
+      assert.ok(panelState.freshness, "top-level freshness must exist");
+      assert.equal(panelState.freshness.status, "live");
+      assert.equal(panelState.freshness.stale, false);
+      assert.match(panelState.freshness.headSha, /^[0-9a-f]{40}$/);
+
+      assert.equal(panelState.currentDebrief.freshness.status, "live");
+      assert.equal(panelState.currentDebrief.freshness, panelState.freshness.surfaces.currentDebrief);
+      assert.equal(panelState.history.length, 1);
+      assert.equal(panelState.history[0].freshness.status, "live");
+      assert.equal(panelState.history[0].freshness, panelState.freshness.surfaces.history[0]);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("welcome debrief reads live with zero git spawns", async () => {
+    const ws = createTempWorkspace({ prefix: "vibe-debrief-welcome-" });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-trace-welcome-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const traceLines = () => {
+      if (!existsSync(tracePath)) return [];
+      return readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"));
+    };
+    const gitCalls = () => traceLines().map((line) => line.slice(line.indexOf("trace: built-in: git ") + 21).trim());
+
+    try {
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        const panelState = buildFullPanelState(ws.root);
+        assert.equal(panelState.freshness.status, "live");
+        assert.equal(panelState.freshness.stale, false);
+        assert.equal(panelState.freshness.headSha, null);
+        assert.equal(panelState.currentDebrief.freshness.lock, "empty");
+        assert.equal(panelState.currentDebrief.freshness.currentLock, "empty");
+        assert.deepEqual(gitCalls(), [], "welcome debrief must spawn zero git processes");
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      ws.cleanup();
+    }
+  });
+
+  it("loadPersistedState and ensureDebriefEnriched preserve a persisted freshness without spawning git", async () => {
+    const ws = createTempWorkspace({ prefix: "vibe-debrief-load-enrich-" });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-trace-load-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const traceLines = () => {
+      if (!existsSync(tracePath)) return [];
+      return readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"));
+    };
+    const gitCalls = () => traceLines().map((line) => line.slice(line.indexOf("trace: built-in: git ") + 21).trim());
+
+    try {
+      const lockObj = {
+        lock: "deadbeef",
+        headSha: "0".repeat(40),
+        files: { "src/a.mjs": "1".repeat(40) },
+        lockedAt: new Date().toISOString()
+      };
+      savePersistedState(ws.root, {
+        currentDebrief: {
+          id: "deb-1",
+          responseType: "implementation",
+          tldrHeadline: "Persisted",
+          freshness: lockObj
+        }
+      });
+
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        const loaded = loadPersistedState(ws.root);
+        assert.deepEqual(loaded.currentDebrief.freshness, lockObj);
+
+        const enriched = ensureDebriefEnriched(loaded.currentDebrief, loaded);
+        assert.deepEqual(enriched.freshness, lockObj);
+        assert.deepEqual(gitCalls(), [], "loadPersistedState and ensureDebriefEnriched must spawn zero git processes");
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      ws.cleanup();
     }
   });
 });
