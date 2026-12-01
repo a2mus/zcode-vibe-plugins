@@ -138,7 +138,7 @@ const TOOLS = [
         focusSummary: {
           type: "string",
           description:
-            "Optional 1-2 plain everyday sentences describing the current focus (what was just done and what matters now). Must be jargon-free: no /bmad-* commands, phase codes, or tracker filenames — jargon-laden text is rejected at scan time in favor of a deterministic fallback."
+            "Optional plain everyday summary of the whole conversation so far (latest status first, followed by earlier key steps/outcomes). Must be jargon-free: no /bmad-* commands, phase codes, or tracker filenames — jargon-laden text is rejected at scan time in favor of a deterministic fallback."
         },
         sessionId: {
           type: "string",

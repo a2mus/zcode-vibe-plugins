@@ -512,7 +512,9 @@ function createLivePanelHarness({ workspaceRoot, onPrepareNewSession }) {
         for (const selMatch of innerHtmlVal.matchAll(/<select\s+[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/gi)) {
           const selEl = elements.get(selMatch[1]) || makeElement(selMatch[1], "SELECT");
           selEl.tagName = "SELECT";
-          const optMatch = selMatch[2].match(/<option\s+[^>]*value="([^"]*)"[^>]*selected/i);
+          const optMatch =
+            selMatch[2].match(/<option\s+[^>]*value="([^"]*)"[^>]*selected/i) ||
+            selMatch[2].match(/<option\s+[^>]*value="([^"]*)"/i);
           if (optMatch) {
             selEl.value = decodeHtmlEntities(optMatch[1]);
           }
@@ -859,7 +861,7 @@ function seedAuthEpicWorkspace({ includeExtraBacklogStories = 3 } = {}) {
   return ws;
 }
 
-describe("Closing end-to-end suite (Flows 1-4, 6, 7 & 0.6.0 release sync)", () => {
+describe("Closing end-to-end suite (Flows 1-4, 6, 7, 8 & 0.6.0 release sync)", () => {
   it("parses assets/panel.html inline script cleanly under zero-eval strict JS (C7)", () => {
     const inlineScript = extractInlineScript(PANEL_HTML);
     assert.doesNotThrow(() => new Function(inlineScript), "panel inline script must parse cleanly without eval");
@@ -1710,5 +1712,315 @@ describe("Closing end-to-end suite (Flows 1-4, 6, 7 & 0.6.0 release sync)", () =
     );
     assert.equal(panel.elements.get("artifactPreviewCard").style.display, "block");
     assert.equal(hooks.getActiveTabId(), "project", "Flow 7: inspecting diff stays inline on Project tab");
+  });
+
+  it("Flow 8 (RD-8, RD-9, AD-18): multi-turn conversation accumulation, scrollable Current Focus without arrows & per-tab Collapse All / Expand All across Work, Queue, and Project", async () => {
+    const ws = seedAuthEpicWorkspace({ includeExtraBacklogStories: 2 });
+    const archRel = "_bmad-output/planning-artifacts/auth-architecture.md";
+    ws.write(
+      archRel,
+      "---\ntitle: Auth Architecture\nstatus: complete\n---\n\n# Auth Architecture\n\nBaseline session token design.\n"
+    );
+
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "E2E Tester",
+      GIT_AUTHOR_EMAIL: "e2e@example.com",
+      GIT_COMMITTER_NAME: "E2E Tester",
+      GIT_COMMITTER_EMAIL: "e2e@example.com"
+    };
+    const runGit = (args) => execFileSync("git", ["-C", ws.root, ...args], { env: gitEnv, stdio: "pipe" });
+    runGit(["init"]);
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "Initial auth workspace"]);
+
+    // Modify architecture doc so Project -> Recently changed files + Artifact Preview can inspect a live diff.
+    ws.write(
+      archRel,
+      "---\ntitle: Auth Architecture\nstatus: complete\n---\n\n# Auth Architecture\n\nBaseline session token design.\n\n- Added multi-turn audit requirement.\n"
+    );
+
+    // 1. Seed hostModels and queue epic tasks (1 active spotlight + 1 queued) over real MCP stdio.
+    const setupRes = await runMcpServer({
+      workspaceRoot: ws.root,
+      requests: [
+        toolCall(1, "bmad_update_advisor", { hostModels: E2E_HOST_MODELS }),
+        toolCall(2, "bmad_queue_manage", {
+          action: "add-epic",
+          epicSlug: "epic-auth",
+          includeDone: false,
+          splitPlanBuild: false
+        })
+      ]
+    });
+    assertStrictJsonRpcStdout(setupRes);
+    const queuedItems = setupRes.responses[1].result.structuredContent.queueActionResult.taskQueue.items;
+    assert.equal(queuedItems.length, 2, "Flow 8: expected 2 backlog stories queued");
+
+    const startRes = await runMcpServer({
+      workspaceRoot: ws.root,
+      requests: [
+        toolCall(1, "bmad_queue_manage", {
+          action: "start-task",
+          taskId: queuedItems[0].id
+        })
+      ]
+    });
+    assertStrictJsonRpcStdout(startRes);
+
+    // 2. Accumulate 3 turns within one ZCode session via real UserPromptSubmit + Stop hooks.
+    const sessionId = "sess_flow8_multiturn";
+    const initialTurns = [
+      {
+        prompt: "Inspect the authentication schema baseline",
+        assistant: "Reviewed the **auth** schema and `tickets.toml` baseline."
+      },
+      {
+        prompt: "Configure session timeout limits",
+        assistant: "Updated `/bmad-build` session timeout defaults to 30 minutes."
+      },
+      {
+        prompt: "Verify middleware auth guard behavior",
+        assistant: "Added middleware guard tests and confirmed passing checks."
+      }
+    ];
+
+    for (const turn of initialTurns) {
+      const upRes = await runHookRunner({
+        workspaceRoot: ws.root,
+        mode: "user-prompt",
+        env: { ZCODE_SESSION_ID: sessionId },
+        payload: { prompt: turn.prompt }
+      });
+      assertSingleJsonObjectStdout(upRes);
+
+      const stopRes = await runHookRunner({
+        workspaceRoot: ws.root,
+        mode: "stop",
+        env: { ZCODE_SESSION_ID: sessionId },
+        payload: { last_assistant_message: turn.assistant }
+      });
+      assertSingleJsonObjectStdout(stopRes);
+    }
+
+    const persistedAfter3 = readJsonFile(ws.statePath);
+    assert.equal(persistedAfter3.recentConversations.length, 1);
+    assert.equal(persistedAfter3.recentConversations[0].sessionId, sessionId);
+    assert.equal(persistedAfter3.recentConversations[0].turns.length, 3);
+
+    // 3. Spin up live panel and verify scrollable Current Focus without arrow navigation.
+    const panel = createLivePanelHarness({
+      workspaceRoot: ws.root,
+      onPrepareNewSession: async () => ({})
+    });
+    await panel.waitForCondition(
+      () => panel.getLastMcpState() !== null && panel.elements.get("rec-card-0") && panel.elements.get("q-collapse-0")
+    );
+
+    const hooks = panel.getTestHooks();
+    assert.equal(panel.elements.get("currentFocusNav"), undefined, "Flow 8: arrow nav container must not exist");
+    assert.equal(panel.elements.get("btnFocusPrev"), undefined, "Flow 8: prev arrow button must not exist");
+    assert.equal(panel.elements.get("btnFocusNext"), undefined, "Flow 8: next arrow button must not exist");
+    assert.equal(panel.elements.get("currentFocusCounter"), undefined, "Flow 8: focus counter must not exist");
+    assert.equal(PANEL_HTML.includes("btnFocusPrev"), false);
+    assert.equal(PANEL_HTML.includes("btnFocusNext"), false);
+    assert.match(PANEL_HTML, /\.focus-hero-text\s*\{[^}]*white-space:\s*pre-line;/s);
+    assert.match(PANEL_HTML, /\.focus-hero-text\s*\{[^}]*max-height:\s*190px;/s);
+    assert.match(PANEL_HTML, /\.focus-hero-text\s*\{[^}]*overflow-y:\s*auto;/s);
+
+    assert.equal(panel.elements.get("currentFocusBasis").textContent, "Current focus");
+    assert.equal(panel.elements.get("currentFocusHero").getAttribute("data-conversation-count"), "1");
+    assert.equal(panel.elements.get("currentFocusHero").getAttribute("data-focus-source"), "deterministic");
+
+    const focusText3 = panel.elements.get("currentFocusText").textContent;
+    const paras3 = focusText3.split("\n\n");
+    assert.equal(paras3.length, 3, "Flow 8: all 3 turns must render as paragraph-separated lines");
+    assert.ok(paras3[0].startsWith("Latest: ") && paras3[0].includes("Added middleware guard tests"));
+    assert.ok(paras3[1].startsWith("Turn 2: ") && paras3[1].includes("session timeout defaults"));
+    assert.ok(paras3[2].startsWith("Turn 1: ") && paras3[2].includes("Reviewed the auth schema"));
+    assert.equal(containsBmadJargon(focusText3), false, "Flow 8: Current Focus must strip BMAD jargon across turns");
+    assert.equal(/\*\*|`|\/bmad-/.test(focusText3), false, "Flow 8: Current Focus must strip markdown & slash commands");
+
+    // 4. Accumulate a 4th turn via hooks and trigger a real 5s poll to verify live latest-first update.
+    const pollInterval = panel.intervalCallbacks.find((c) => c.delay === 5000);
+    assert.ok(pollInterval, "Flow 8: 5000ms background poll interval must be registered");
+
+    const runBackgroundPoll = async () => {
+      const before = panel.outboundMessages.filter((m) => m.params?.name === "bmad_get_state").length;
+      pollInterval.fn();
+      await panel.waitForCondition(
+        () =>
+          panel.outboundMessages.filter((m) => m.params?.name === "bmad_get_state").length > before &&
+          hooks.getIsRefreshing() === false
+      );
+    };
+
+    const up4 = await runHookRunner({
+      workspaceRoot: ws.root,
+      mode: "user-prompt",
+      env: { ZCODE_SESSION_ID: sessionId },
+      payload: { prompt: "Summarize token rotation readiness" }
+    });
+    assertSingleJsonObjectStdout(up4);
+    const stop4 = await runHookRunner({
+      workspaceRoot: ws.root,
+      mode: "stop",
+      env: { ZCODE_SESSION_ID: sessionId },
+      payload: { last_assistant_message: "Confirmed token rotation readiness across all modules." }
+    });
+    assertSingleJsonObjectStdout(stop4);
+
+    await runBackgroundPoll();
+
+    const focusText4 = panel.elements.get("currentFocusText").textContent;
+    const paras4 = focusText4.split("\n\n");
+    assert.equal(paras4.length, 4, "Flow 8: 4th turn must append to whole-conversation focus on 5s poll");
+    assert.ok(paras4[0].startsWith("Latest: ") && paras4[0].includes("Confirmed token rotation readiness"));
+    assert.ok(paras4[1].startsWith("Turn 3: ") && paras4[1].includes("Added middleware guard tests"));
+    assert.ok(paras4[2].startsWith("Turn 2: ") && paras4[2].includes("session timeout defaults"));
+    assert.ok(paras4[3].startsWith("Turn 1: ") && paras4[3].includes("Reviewed the auth schema"));
+
+    // 5. Work tab: individual collapses + Collapse All / Expand All + 5s poll persistence without opening overlays.
+    const btnWorkAll = panel.elements.get("btnCollapseAllWork");
+    assert.equal(btnWorkAll.textContent, "▸ Collapse All");
+    assert.equal(btnWorkAll.getAttribute("aria-pressed"), "false");
+
+    const btnFocusToggle = panel.elements.get("btnToggleFocusHero");
+    btnFocusToggle.dispatchEvent({ type: "click", target: btnFocusToggle, bubbles: true });
+    assert.equal(panel.elements.get("currentFocusBody").style.display, "none");
+    assert.equal(btnFocusToggle.getAttribute("aria-expanded"), "false");
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 8: collapsing Current Focus must not open overlay");
+
+    const rec0Collapse = panel.elements.get("rec-collapse-0");
+    rec0Collapse.focus();
+    rec0Collapse.dispatchEvent({ type: "click", target: rec0Collapse, bubbles: true });
+    assert.equal(panel.elements.get("rec-body-0").style.display, "none");
+    assert.equal(panel.elements.get("rec-collapse-0").getAttribute("aria-expanded"), "false");
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 8: collapsing recommendation card must not open Action Window");
+    assert.equal(panel.getActiveElement()?.id, "rec-collapse-0", "Flow 8: focus stays on rec collapse button");
+
+    btnWorkAll.dispatchEvent({ type: "click", target: btnWorkAll, bubbles: true });
+    assert.equal(panel.elements.get("currentFocusBody").style.display, "none");
+    assert.equal(panel.elements.get("rec-body-0").style.display, "none");
+    assert.equal(panel.elements.get("btnDisclosureAiNotes").getAttribute("aria-expanded"), "false");
+    assert.equal(panel.elements.get("btnDisclosureModelsProviders").getAttribute("aria-expanded"), "false");
+    assert.equal(btnWorkAll.textContent, "▾ Expand All");
+    assert.equal(btnWorkAll.getAttribute("aria-pressed"), "true");
+
+    await runBackgroundPoll();
+    assert.equal(panel.elements.get("currentFocusBody").style.display, "none", "Flow 8: collapsed Work hero survives 5s poll");
+    assert.equal(panel.elements.get("rec-body-0").style.display, "none", "Flow 8: collapsed rec card survives 5s poll");
+    assert.equal(btnWorkAll.textContent, "▾ Expand All");
+
+    btnWorkAll.dispatchEvent({ type: "click", target: btnWorkAll, bubbles: true });
+    assert.equal(panel.elements.get("currentFocusBody").style.display, "block");
+    assert.equal(panel.elements.get("rec-body-0").style.display, "block");
+    assert.equal(panel.elements.get("btnDisclosureAiNotes").getAttribute("aria-expanded"), "true");
+    assert.equal(panel.elements.get("btnDisclosureModelsProviders").getAttribute("aria-expanded"), "true");
+    assert.equal(btnWorkAll.textContent, "▸ Collapse All");
+    assert.equal(btnWorkAll.getAttribute("aria-pressed"), "false");
+
+    // 6. Queue tab: individual spotlight & item collapses + Collapse All / Expand All + 5s poll persistence.
+    const tabBtnQueue = panel.elements.get("tabBtnQueue");
+    tabBtnQueue.dispatchEvent({ type: "click", target: tabBtnQueue, bubbles: true });
+    assert.equal(hooks.getActiveTabId(), "queue");
+
+    const btnQueueAll = panel.elements.get("btnCollapseAllQueue");
+    assert.equal(btnQueueAll.textContent, "▸ Collapse All");
+
+    const btnSpotlightToggle = panel.elements.get("btnToggleQueueSpotlight");
+    assert.ok(btnSpotlightToggle, "Flow 8: active task spotlight collapse toggle must exist");
+    btnSpotlightToggle.dispatchEvent({ type: "click", target: btnSpotlightToggle, bubbles: true });
+    assert.equal(panel.elements.get("queueSpotlightBody").style.display, "none");
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 8: collapsing Queue spotlight must not open Focus View");
+
+    const qCollapse0 = panel.elements.get("q-collapse-0");
+    qCollapse0.focus();
+    qCollapse0.dispatchEvent({ type: "click", target: qCollapse0, bubbles: true });
+    assert.equal(panel.elements.get("q-body-0").style.display, "none");
+    assert.equal(hooks.isOverlayOpen(), false, "Flow 8: collapsing Queue item must not open Focus View");
+    assert.equal(panel.getActiveElement()?.id, "q-collapse-0", "Flow 8: focus stays on Queue item collapse button");
+
+    btnQueueAll.dispatchEvent({ type: "click", target: btnQueueAll, bubbles: true });
+    assert.equal(panel.elements.get("queueControlsBody").style.display, "none");
+    assert.equal(panel.elements.get("queueSpotlightBody").style.display, "none");
+    assert.equal(panel.elements.get("q-body-0").style.display, "none");
+    assert.equal(panel.elements.get("q-body-1").style.display, "none");
+    assert.equal(btnQueueAll.textContent, "▾ Expand All");
+    assert.equal(btnQueueAll.getAttribute("aria-pressed"), "true");
+    assert.equal(hooks.isOverlayOpen(), false);
+
+    await runBackgroundPoll();
+    assert.equal(panel.elements.get("queueControlsBody").style.display, "none", "Flow 8: collapsed Queue controls survive 5s poll");
+    assert.equal(panel.elements.get("queueSpotlightBody").style.display, "none", "Flow 8: collapsed Queue spotlight survives 5s poll");
+    assert.equal(panel.elements.get("q-body-0").style.display, "none", "Flow 8: collapsed Queue item survives 5s poll");
+    assert.equal(btnQueueAll.textContent, "▾ Expand All");
+
+    btnQueueAll.dispatchEvent({ type: "click", target: btnQueueAll, bubbles: true });
+    assert.equal(panel.elements.get("queueControlsBody").style.display, "block");
+    assert.equal(panel.elements.get("queueSpotlightBody").style.display, "block");
+    assert.equal(panel.elements.get("q-body-0").style.display, "block");
+    assert.equal(panel.elements.get("q-body-1").style.display, "block");
+    assert.equal(btnQueueAll.textContent, "▸ Collapse All");
+
+    // 7. Project tab: open artifact diff + individual collapses + Collapse All / Expand All + 5s poll persistence.
+    const tabBtnProject = panel.elements.get("tabBtnProject");
+    tabBtnProject.dispatchEvent({ type: "click", target: tabBtnProject, bubbles: true });
+    assert.equal(hooks.getActiveTabId(), "project");
+
+    const diffBtn = panel.elements.get("artifactsDirectoryList").querySelector(`[data-open-art="${archRel}"]`);
+    assert.ok(diffBtn, "Flow 8: Diff button must exist for modified auth architecture doc");
+    diffBtn.dispatchEvent({ type: "click", target: diffBtn, bubbles: true });
+    await panel.waitForCondition(() =>
+      (panel.elements.get("artifactPreviewContent")?.innerHTML || "").includes("Added multi-turn audit requirement")
+    );
+    assert.equal(panel.elements.get("artifactPreviewCard").style.display, "block");
+
+    const btnProjectAll = panel.elements.get("btnCollapseAllProject");
+    assert.equal(btnProjectAll.textContent, "▸ Collapse All");
+
+    const btnToggleFiles = panel.elements.get("btnToggleProjectFiles");
+    btnToggleFiles.dispatchEvent({ type: "click", target: btnToggleFiles, bubbles: true });
+    assert.equal(panel.elements.get("projectFilesBody").style.display, "none");
+    assert.equal(hooks.isOverlayOpen(), false);
+
+    btnProjectAll.dispatchEvent({ type: "click", target: btnProjectAll, bubbles: true });
+    assert.equal(panel.elements.get("projectReconcileBody").style.display, "none");
+    assert.equal(panel.elements.get("artifactPreviewBody").style.display, "none");
+    assert.equal(panel.elements.get("projectFilesBody").style.display, "none");
+    assert.equal(hooks.getExpandedPhases().size, 0);
+    const collapsedEpicToggles = panel.elements.get("epicsList").querySelectorAll("[data-epic-toggle]");
+    assert.ok(collapsedEpicToggles.length > 0);
+    assert.ok(collapsedEpicToggles.every((b) => b.getAttribute("aria-expanded") === "false"));
+    assert.equal(btnProjectAll.textContent, "▾ Expand All");
+    assert.equal(btnProjectAll.getAttribute("aria-pressed"), "true");
+    assert.equal(hooks.isOverlayOpen(), false);
+
+    await runBackgroundPoll();
+    assert.equal(panel.elements.get("projectReconcileBody").style.display, "none", "Flow 8: collapsed Project reconcile survives 5s poll");
+    assert.equal(panel.elements.get("artifactPreviewBody").style.display, "none", "Flow 8: collapsed Artifact preview survives 5s poll");
+    assert.equal(panel.elements.get("projectFilesBody").style.display, "none", "Flow 8: collapsed Project files survives 5s poll");
+    assert.equal(hooks.getExpandedPhases().size, 0, "Flow 8: collapsed phases survive 5s poll");
+    assert.ok(
+      panel.elements
+        .get("epicsList")
+        .querySelectorAll("[data-epic-toggle]")
+        .every((b) => b.getAttribute("aria-expanded") === "false"),
+      "Flow 8: collapsed epics survive 5s poll"
+    );
+    assert.equal(btnProjectAll.textContent, "▾ Expand All");
+
+    btnProjectAll.dispatchEvent({ type: "click", target: btnProjectAll, bubbles: true });
+    assert.equal(panel.elements.get("projectReconcileBody").style.display, "block");
+    assert.equal(panel.elements.get("artifactPreviewBody").style.display, "block");
+    assert.equal(panel.elements.get("projectFilesBody").style.display, "block");
+    assert.ok(hooks.getExpandedPhases().size > 0);
+    assert.ok(
+      panel.elements
+        .get("epicsList")
+        .querySelectorAll("[data-epic-toggle]")
+        .every((b) => b.getAttribute("aria-expanded") === "true")
+    );
+    assert.equal(btnProjectAll.textContent, "▸ Collapse All");
   });
 });

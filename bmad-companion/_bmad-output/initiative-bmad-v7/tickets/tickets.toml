@@ -1,0 +1,37 @@
+# BMAD Companion v7 Compatibility & Enhancement — epic set lifted verbatim from the PRD Epic map (E01–E04), in build order.
+# Table order is build order. `id` is permanent, never reused.
+# R1–R4 lift prd E01–E04 one-to-one; `after` repeats the map's "Depends on" lines.
+
+[[epic]]
+id = 1
+slug = "epic-v7-skill-catalog-routing"
+title = "v7 Skill Catalog, Routing & Recommendation Engine Fixes"
+description = "PRD E01. Zero retired v6 commands are emitted in v7 workspaces: every catalog, model-scoring profile, MCP tool description, hook prompt, panel action, and the plugin skill text name installed v7 skills, discovered from bmod.toml records and routed through knowledge.py with a pure-Node fallback, while .agents/skills/ and .zcode/skills/ stay out of git change triggers and paths such as initiative-bmad-v7 are shown unmangled. Hands the aligned skill/module catalog to E02 and the valid v7 command text to E03 and E04."
+covers = ["R1"]
+
+[[epic]]
+id = 2
+slug = "epic-bmad-config-workspace-resolution"
+title = "`_bmad/` Config, Active Initiative & Worktree/Polyrepo Resolution"
+description = "PRD E02. The scanner scopes metrics and recommendations to core.active_initiative, resolves _bmad/ config and worktree or polyrepo layouts, and works in pure Node without uv; facilitated documents with status: draft and open sections and stale _bmad/ scripts or v6 migration candidates are detected while full v6 fallback is preserved. Builds on E01's skill/module catalog alignment and hands the resolved workspace context and script-bridge primitives to E03 and E04."
+covers = ["R2"]
+after = [{ epic = 1, needs = "E01 skill/module catalog alignment" }]
+
+[[epic]]
+id = 3
+slug = "epic-fractal-tree-built-lifecycle"
+title = "4-Altitude Fractal Tree, `built` Lifecycle & Dependency Reconciliation"
+description = "PRD E03. built stories stay distinct from done until signed off, refined: false epics trigger inception instead of coding, after/blocks blockers, hitl flags, and Code Review blocks surface across scanning, queue ordering, and .bak-safe reconciliation, and v6 YAML reconciliation stays 100% intact. Builds on E02's active-container and config resolution and hands the lifecycle data model to E04."
+covers = ["R3"]
+after = [{ epic = 2, needs = "E02 active-container and config resolution" }]
+
+[[epic]]
+id = 4
+slug = "epic-panel-v7-cockpit-script-bridge"
+title = "Panel v7 Cockpit & Guarded Script Bridge"
+description = "PRD E04. Users switch initiatives, inspect v7 lifecycle states, and safely preview and run BMAD scripts from the panel under strict CSP and polling guards. Builds on E02's config/script bridge primitives and E03's lifecycle data model."
+covers = ["R4"]
+after = [
+  { epic = 2, needs = "E02 config/script bridge primitives" },
+  { epic = 3, needs = "E03 lifecycle data model" },
+]

@@ -105,7 +105,7 @@ async function tryOptionalAiTurnSynthesis(promptText, assistantText, scanOrFacto
     const sys = [
       "You are the BMAD-METHOD AI Companion for a software workspace.",
       "Given the latest user prompt, assistant response, available models, and BMAD workspace metrics, return strict JSON with:",
-      '{ "headline": "1-sentence insight", "turnSummary": "1-2 sentence summary of what just happened", "focusSummary": "optional 1-2 plain everyday sentences on what was just done and what matters now", "recommendations": [ { "skill": "/bmad-ux", "fullCommand": "/bmad-ux \\"concrete contextual prompt for this project\\"", "title": "Short title", "rationale": "Why this next", "recommendedModel": "providerId/modelId", "modelReason": "Why this model fits best", "phase": "2-planning", "priority": "high" } ] }',
+      '{ "headline": "1-sentence insight", "turnSummary": "1-2 sentence summary of what just happened", "focusSummary": "optional plain everyday summary of the whole conversation so far (latest status first, followed by earlier key milestones)", "recommendations": [ { "skill": "/bmad-ux", "fullCommand": "/bmad-ux \\"concrete contextual prompt for this project\\"", "title": "Short title", "rationale": "Why this next", "recommendedModel": "providerId/modelId", "modelReason": "Why this model fits best", "phase": "2-planning", "priority": "high" } ] }',
       "Every fullCommand MUST include both the /bmad-* skill and a specific double-quoted prompt tailored to the project.",
       "focusSummary MUST be plain human language: no /bmad-* commands, no phase codes, no tracker filenames, no BMAD jargon."
     ].join("\n");
@@ -176,23 +176,36 @@ function handleUserPrompt({ payload, workspaceRoot, currentSessionId, captureSes
   }
   const cleanPrompt = String(promptText || "").slice(0, 4000);
   const promptAt = new Date().toISOString();
+  const promptSnippet = captureSnippet(cleanPrompt, CONVERSATION_LIMITS.promptSnippetChars);
   savePersistedState(workspaceRoot, {
     lastUserPrompt: cleanPrompt,
     lastUserPromptAt: promptAt,
     recentTouchedFiles: [],
     // AD-18: record this conversation's prompt snippet only when a sessionId
-    // is known (env first, payload.session_id fallback) — no fallback entries.
+    // is known (env first, payload.session_id fallback) — no fallback entries in recentConversations.
+    // Accumulate turns across the whole conversation; when no sessionId is present,
+    // accumulate into sessionlessTurns so full-conversation focus still works.
     ...(captureSessionId
       ? {
+          sessionlessTurns: [],
           recentConversations: [
             {
               sessionId: captureSessionId,
               updatedAt: promptAt,
-              promptSnippet: captureSnippet(cleanPrompt, CONVERSATION_LIMITS.promptSnippetChars)
+              promptSnippet,
+              appendTurn: {
+                promptSnippet,
+                promptAt
+              }
             }
           ]
         }
-      : {})
+      : {
+          appendSessionlessTurn: {
+            promptSnippet,
+            promptAt
+          }
+        })
   });
 
   // If this prompt matches a queued task (and is not the queue orchestrator command itself), mark it active
@@ -256,6 +269,8 @@ async function handleStop({ payload, workspaceRoot, currentSessionId, captureSes
   const assistantMsg = String(rawAssistantMsg || "").slice(0, 6000);
   const nextTurnCount = (state.turnCount || 0) + 1;
   const stopAt = new Date().toISOString();
+  const outcomeSnippet = captureSnippet(assistantMsg, CONVERSATION_LIMITS.outcomeSnippetChars);
+  const touchedCount = (state.recentTouchedFiles || []).length;
 
   savePersistedState(workspaceRoot, {
     lastAssistantMessage: assistantMsg,
@@ -263,7 +278,7 @@ async function handleStop({ payload, workspaceRoot, currentSessionId, captureSes
     turnCount: nextTurnCount,
     // AD-18: stamp this conversation's outcome only when a sessionId is known.
     // An empty outcomeSnippet never blanks a previously recorded snippet
-    // (field-preserving gateway merge).
+    // (field-preserving gateway merge). Accumulate completed turn into the conversation log.
     ...(captureSessionId
       ? {
           recentConversations: [
@@ -271,12 +286,23 @@ async function handleStop({ payload, workspaceRoot, currentSessionId, captureSes
               sessionId: captureSessionId,
               updatedAt: stopAt,
               completedAt: stopAt,
-              outcomeSnippet: captureSnippet(assistantMsg, CONVERSATION_LIMITS.outcomeSnippetChars),
-              touchedCount: (state.recentTouchedFiles || []).length
+              outcomeSnippet,
+              touchedCount,
+              completeTurn: {
+                outcomeSnippet,
+                completedAt: stopAt,
+                touchedCount
+              }
             }
           ]
         }
-      : {})
+      : {
+          completeSessionlessTurn: {
+            outcomeSnippet,
+            completedAt: stopAt,
+            touchedCount
+          }
+        })
   });
 
   // Auto-complete active queued task when a single-task session finishes,

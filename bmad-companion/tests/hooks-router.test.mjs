@@ -722,6 +722,36 @@ describe("Epic 7 Story 7.1: rolling 3-conversation memory (AD-3 / AD-18)", () =>
     assert.deepEqual(buffer.map((c) => c.sessionId), ["sess_d", "sess_c", "sess_b"]);
     assert.equal(new Set(buffer.map((c) => c.sessionId)).size, 3);
   });
+
+  it("accumulates all turns within the active conversation (beyond 3 prompts) and exposes them latest-first in currentFocus", async () => {
+    const ws = workspaces.create();
+    for (let i = 1; i <= 5; i++) {
+      await runHookRunner({
+        workspaceRoot: ws.root,
+        mode: "user-prompt",
+        payload: { prompt: `Request number ${i}` },
+        env: { ZCODE_SESSION_ID: "sess_long_conv" }
+      });
+      await runHookRunner({
+        workspaceRoot: ws.root,
+        mode: "stop",
+        payload: { last_assistant_message: `Completed step ${i}.` },
+        env: { ZCODE_SESSION_ID: "sess_long_conv" }
+      });
+    }
+
+    const state = readJsonFile(ws.statePath);
+    assert.equal(state.recentConversations.length, 1);
+    assert.equal(state.recentConversations[0].turns.length, 5);
+
+    const focus = scanBmadWorkspace(ws.root).turnAnalysis.currentFocus;
+    assert.ok(focus.text.startsWith("Latest: Completed step 5. You asked: Request number 5."));
+    for (let i = 1; i <= 4; i++) {
+      assert.ok(focus.text.includes(`Turn ${i}: Completed step ${i}. You asked: Request number ${i}.`));
+    }
+    assert.ok(focus.text.indexOf("Latest:") < focus.text.indexOf("Turn 4:"));
+    assert.ok(focus.text.indexOf("Turn 4:") < focus.text.indexOf("Turn 1:"));
+  });
 });
 
 describe("Epic 7 Story 7.2: same-turn-safe focus freshness + Stop focus synthesis (AD-18)", () => {

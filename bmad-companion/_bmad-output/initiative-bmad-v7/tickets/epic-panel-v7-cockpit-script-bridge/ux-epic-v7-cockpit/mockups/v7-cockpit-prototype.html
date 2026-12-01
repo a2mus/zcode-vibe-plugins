@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>BMAD Companion v7 Cockpit — Interactive Prototype (Palette C)</title>
+    <style>
+      /* Inherited Palette C — Warm charcoal (DESIGN.md verbatim) */
+      :root {
+        --bg-primary: #1b1b1e;
+        --bg-secondary: #242428;
+        --bg-tertiary: #2e2e33;
+        --border: #3d3d44;
+        --border-subtle: #2c2c31;
+        --text-primary: #d6d3cd;
+        --text-secondary: #a3a09a;
+        --text-muted: #9e9b95;
+        --accent: #74a9c9;
+        --accent-soft: #74a9c914;
+        --success: #86b98a;
+        --success-soft: #86b98a14;
+        --warning: #cfae62;
+        --warning-soft: #cfae6214;
+        --purple: #b3a4d6;
+        --purple-soft: #b3a4d614;
+        --danger: #d98890;
+        --danger-soft: #d9889014;
+        --on-primary: #ffffff;
+        --primary-gradient-start: #35687f;
+        --primary-gradient-end: #3a728b;
+        --brand-gradient-start: #35687f;
+        --brand-gradient-end: #7d6aa0;
+        --overlay-title-size: 19px;
+        --overlay-body-size: 16.5px;
+        --overlay-command-size: 15.5px;
+        --overlay-meta-size: 14.5px;
+        --overlay-control-size: 13.5px;
+        --radius: 8px;
+        --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+        --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      }
+
+      body.theme-light {
+        --bg-primary: #fbf9f6;
+        --bg-secondary: #f4f1ed;
+        --bg-tertiary: #e9e5df;
+        --border: #d9d3ca;
+        --border-subtle: #e6e1da;
+        --text-primary: #2b2926;
+        --text-secondary: #5c5852;
+        --text-muted: #67625b;
+        --accent: #28627c;
+        --accent-soft: #28627c1a;
+        --success: #2a663c;
+        --success-soft: #2a663c14;
+        --warning: #7d5f22;
+        --warning-soft: #7d5f2214;
+        --purple: #6b5a9c;
+        --purple-soft: #6b5a9c14;
+        --danger: #a4444d;
+        --danger-soft: #a4444d14;
+        --primary-gradient-start: #28627c;
+        --primary-gradient-end: #225468;
+        --brand-gradient-start: #28627c;
+        --brand-gradient-end: #6b5a9c;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        margin: 0;
+        padding: 16px;
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        font-size: 14px;
+        line-height: 1.5;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+      }
+
+      /* Prototype simulator bar (outside the 420px right-side dock preview) */
+      .sim-toolbar {
+        width: 100%;
+        max-width: 440px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 8px 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .dock-frame {
+        width: 100%;
+        max-width: 440px;
+        height: 780px;
+        background: var(--bg-primary);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        position: relative;
+      }
+
+      .top-bar {
+        padding: 10px 12px 8px;
+        background: var(--bg-secondary);
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+
+      .brand-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .brand-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .brand-badge {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        background: linear-gradient(135deg, var(--brand-gradient-start), var(--brand-gradient-end));
+        color: var(--on-primary);
+        font-weight: 700;
+        font-size: 12.5px;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+
+      .brand-titles { min-width: 0; }
+      .brand-title { font-weight: 700; font-size: 14px; }
+      .brand-subtitle {
+        font-size: 12.5px;
+        color: var(--text-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .progress-strip {
+        margin-top: 8px;
+        padding: 7px 9px;
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+      }
+
+      .progress-strip-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        font-size: 12.5px;
+        margin-bottom: 5px;
+      }
+
+      .progress-numbers {
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        color: var(--text-secondary);
+      }
+
+      .dual-bar {
+        height: 7px;
+        border-radius: 999px;
+        background: var(--bg-tertiary);
+        overflow: hidden;
+      }
+
+      .bar-smart {
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--accent), var(--success));
+        transition: width 0.3s ease;
+      }
+
+      .tabs-nav {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 2px;
+        padding: 4px 6px;
+        background: var(--bg-secondary);
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+
+      .tab-btn {
+        background: transparent;
+        border: 0;
+        color: var(--text-secondary);
+        border-radius: 5px;
+        padding: 6px 3px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .tab-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+      .tab-btn.active { background: var(--accent-soft); color: var(--accent); }
+
+      .toast-banner {
+        display: none;
+        padding: 6px 12px;
+        font-size: 12.5px;
+        font-weight: 600;
+        background: var(--success-soft);
+        color: var(--success);
+        border-bottom: 1px solid var(--border);
+      }
+      .toast-banner.visible { display: block; }
+      .toast-banner.is-warning { background: var(--warning-soft); color: var(--warning); }
+      .toast-banner.is-error { background: var(--danger-soft); color: var(--danger); border-bottom-color: var(--danger); }
+
+      .main-scroll {
+        flex: 1;
+        overflow-y: auto;
+        padding: 10px 12px 24px;
+      }
+
+      .section-card {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 10px 11px;
+        margin-bottom: 10px;
+      }
+
+      .section-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-bottom: 6px;
+        flex-wrap: wrap;
+      }
+
+      .section-title {
+        font-weight: 700;
+        font-size: 14px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .tab-purpose {
+        font-size: 12.5px;
+        color: var(--text-secondary);
+        margin-top: 2px;
+      }
+
+      .label-caps {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--text-muted);
+        margin-bottom: 4px;
+      }
+
+      .text-caption { font-size: 12.5px; color: var(--text-secondary); }
+      .text-micro { font-size: 12px; color: var(--text-secondary); }
+      .text-mono { font-family: var(--font-mono); }
+
+      .btn {
+        background: var(--bg-tertiary);
+        color: var(--text-primary);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 4px 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .btn:hover:not(:disabled) {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+
+      .btn:focus-visible,
+      .model-select:focus-visible,
+      .search-input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+      }
+
+      .btn-primary {
+        background: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end));
+        color: var(--on-primary);
+        border-color: var(--primary-gradient-start);
+      }
+
+      .btn-primary:hover:not(:disabled) { opacity: 0.93; background: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end)); }
+      .btn:disabled { opacity: 0.52; cursor: not-allowed; }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1.5px 6px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        font-family: var(--font-mono);
+      }
+
+      .pill-accent { background: var(--accent-soft); color: var(--accent); }
+      .pill-success { background: var(--success-soft); color: var(--success); }
+      .pill-warning { background: var(--warning-soft); color: var(--warning); }
+      .pill-purple { background: var(--purple-soft); color: var(--purple); }
+      .pill-danger { background: var(--danger-soft); color: var(--danger); }
+
+      .model-select {
+        width: 100%;
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 5px 8px;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+      }
+
+      .v7-notice-box {
+        background: var(--bg-primary);
+        border-left: 3px solid var(--warning);
+        border-radius: 0 6px 6px 0;
+        padding: 8px 10px;
+        margin-top: 8px;
+        font-size: 12.5px;
+      }
+
+      .v7-notice-box.is-danger { border-left-color: var(--danger); }
+
+      .filter-bar {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 8px;
+        flex-wrap: wrap;
+      }
+
+      .search-input {
+        flex: 1;
+        min-width: 140px;
+        background: var(--bg-secondary);
+        color: var(--text-primary);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 8px;
+        font-size: 12.5px;
+      }
+
+      .epic-box {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        margin-bottom: 8px;
+        overflow: hidden;
+      }
+
+      .epic-summary {
+        padding: 9px 11px;
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .epic-stories {
+        background: var(--bg-primary);
+        border-top: 1px solid var(--border-subtle);
+        padding: 6px 9px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .story-row {
+        padding: 7px 8px;
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        background: var(--bg-secondary);
+      }
+
+      .story-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .story-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      /* AD-17 Unified In-Iframe Overlay Layer */
+      .overlay-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 100;
+        background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
+        display: none;
+        align-items: flex-start;
+        justify-content: center;
+        padding: 12px;
+        overflow-y: auto;
+      }
+      .overlay-backdrop.visible { display: flex; }
+
+      .overlay-card {
+        width: 100%;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 16px 18px;
+        color: var(--text-primary);
+      }
+
+      .overlay-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+
+      .overlay-title {
+        font-size: var(--overlay-title-size);
+        font-weight: 700;
+        line-height: 1.4;
+      }
+
+      .overlay-body-text {
+        font-size: var(--overlay-body-size);
+        line-height: 1.55;
+        margin-bottom: 10px;
+      }
+
+      .overlay-cmd-box {
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-family: var(--font-mono);
+        font-size: var(--overlay-meta-size);
+        color: var(--accent);
+        overflow-wrap: anywhere;
+        margin-bottom: 10px;
+      }
+
+      .overlay-targets-box {
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        padding: 8px 10px;
+        max-height: 140px;
+        overflow-y: auto;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        color: var(--text-secondary);
+        margin-bottom: 10px;
+      }
+
+      .overlay-actions-row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="sim-toolbar" aria-label="Prototype Controls">
+      <span class="text-caption"><b>E04 UX Prototype</b> · Palette C</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn" id="simThemeBtn">☀️ Toggle Light</button>
+        <button type="button" class="btn" id="simUvBtn">🧪 uv: ON</button>
+      </div>
+    </div>
+
+    <div class="dock-frame">
+      <header class="top-bar">
+        <div class="brand-row">
+          <div class="brand-left">
+            <div class="brand-badge">BM</div>
+            <div class="brand-titles">
+              <div class="brand-title">BMAD Companion v7</div>
+              <div class="brand-subtitle" id="projectSubtitle">bmad-companion · initiative-bmad-v7</div>
+            </div>
+          </div>
+          <button type="button" class="btn" id="btnSync">↻ Sync</button>
+        </div>
+        <div class="progress-strip">
+          <div class="progress-strip-top">
+            <span><b>Smart AI Progress</b></span>
+            <span class="progress-numbers" id="progressNums">1 / 4 signed off (25%)</span>
+          </div>
+          <div class="dual-bar">
+            <div class="bar-smart" id="progressBar" style="width: 25%"></div>
+          </div>
+        </div>
+      </header>
+
+      <nav class="tabs-nav" role="tablist" aria-label="Cockpit tabs">
+        <button type="button" class="tab-btn" data-tab="work">⚡ Work</button>
+        <button type="button" class="tab-btn" data-tab="queue">⛓️ Queue <span class="pill pill-purple">1</span></button>
+        <button type="button" class="tab-btn active" data-tab="project">📊 Project</button>
+      </nav>
+
+      <div class="toast-banner" id="toastBanner" role="status" aria-live="polite"></div>
+
+      <main class="main-scroll" id="mainScroll">
+        <!-- PROJECT TAB VIEW -->
+        <section id="tab-project">
+          <!-- 1. Active-Initiative Switcher + Setup / uv Banner -->
+          <div class="section-card" id="v7ContextCard">
+            <div class="section-header">
+              <div class="section-title">🧭 Workspace &amp; Initiative</div>
+              <span class="pill pill-warning" id="v7ModePill">⚠️ Setup Needed</span>
+            </div>
+
+            <label for="v7InitiativeSelect" class="label-caps">🎯 Active Initiative</label>
+            <select id="v7InitiativeSelect" class="model-select">
+              <option value="initiative-bmad-v7" selected>initiative-bmad-v7 · 1/4 done</option>
+              <option value="initiative-bmad-companion">initiative-bmad-companion · 51/51 done</option>
+              <option value="">🌐 All containers (unscoped)</option>
+            </select>
+
+            <div class="v7-notice-box" id="v7NoticeBox">
+              <div style="color: var(--text-primary); font-weight: 600;">
+                ⚠️ 2 _bmad/ scripts differ from installed v7 skills.
+              </div>
+              <div class="text-micro" style="margin-top:2px;">
+                Linked worktree config resolves cleanly; refresh scripts when ready.
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+                <button type="button" class="btn" id="btnCheckSetup">🔍 Check Setup</button>
+                <button type="button" class="btn" id="btnRefreshSetup">🛠️ Refresh Setup…</button>
+              </div>
+            </div>
+
+            <div class="text-micro" id="uvPassiveHint" style="margin-top: 6px; display: none;">
+              ℹ️ uv not detected — pure-Node scanning active; Python script actions require uv.
+            </div>
+          </div>
+
+          <!-- 2. Reconciliation Card (sole .btn-primary on drift per RD-5) -->
+          <div class="section-card">
+            <div class="section-header">
+              <div>
+                <div class="section-title">📈 Line up your tickets with the code</div>
+                <div class="tab-purpose">You want to see where the work stands and how it is structured.</div>
+              </div>
+              <span class="pill pill-accent">1 Built</span>
+            </div>
+            <div id="metricsBreakdown" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+              <span class="pill pill-success" id="metricDone">✓ Done: 1</span>
+              <span class="pill pill-warning" id="metricBuilt">🔨 Built: 1</span>
+              <span class="pill pill-accent">⚙ In Progress: 1</span>
+              <span class="pill pill-danger">⛔ Blocked: 1</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" id="btnReconcile">⚡ Reconcile Trackers with Reality</button>
+              <button type="button" class="btn" id="btnPreviewDiff">🔍 Preview Diff</button>
+            </div>
+          </div>
+
+          <!-- 3. Epics & Tickets with built vs done, refined:false, blocked & HITL -->
+          <div class="section-header" style="margin: 10px 2px 6px;">
+            <div class="section-title">📦 Epics and tickets</div>
+          </div>
+          <div class="filter-bar">
+            <input type="text" class="search-input" id="storyFilterSearch" placeholder="Filter epics or tickets…" />
+            <select class="btn" id="storyStatusFilter" aria-label="Filter stories by status">
+              <option value="all">All Statuses</option>
+              <option value="built">🔨 Built (Awaiting Sign-off)</option>
+              <option value="blocked">⛔ Blocked</option>
+              <option value="unrefined">🧭 Needs Inception</option>
+              <option value="done">✓ Done</option>
+            </select>
+          </div>
+
+          <div id="epicsContainer"></div>
+        </section>
+
+        <!-- WORK TAB PREVIEW (plain human words, RD-3/RD-5) -->
+        <section id="tab-work" style="display:none;">
+          <div class="section-card">
+            <div class="section-title">🚀 What to do next</div>
+            <div class="tab-purpose">You want to know what to do next, in plain words, and start it.</div>
+            <div style="margin-top:8px;padding:9px;border:1px solid var(--accent);border-radius:6px;background:var(--bg-primary);">
+              <div style="font-weight:600;">Review and sign off on Story 1.2 (v7 Routing Engine)</div>
+              <div class="text-caption" style="margin:4px 0 8px;">
+                The code is built and waiting for your walkthrough check before marking complete.
+              </div>
+              <button type="button" class="btn btn-primary" id="btnWorkLaunch">🚀 Launch in New Session</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- QUEUE TAB PREVIEW -->
+        <section id="tab-queue" style="display:none;">
+          <div class="section-card">
+            <div class="section-title">⛓️ Queued tasks</div>
+            <div class="tab-purpose">You want to see or change what is lined up to run.</div>
+            <div class="story-row" style="margin-top:8px;">
+              <div class="story-head">
+                <span class="story-title">Story 1.2: v7 Routing Engine</span>
+                <span class="pill pill-warning">🔨 BUILT</span>
+              </div>
+              <div class="text-micro" style="margin-top:4px;">Awaiting walkthrough / code review before marking done.</div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- AD-17 Unified In-Iframe Overlay Layer (script-confirm) -->
+      <div class="overlay-backdrop" id="overlayLayer" role="dialog" aria-modal="true" aria-labelledby="overlayTitle" aria-hidden="true">
+        <div class="overlay-card" id="overlayCard">
+          <div class="overlay-header">
+            <div class="overlay-title" id="overlayTitle">Confirm BMAD Script</div>
+            <button type="button" class="btn" id="overlayCloseBtn" aria-label="Cancel and close">✕</button>
+          </div>
+          <div id="overlayBody"></div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      "use strict";
+      (function () {
+        let uvAvailable = true;
+        let activeInitiative = "initiative-bmad-v7";
+        let story12Status = "built";
+
+        const epicsData = [
+          {
+            id: "e1",
+            number: 1,
+            title: "v7 Skill Catalog & Routing",
+            refined: true,
+            stories: [
+              { id: "1.1", title: "Installed bmod.toml discovery", status: "done", hitl: false, tracker: "LIN-141 · Done" },
+              { id: "1.2", title: "v7 Routing Engine & path-safe copy", status: "built", hitl: true, tracker: "LIN-142 · In Review" }
+            ]
+          },
+          {
+            id: "e4",
+            number: 4,
+            title: "Panel v7 Cockpit & Script Bridge",
+            refined: false,
+            stories: [
+              { id: "4.1", title: "Guarded BMAD script bridge", status: "blocked", blockedBy: "Waiting on E02 & E03", hitl: false, tracker: "" }
+            ]
+          }
+        ];
+
+        function showToast(msg, variant) {
+          const el = document.getElementById("toastBanner");
+          el.textContent = msg;
+          el.className = "toast-banner visible" + (variant ? " " + variant : "");
+          setTimeout(() => { el.className = "toast-banner"; }, 3500);
+        }
+
+        function renderEpics() {
+          const filter = document.getElementById("storyStatusFilter").value;
+          const q = document.getElementById("storyFilterSearch").value.trim().toLowerCase();
+          const container = document.getElementById("epicsContainer");
+          epicsData[0].stories[1].status = story12Status;
+
+          const doneCount = story12Status === "done" ? 2 : 1;
+          const builtCount = story12Status === "built" ? 1 : 0;
+          document.getElementById("metricDone").textContent = "✓ Done: " + doneCount;
+          document.getElementById("metricBuilt").textContent = "🔨 Built: " + builtCount;
+          document.getElementById("progressNums").textContent = doneCount + " / 4 signed off (" + (doneCount * 25) + "%)";
+          document.getElementById("progressBar").style.width = (doneCount * 25) + "%";
+
+          container.innerHTML = epicsData.map((ep) => {
+            const visibleStories = ep.stories.filter((s) => {
+              if (filter === "built" && s.status !== "built") return false;
+              if (filter === "blocked" && s.status !== "blocked") return false;
+              if (filter === "unrefined" && ep.refined !== false) return false;
+              if (filter === "done" && s.status !== "done") return false;
+              if (q && !(ep.title + " " + s.id + " " + s.title).toLowerCase().includes(q)) return false;
+              return true;
+            });
+            if (!visibleStories.length) return "";
+
+            return (
+              '<div class="epic-box">' +
+                '<div class="epic-summary">' +
+                  '<div>' +
+                    '<div class="section-title">▾ Epic ' + ep.number + ' · ' + ep.title + '</div>' +
+                    '<div class="text-micro">' + visibleStories.length + ' tickets · initiative</div>' +
+                  '</div>' +
+                  '<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">' +
+                    (ep.refined === false
+                      ? '<span class="pill pill-warning">🧭 unrefined</span><button type="button" class="btn" data-refine="' + ep.number + '">🧭 Refine Epic</button>'
+                      : '<span class="pill pill-accent">' + (doneCount * 50) + '% Smart</span>') +
+                  '</div>' +
+                '</div>' +
+                '<div class="epic-stories">' +
+                  visibleStories.map((s) => {
+                    const pill = s.status === "done"
+                      ? '<span class="pill pill-success">✓ done</span>'
+                      : s.status === "built"
+                        ? '<span class="pill pill-warning">🔨 built</span>'
+                        : '<span class="pill pill-danger">⛔ blocked</span>';
+                    const secondPill = s.hitl ? '<span class="pill pill-purple">👤 HITL</span>' : '';
+                    const builtActions = s.status === "built"
+                      ? '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;">' +
+                          '<button type="button" class="btn" data-walkthrough="' + s.id + '">🔎 Walkthrough</button>' +
+                          '<button type="button" class="btn" data-review="' + s.id + '">🛡️ Code Review</button>' +
+                          '<button type="button" class="btn" data-mark-done="' + s.id + '">✓ Mark Done…</button>' +
+                        '</div>'
+                      : '';
+                    return (
+                      '<div class="story-row">' +
+                        '<div class="story-head">' +
+                          '<span class="story-title"><span class="text-mono" style="color:var(--accent);">' + s.id + '</span> ' + s.title + '</span>' +
+                          '<div style="display:flex;gap:4px;flex-wrap:wrap;">' + pill + secondPill + '</div>' +
+                        '</div>' +
+                        (s.blockedBy ? '<div class="text-micro" style="color:var(--danger);margin-top:3px;">' + s.blockedBy + '</div>' : '') +
+                        (s.tracker ? '<div class="text-micro text-mono" style="margin-top:3px;">🔗 ' + s.tracker + '</div>' : '') +
+                        builtActions +
+                      '</div>'
+                    );
+                  }).join("") +
+                '</div>' +
+              '</div>'
+            );
+          }).join("") || '<div class="section-card text-caption">No matching tickets.</div>';
+
+          container.querySelectorAll("[data-mark-done]").forEach((b) => {
+            b.addEventListener("click", () => {
+              openScriptConfirm({
+                title: "Confirm: Mark Story " + b.getAttribute("data-mark-done") + " Done",
+                summary: "Updates plan-1-2-*.md status from built to done after sign-off.",
+                cmd: "uv run --no-cache _bmad/method/scripts/tickets.py mark 1.2 done",
+                targets: ["_bmad-output/initiative-bmad-v7/tickets/.../plan-1-2-v7-routing.md"],
+                onConfirm: () => {
+                  story12Status = "done";
+                  renderEpics();
+                  showToast("✅ Story 1.2 signed off and marked done!");
+                }
+              });
+            });
+          });
+
+          container.querySelectorAll("[data-refine]").forEach((b) => {
+            b.addEventListener("click", () => showToast("🧭 Launched /bmad-agent-po to refine Epic " + b.getAttribute("data-refine")));
+          });
+          container.querySelectorAll("[data-walkthrough]").forEach((b) => {
+            b.addEventListener("click", () => showToast("🔎 Launched /bmad-walkthrough for Story " + b.getAttribute("data-walkthrough")));
+          });
+          container.querySelectorAll("[data-review]").forEach((b) => {
+            b.addEventListener("click", () => showToast("🛡️ Launched /bmad-code-review for Story " + b.getAttribute("data-review")));
+          });
+        }
+
+        function openScriptConfirm(opts) {
+          const layer = document.getElementById("overlayLayer");
+          const title = document.getElementById("overlayTitle");
+          const body = document.getElementById("overlayBody");
+          title.textContent = opts.title;
+
+          if (!uvAvailable) {
+            body.innerHTML =
+              '<div class="v7-notice-box" style="margin-top:0;">' +
+                '<b>uv is required to run BMAD v7 Python scripts.</b>' +
+                '<div class="text-caption" style="margin-top:4px;">Pure-Node scanning and initiative switching remain active. Install uv (https://docs.astral.sh/uv/) and retry.</div>' +
+              '</div>' +
+              '<div class="overlay-actions-row">' +
+                '<button type="button" class="btn" id="ovCancel">Close</button>' +
+              '</div>';
+          } else {
+            body.innerHTML =
+              '<div style="margin-bottom:8px;"><span class="pill pill-warning">⚠️ Modifies Workspace Files</span></div>' +
+              '<div class="overlay-body-text">' + opts.summary + '</div>' +
+              '<div class="label-caps">Command to Execute</div>' +
+              '<div class="overlay-cmd-box">' + opts.cmd + '</div>' +
+              '<div class="label-caps">Target Paths &amp; Backup</div>' +
+              '<div class="overlay-targets-box">' + opts.targets.join("<br>") + '<br><br>🛡️ Automatic .bak pre-snapshot enabled</div>' +
+              '<div class="overlay-actions-row">' +
+                '<button type="button" class="btn btn-primary" id="ovConfirm">✓ Confirm &amp; Run</button>' +
+                '<button type="button" class="btn" id="ovCancel">✕ Cancel</button>' +
+              '</div>';
+          }
+
+          layer.classList.add("visible");
+          layer.setAttribute("aria-hidden", "false");
+
+          const close = () => {
+            layer.classList.remove("visible");
+            layer.setAttribute("aria-hidden", "true");
+          };
+          document.getElementById("ovCancel")?.addEventListener("click", () => {
+            close();
+            showToast("Cancelled — zero files modified.", "is-warning");
+          });
+          document.getElementById("ovConfirm")?.addEventListener("click", () => {
+            close();
+            opts.onConfirm();
+          });
+          document.getElementById("overlayCloseBtn").onclick = close;
+        }
+
+        document.querySelectorAll(".tab-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const target = btn.getAttribute("data-tab");
+            document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+            ["work", "queue", "project"].forEach((id) => {
+              document.getElementById("tab-" + id).style.display = id === target ? "block" : "none";
+            });
+          });
+        });
+
+        document.getElementById("v7InitiativeSelect").addEventListener("change", (e) => {
+          activeInitiative = e.target.value || "all containers";
+          document.getElementById("projectSubtitle").textContent = "bmad-companion · " + activeInitiative;
+          showToast("🎯 Active initiative set to " + activeInitiative);
+        });
+
+        document.getElementById("btnCheckSetup").addEventListener("click", () => {
+          showToast(uvAvailable ? "🔍 Setup check: 2 stale scripts in _bmad/scripts/" : "ℹ️ Pure-Node mode: uv not available", uvAvailable ? "is-warning" : "");
+        });
+
+        document.getElementById("btnRefreshSetup").addEventListener("click", () => {
+          openScriptConfirm({
+            title: "Confirm: Refresh BMAD Setup",
+            summary: "Updates stale _bmad/ helper scripts to match installed v7.1.0 modules.",
+            cmd: "uv run --no-cache .zcode/skills/bmad/scripts/setup.py --refresh",
+            targets: ["_bmad/scripts/knowledge.py", "_bmad/scripts/resolve_config.py"],
+            onConfirm: () => {
+              document.getElementById("v7ModePill").className = "pill pill-success";
+              document.getElementById("v7ModePill").textContent = "v7 · Worktree";
+              document.getElementById("v7NoticeBox").style.display = "none";
+              showToast("✅ BMAD setup refreshed!");
+            }
+          });
+        });
+
+        document.getElementById("storyStatusFilter").addEventListener("change", renderEpics);
+        document.getElementById("storyFilterSearch").addEventListener("input", renderEpics);
+
+        document.getElementById("simThemeBtn").addEventListener("click", (e) => {
+          const isLight = document.body.classList.toggle("theme-light");
+          e.target.textContent = isLight ? "🌙 Toggle Dark" : "☀️ Toggle Light";
+        });
+
+        document.getElementById("simUvBtn").addEventListener("click", (e) => {
+          uvAvailable = !uvAvailable;
+          e.target.textContent = uvAvailable ? "🧪 uv: ON" : "🧪 uv: OFF";
+          document.getElementById("uvPassiveHint").style.display = uvAvailable ? "none" : "block";
+        });
+
+        renderEpics();
+      })();
+    </script>
+  </body>
+</html>

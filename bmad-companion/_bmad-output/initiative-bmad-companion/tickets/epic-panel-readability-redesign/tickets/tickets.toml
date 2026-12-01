@@ -96,3 +96,27 @@ covers = ["R4"]
 after = [1, 2, 3, 4, 5, 6, 7]
 hitl = true
 risk = "medium"
+
+[[entry]]
+id = 9
+type = "story"
+title = "Collapsible cards, per-tab Collapse All / Expand All & whole-conversation Current Focus (2026-11-30 owner picks)"
+status = "done"
+description = "Owner-directed pass after Story 8.8 (recorded in ux-bmad-companion/.memlog.md): make every card on Work/Queue/Project individually collapsible (collapsedCards, collapsedRecCards, collapsedQueueItems) with a top-of-tab Collapse All / Expand All toggle per tab (RD-8), remove the focus-hero arrow navigation, and keep a scrollable latest-first whole-conversation summary in the hero (RD-9) backed by per-conversation turns[] (max 50, applyTurnEvents append/complete merge), sessionlessTurns accumulation when no sessionId is known, and paragraph-preserving cleanFocusText without sentence caps in bmad-engine.mjs/hook-runner.mjs/mcp-server.mjs, with updated assertions in hooks-router, mcp-surface, panel-a11y, and panel-guards tests. Review fix: removed the dead firstTwoSentences helper."
+verify = "Run `node ../scripts/validate.mjs`, `node --test \"tests/*.test.mjs\"`, and `node scripts/check-version-sync.mjs` green; confirm whole-conversation turns accumulate latest-first in currentFocus, all cards collapse individually and per-tab without opening overlays, collapse state survives 5s polls, and focus stays on the collapse button after re-render."
+covers = []
+after = [8]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 10
+type = "story"
+title = "Extend E2E journeys for whole-conversation Current Focus & per-tab Collapse All / Expand All"
+status = "done"
+description = "Builds on Story 8.9 to add Flow 8 in tests/e2e-journeys.test.mjs covering multi-turn conversation accumulation via real UserPromptSubmit/Stop hooks and 5s polling, scrollable latest-first Current Focus without arrow navigation, individual card collapses without opening overlays (retaining focus across re-renders), and per-tab Collapse All / Expand All across Work, Queue, and Project surviving 5s background polls (plus standard HTML first-option <select> fallback in createLivePanelHarness)."
+verify = "Run `node --test tests/e2e-journeys.test.mjs` and `node --test \"tests/*.test.mjs\" && node scripts/check-version-sync.mjs` green with Flow 8 passing."
+covers = ["R4"]
+after = [9]
+hitl = false
+risk = "low"

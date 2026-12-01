@@ -1,0 +1,11 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Active initiative and _bmad/ root resolve from config without uv"
+description = "On single-repo, Git-worktree, and polyrepo workspaces the scanner resolves the _bmad/ root and core.active_initiative from _bmad/config.toml and _bmad/custom/*.toml in pure Node and scopes progress and recommendations to that initiative. A facilitated document with status: draft and open sections is detected and recommended for continuation, and stale _bmad/ scripts or a v6 layout raise a setup or migration notice."
+verify = "With uv and Python removed from PATH, run the engine on fixtures for a single repo, a linked worktree (commondir), and a polyrepo (bmad.workspace): each resolves the expected _bmad/ root and active initiative, a draft document with open sections is flagged, the scan exits 0, and the v6 fixtures read exactly as before."
+covers = []
+after = []
+hitl = false
+risk = "high"
+refine = true

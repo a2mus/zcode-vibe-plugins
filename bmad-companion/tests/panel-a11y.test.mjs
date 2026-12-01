@@ -1409,20 +1409,20 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
         /<div[^>]*class="[^"]*focus-hero-basis[^"]*"[^>]*id="currentFocusBasis"[^>]*>Current focus<\/div>/,
         "Work hero must declare #currentFocusBasis with owner-preferred 'Current focus' label"
       );
-      assert.match(
+      assert.doesNotMatch(
         PANEL_HTML,
-        /<div[^>]*class="[^"]*focus-hero-nav[^"]*"[^>]*id="currentFocusNav"[\s\S]*?<button[^>]*type="button"[^>]*id="btnFocusPrev"[^>]*aria-label="[^"]+"[\s\S]*?<span[^>]*id="currentFocusCounter"[\s\S]*?<button[^>]*type="button"[^>]*id="btnFocusNext"[^>]*aria-label="[^"]+"/,
-        "Work hero must declare native #btnFocusPrev / #btnFocusNext navigation buttons and #currentFocusCounter"
+        /id="currentFocusNav"|id="btnFocusPrev"|id="btnFocusNext"|id="currentFocusCounter"/,
+        "Work hero must not render arrow navigation controls"
       );
       assert.match(
         PANEL_HTML,
-        /<div[^>]*id="workTabHeading"[^>]*>🚀 What to do next<\/div>/,
-        "Work tab heading must read '🚀 What to do next' (RD-3)"
+        /<button[^>]*type="button"[^>]*id="btnToggleFocusHero"[^>]*aria-expanded="true"[^>]*aria-controls="currentFocusBody"/,
+        "Work hero must be collapsible via native #btnToggleFocusHero button"
       );
       assert.match(
         styleText,
-        /\.focus-hero-text\s*\{[\s\S]*?font-size:\s*var\(--focus-hero-size\)/,
-        ".focus-hero-text must use var(--focus-hero-size) (15px)"
+        /\.focus-hero-text\s*\{[\s\S]*?font-size:\s*var\(--focus-hero-size\)[\s\S]*?white-space:\s*pre-line[\s\S]*?max-height:\s*\d+px[\s\S]*?overflow-y:\s*auto/,
+        ".focus-hero-text must use var(--focus-hero-size) (15px), preserve line breaks, and provide a scrollbar when content is long"
       );
       assert.match(
         styleText,
@@ -1735,6 +1735,11 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
         PANEL_HTML,
         /<button[^>]*class="btn"[^>]*id="btnReconcileTrackers"/,
         "#btnReconcileTrackers must default to plain .btn in initial markup"
+      );
+      assert.match(
+        PANEL_HTML,
+        /<button[^>]*class="btn"[^>]*id="btnReviewArtifact"/,
+        "#btnReviewArtifact must use neutral .btn so Project keeps #btnReconcileTrackers as sole focal accent (RD-5)"
       );
 
       const env = createStubbedA11yEnvironment();
@@ -2424,6 +2429,113 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
       });
       child.dispatchEvent({ type: "click", bubbles: true });
       assert.equal(bubbled, true, "dispatchEvent must bubble to parentElement in a11y stub");
+    });
+  });
+
+  describe("Collapsible cards & per-tab Collapse All / Expand All accessibility", () => {
+    it("declares top-of-tab Collapse All buttons on Work, Queue, and Project with neutral .btn styling and aria-expanded/aria-controls on static cards", () => {
+      for (const [tabId, btnId] of [
+        ["tab-work", "btnCollapseAllWork"],
+        ["tab-queue", "btnCollapseAllQueue"],
+        ["tab-project", "btnCollapseAllProject"]
+      ]) {
+        const tabMatch = PANEL_HTML.match(new RegExp(`<section[^>]*id="${tabId}"[\\s\\S]*?<\\/section>`));
+        assert.ok(tabMatch, `${tabId} section must exist`);
+        assert.match(
+          tabMatch[0],
+          new RegExp(`^<section[^>]*>[\\s\\S]{0,260}<div[^>]*class="tab-collapse-bar"[^>]*>[\\s\\S]*?<button[^>]*type="button"[^>]*class="btn tab-collapse-all-btn"[^>]*id="${btnId}"`),
+          `${tabId} must render neutral .btn #${btnId} at the top of the tab`
+        );
+      }
+
+      for (const [btnId, bodyId] of [
+        ["btnToggleFocusHero", "currentFocusBody"],
+        ["btnToggleQueueControls", "queueControlsBody"],
+        ["btnToggleProjectReconcile", "projectReconcileBody"],
+        ["btnToggleArtifactPreview", "artifactPreviewBody"],
+        ["btnToggleProjectFiles", "projectFilesBody"]
+      ]) {
+        assert.match(
+          PANEL_HTML,
+          new RegExp(`<button[^>]*type="button"[^>]*id="${btnId}"[^>]*aria-expanded="true"[^>]*aria-controls="${bodyId}"`),
+          `#${btnId} must be a native button with aria-expanded and aria-controls="${bodyId}"`
+        );
+      }
+    });
+
+    it("renders native aria-expanded collapse buttons on dynamic recommendation, spotlight, queue-item, phase, and epic cards", () => {
+      const env = createStubbedA11yEnvironment();
+      env.elements.get("storyStatusFilter").value = "all";
+      const hooks = env.getTestHooks();
+      hooks.renderWorkspaceState({
+        projectName: "Collapsible A11y Test",
+        metrics: { totalEpics: 1, totalStories: 1, smartDoneStories: 0, smartOverallPct: 0, declaredOverallPct: 0 },
+        recommendations: [
+          {
+            title: "Task 1",
+            plainTitle: "First task",
+            plainSummary: "Do first task.",
+            skill: "/bmad-build",
+            fullCommand: '/bmad-build "Task 1"',
+            recommendedModel: { modelId: "prov/m1", tier: "💻", reason: "Fit" }
+          }
+        ],
+        taskQueue: {
+          status: "running",
+          counts: { total: 1, running: 1, queued: 0, done: 0, failed: 0, progressPct: 0 },
+          activeTask: { id: "q1", title: "Running task", model: "prov/m1", reviewMode: "none", effectivePrompt: "Run it" },
+          items: [{ id: "q1", title: "Running task", status: "running", model: "prov/m1", reviewMode: "none", effectivePrompt: "Run it" }]
+        },
+        phases: [{ id: "1-analysis", name: "Phase 1 · Analysis", progressPct: 50, status: "active", summary: "Summary", artifacts: [] }],
+        epics: [{ id: "e1", number: 1, slug: "epic-1", title: "Epic One", smartProgressPct: 0, declaredProgressPct: 0, stories: [] }]
+      });
+
+      assert.match(env.elements.get("recommendationsList").innerHTML, /id="rec-collapse-0"[^>]*aria-expanded="true"[^>]*aria-controls="rec-body-0"/);
+      assert.match(env.elements.get("queueActiveSpotlight").innerHTML, /id="btnToggleQueueSpotlight"[^>]*aria-expanded="true"[^>]*aria-controls="queueSpotlightBody"/);
+      assert.match(env.elements.get("queueItemsList").innerHTML, /id="q-collapse-0"[^>]*aria-expanded="true"[^>]*aria-controls="q-body-0"/);
+      assert.match(env.elements.get("phasesList").innerHTML, /aria-expanded="true"[^>]*data-phase-toggle="1-analysis"/);
+      assert.match(env.elements.get("epicsList").innerHTML, /aria-expanded="true"[^>]*data-epic-toggle="e1"/);
+    });
+
+    it("preserves keyboard focus on [data-epic-toggle] and [data-phase-chips-toggle] across re-renders", () => {
+      const env = createStubbedA11yEnvironment();
+      env.elements.get("storyStatusFilter").value = "all";
+      const hooks = env.getTestHooks();
+      hooks.renderWorkspaceState({
+        projectName: "Focus Retention",
+        metrics: { totalEpics: 1, totalStories: 1, smartDoneStories: 0, smartOverallPct: 0, declaredOverallPct: 0 },
+        phases: [
+          {
+            id: "2-planning",
+            name: "Phase 2 · Planning",
+            progressPct: 50,
+            status: "active",
+            summary: "Planning",
+            artifacts: [1, 2, 3, 4, 5].map((n) => ({
+              relPath: `docs/spec-${n}.md`,
+              name: `spec-${n}.md`,
+              mtimeMs: 1000 + n
+            }))
+          }
+        ],
+        epics: [{ id: "e1", number: 1, slug: "epic-1", title: "Epic One", smartProgressPct: 0, declaredProgressPct: 0, stories: [] }]
+      });
+
+      const chipToggle = env.elements.get("phasesList").querySelector('[data-phase-chips-toggle="2-planning"]');
+      assert.ok(chipToggle, "Phase chip overflow toggle must exist for >4 artifacts");
+      chipToggle.focus();
+      chipToggle.dispatchEvent({ type: "click" });
+      const liveChipToggle = env.elements.get("phasesList").querySelector('[data-phase-chips-toggle="2-planning"]');
+      assert.equal(liveChipToggle.getAttribute("aria-expanded"), "true");
+      assert.equal(env.getActiveElement(), liveChipToggle, "Focus must stay on [data-phase-chips-toggle] after expand");
+
+      const epicToggle = env.elements.get("epicsList").querySelector('[data-epic-toggle="e1"]');
+      assert.ok(epicToggle, "Epic toggle must exist");
+      epicToggle.focus();
+      epicToggle.dispatchEvent({ type: "click" });
+      const liveEpicToggle = env.elements.get("epicsList").querySelector('[data-epic-toggle="e1"]');
+      assert.equal(liveEpicToggle.getAttribute("aria-expanded"), "false");
+      assert.equal(env.getActiveElement(), liveEpicToggle, "Focus must stay on [data-epic-toggle] after collapse");
     });
   });
 

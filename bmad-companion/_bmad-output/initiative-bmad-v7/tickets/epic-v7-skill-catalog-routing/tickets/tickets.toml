@@ -1,0 +1,11 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Recommendations name only installed v7 skills in a v7 workspace"
+description = "On a BMAD v7 workspace every /bmad-* command the companion recommends names a skill that is actually installed, discovered from the installed bmod.toml module records and routed through knowledge.py when uv is on PATH (pure Node otherwise), so no retired v6 command is emitted. Folder paths such as initiative-bmad-v7 appear unmangled in plain copy, and changes under .agents/skills/ or .zcode/skills/ no longer trigger recommendations."
+verify = "On a v7 fixture workspace and on this repository, list every command the companion recommends (SessionStart context, bmad_recommend_next, and the panel): each names a skill folder that exists under the skills roots, none of /bmad-prd, /bmad-ux, /bmad-architecture, /bmad-sprint-planning, /bmad-help, or /bmad-testarch-* appears, initiative-bmad-v7 is printed intact, and the node --test gate is green."
+covers = []
+after = []
+hitl = false
+risk = "high"
+refine = true

@@ -1471,8 +1471,8 @@ describe("Epic 7: focus hero engine surface (AD-8 / AD-14 / AD-18)", () => {
     }
   });
 
-  it("currentFocus.text caps at the first two sentences on both override and deterministic paths", async () => {
-    // Override path: a 3-sentence focusSummary keeps only the first two.
+  it("currentFocus.text preserves full multi-sentence summary (no 2-sentence truncation) on both override and deterministic paths", async () => {
+    // Override path: a 3-sentence focusSummary is preserved in full without 2-sentence clipping.
     const ws = workspaces.create();
     const res = await runMcpServer({
       workspaceRoot: ws.root,
@@ -1485,10 +1485,9 @@ describe("Epic 7: focus hero engine surface (AD-8 / AD-14 / AD-18)", () => {
     assertStrictJsonRpcStdout(res);
     const overrideFocus = res.responses[0].result.structuredContent.turnAnalysis.currentFocus;
     assert.equal(overrideFocus.source, "advisor-override");
-    assert.equal(overrideFocus.text, "First plain sentence. Second plain sentence.");
+    assert.equal(overrideFocus.text, "First plain sentence. Second plain sentence. Third plain sentence.");
 
-    // Deterministic path: a multi-sentence outcome plus the "You asked:"
-    // sentence must also cap at two sentences total.
+    // Deterministic path: a multi-sentence outcome plus the "You asked:" sentence is kept intact.
     const det = workspaces.create();
     savePersistedState(det.root, {
       recentConversations: [
@@ -1504,7 +1503,7 @@ describe("Epic 7: focus hero engine surface (AD-8 / AD-14 / AD-18)", () => {
     assertStrictJsonRpcStdout(detRes);
     const detFocus = detRes.responses[0].result.structuredContent.turnAnalysis.currentFocus;
     assert.equal(detFocus.source, "deterministic");
-    assert.equal(detFocus.text, "Alpha done. Beta done.");
+    assert.equal(detFocus.text, "Alpha done. Beta done. Gamma done. You asked: what changed.");
   });
 
   it("plain copy drops whole jargon sentences and filename parentheticals, keeping grammatical remainders", async () => {
@@ -1718,7 +1717,7 @@ describe("Epic 7: focus hero engine surface (AD-8 / AD-14 / AD-18)", () => {
     assert.match(ovFocus.items[2].text, /First conversation/);
   });
 
-  it("avoids premature 160/220-char ellipsis truncation on multi-sentence snippets and queue task prompts", () => {
+  it("avoids premature ellipsis truncation on multi-sentence snippets, formats queue prompts, and summarizes all turns latest-first", () => {
     const ws = workspaces.create({ files: {} });
     const sentence1 =
       "Completed the first long verification pass across all workspace modules without leaving any broken references behind in the codebase.";
@@ -1736,15 +1735,42 @@ describe("Epic 7: focus hero engine surface (AD-8 / AD-14 / AD-18)", () => {
           sessionId: "conv-long-2",
           promptSnippet: "review everything",
           outcomeSnippet: `${sentence1} ${sentence2}`,
-          updatedAt: "2026-11-29T12:05:00.000Z"
+          updatedAt: "2026-11-29T12:05:00.000Z",
+          turns: [
+            {
+              promptSnippet: "first step",
+              outcomeSnippet: "Initialized layout.",
+              completedAt: "2026-11-29T12:01:00.000Z"
+            },
+            {
+              promptSnippet: "second step",
+              outcomeSnippet: "Added theme tokens.",
+              completedAt: "2026-11-29T12:02:00.000Z"
+            },
+            {
+              promptSnippet: "third step",
+              outcomeSnippet: "Wired queue controls.",
+              completedAt: "2026-11-29T12:03:00.000Z"
+            },
+            {
+              promptSnippet: "review everything",
+              outcomeSnippet: `${sentence1} ${sentence2}`,
+              completedAt: "2026-11-29T12:05:00.000Z"
+            }
+          ]
         }
       ]
     });
 
     const scan = scanBmadWorkspace(ws.root);
     const focus = scan.turnAnalysis.currentFocus;
-    assert.equal(focus.items[0].text, `${sentence1} ${sentence2}`);
-    assert.ok(!focus.items[0].text.includes("…"), `must not truncate complete 2-sentence outcome: ${focus.items[0].text}`);
+    assert.ok(focus.text.includes(`Latest: ${sentence1} ${sentence2} You asked: review everything.`));
+    assert.ok(focus.text.includes("Turn 3: Wired queue controls. You asked: third step."));
+    assert.ok(focus.text.includes("Turn 2: Added theme tokens. You asked: second step."));
+    assert.ok(focus.text.includes("Turn 1: Initialized layout. You asked: first step."));
+    assert.ok(focus.text.indexOf("Latest:") < focus.text.indexOf("Turn 3:"));
+    assert.ok(focus.text.indexOf("Turn 3:") < focus.text.indexOf("Turn 1:"));
+    assert.ok(!focus.text.includes("…"), `must not truncate complete multi-turn outcome: ${focus.text}`);
     assert.equal(
       focus.items[1].text,
       "You asked: Queue task #1: Draft VibeCompass v1 Requirements from Intent Doc."

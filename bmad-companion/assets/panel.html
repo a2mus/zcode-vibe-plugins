@@ -462,6 +462,12 @@
         color: var(--text-primary);
         margin-bottom: 6px;
         overflow-wrap: anywhere;
+        white-space: pre-line;
+        max-height: 190px;
+        overflow-y: auto;
+        padding-right: 4px;
+        scrollbar-width: thin;
+        scrollbar-color: var(--border) transparent;
       }
 
       .focus-hero-footer {
@@ -477,24 +483,18 @@
         color: var(--text-secondary);
       }
 
-      .focus-hero-nav {
+      .tab-collapse-bar {
         display: flex;
         align-items: center;
-        gap: 4px;
+        justify-content: flex-end;
+        margin-bottom: 6px;
       }
 
-      .focus-hero-counter {
+      .card-collapse-btn {
+        padding: 2px 6px;
         font-size: 12.5px;
-        color: var(--text-secondary);
-        min-width: 34px;
-        text-align: center;
-      }
-
-      .focus-nav-btn {
-        min-width: 24px;
-        min-height: 22px;
-        padding: 1px 6px;
         line-height: 1.2;
+        flex-shrink: 0;
       }
 
       /* RD-8 disclosure header — native button in default-button weight, same visual weight open or closed. */
@@ -1333,14 +1333,20 @@
       <main class="main-scroll" id="mainScroll" role="main">
         <!-- Tab 1: Work (Current Focus Hero, Plain Next Actions & Counted Disclosures) -->
         <section id="tab-work" role="tabpanel" aria-labelledby="tabBtnWork" tabindex="0">
+          <div class="tab-collapse-bar">
+            <button type="button" class="btn tab-collapse-all-btn" id="btnCollapseAllWork" data-collapse-all-tab="work" title="Collapse or expand all cards on Work">▸ Collapse All</button>
+          </div>
           <div class="focus-hero" id="currentFocusHero" data-focus-source="deterministic" data-conversation-count="0">
-            <div class="focus-hero-text" id="currentFocusText">This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.</div>
-            <div class="focus-hero-footer">
-              <div class="focus-hero-basis text-caption" id="currentFocusBasis">Current focus</div>
-              <div class="focus-hero-nav" id="currentFocusNav" style="display: none;" role="group" aria-label="Recent conversation focus navigation">
-                <button type="button" class="btn focus-nav-btn" id="btnFocusPrev" aria-label="Newer conversation focus" title="Newer conversation focus">◀</button>
-                <span class="focus-hero-counter text-caption" id="currentFocusCounter" aria-live="polite">1 / 1</span>
-                <button type="button" class="btn focus-nav-btn" id="btnFocusNext" aria-label="Older conversation focus" title="Older conversation focus">▶</button>
+            <div class="section-header" style="margin-bottom: 6px;">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                <button type="button" class="btn card-collapse-btn" id="btnToggleFocusHero" data-card-collapse="focus-hero" aria-expanded="true" aria-controls="currentFocusBody" aria-label="Collapse Current focus" title="Collapse or expand Current focus">▾</button>
+                <div class="section-title">🎯 Current focus</div>
+              </div>
+            </div>
+            <div id="currentFocusBody">
+              <div class="focus-hero-text" id="currentFocusText">This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.</div>
+              <div class="focus-hero-footer">
+                <div class="focus-hero-basis text-caption" id="currentFocusBasis">Current focus</div>
               </div>
             </div>
           </div>
@@ -1392,15 +1398,22 @@
 
         <!-- Tab 2: Queue (Multi-Task Execution Queue & Per-Task Model Orchestrator) -->
         <section id="tab-queue" role="tabpanel" aria-labelledby="tabBtnQueue" tabindex="0" style="display: none;">
-          <div class="section-card">
+          <div class="tab-collapse-bar">
+            <button type="button" class="btn tab-collapse-all-btn" id="btnCollapseAllQueue" data-collapse-all-tab="queue" title="Collapse or expand all cards on Queue">▸ Collapse All</button>
+          </div>
+          <div class="section-card" id="queueControlsCard">
             <div class="section-header" style="flex-wrap: wrap; gap: 6px;">
-              <div>
-                <div class="section-title" id="queueTabHeading" tabindex="-1">⛓️ Queued tasks</div>
-                <div class="tab-purpose" id="tabDescQueue">You want to see or change what is lined up to run.</div>
+              <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
+                <button type="button" class="btn card-collapse-btn" id="btnToggleQueueControls" data-card-collapse="queue-controls" aria-expanded="true" aria-controls="queueControlsBody" aria-label="Collapse Queued tasks" title="Collapse or expand Queued tasks">▾</button>
+                <div>
+                  <div class="section-title" id="queueTabHeading" tabindex="-1">⛓️ Queued tasks</div>
+                  <div class="tab-purpose" id="tabDescQueue">You want to see or change what is lined up to run.</div>
+                </div>
               </div>
               <span class="pill pill-accent" id="queueStatusBadge">IDLE · 0/0</span>
             </div>
 
+            <div id="queueControlsBody">
             <div class="queue-controls-grid" style="margin-top: 8px;">
               <div>
                 <label for="queueDefaultReviewSelect" class="label-caps" title="Default Review & Token Gate (Applies to Queue)">
@@ -1478,6 +1491,7 @@
                 🗑️ Clear All
               </button>
             </div>
+            </div>
           </div>
 
           <div id="queueActiveSpotlight"></div>
@@ -1491,14 +1505,21 @@
 
         <!-- Tab 3: Project (Reconciliation, Flat Phases, Epics & Tickets, Recently Changed Files) -->
         <section id="tab-project" role="tabpanel" aria-labelledby="tabBtnProject" tabindex="0" style="display: none;">
-          <div class="section-card">
+          <div class="tab-collapse-bar">
+            <button type="button" class="btn tab-collapse-all-btn" id="btnCollapseAllProject" data-collapse-all-tab="project" title="Collapse or expand all cards on Project">▸ Collapse All</button>
+          </div>
+          <div class="section-card" id="projectReconcileCard">
             <div class="section-header" style="flex-wrap: wrap; gap: 6px;">
-              <div>
-                <div class="section-title" id="projectTabHeading" tabindex="-1">📈 Line up your tickets with the code</div>
-                <div class="tab-purpose" id="tabDescProject">You want to see where the work stands and how it is structured.</div>
+              <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
+                <button type="button" class="btn card-collapse-btn" id="btnToggleProjectReconcile" data-card-collapse="project-reconcile" aria-expanded="true" aria-controls="projectReconcileBody" aria-label="Collapse Line up your tickets with the code" title="Collapse or expand reconciliation card">▾</button>
+                <div>
+                  <div class="section-title" id="projectTabHeading" tabindex="-1">📈 Line up your tickets with the code</div>
+                  <div class="tab-purpose" id="tabDescProject">You want to see where the work stands and how it is structured.</div>
+                </div>
               </div>
               <span class="pill pill-success" id="reconciledBadge">Smart Verified</span>
             </div>
+            <div id="projectReconcileBody">
             <div id="metricsBreakdown" class="text-caption"></div>
             <div style="display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap;">
               <button type="button" class="btn" id="btnReconcileTrackers" title="Reconcile and write back Smart AI status findings into sprint-status.yaml and/or tickets.toml">
@@ -1517,6 +1538,7 @@
                 </div>
               </div>
               <div id="diffCardContent" class="reconciliation-diff-content"></div>
+            </div>
             </div>
           </div>
 
@@ -1541,27 +1563,36 @@
 
           <div class="section-card" id="artifactPreviewCard" style="display: none;">
             <div class="section-header" style="flex-wrap: wrap;">
-              <div style="min-width: 0;">
-                <div class="section-title" id="previewFileName" style="font-family: var(--font-mono); color: var(--text-primary); overflow-wrap: anywhere; word-break: break-word;">Artifact Preview</div>
-                <div id="previewMetaSubtitle" class="text-micro" style="color: var(--text-secondary); margin-top: 2px;"></div>
+              <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
+                <button type="button" class="btn card-collapse-btn" id="btnToggleArtifactPreview" data-card-collapse="project-artifact-preview" aria-expanded="true" aria-controls="artifactPreviewBody" aria-label="Collapse Artifact Preview" title="Collapse or expand Artifact Preview">▾</button>
+                <div style="min-width: 0;">
+                  <div class="section-title" id="previewFileName" style="font-family: var(--font-mono); color: var(--text-primary); overflow-wrap: anywhere; word-break: break-word;">Artifact Preview</div>
+                  <div id="previewMetaSubtitle" class="text-micro" style="color: var(--text-secondary); margin-top: 2px;"></div>
+                </div>
               </div>
               <div style="display: flex; gap: 5px; flex-wrap: wrap;">
                 <button type="button" class="btn btn-purple" id="btnToggleDiffMode" aria-pressed="true" title="Switch between Git Diff and Full Content">🔀 Git Diff</button>
                 <button type="button" class="btn" id="btnToggleContentMode" aria-pressed="false" title="View full file content">📄 Content</button>
                 <button type="button" class="btn" id="btnOpenArtifactExternal" title="Open this artifact file in your desktop editor/viewer">↗ Open File</button>
-                <button type="button" class="btn btn-primary" id="btnReviewArtifact" title="Launch /bmad-review for this artifact in a new session">🚀 Review</button>
+                <button type="button" class="btn" id="btnReviewArtifact" title="Launch /bmad-review for this artifact in a new session">🚀 Review</button>
                 <button type="button" class="btn focus-expand-btn" id="btnExpandArtifactPreview" aria-label="Expand artifact preview in Focus View" title="Expand artifact preview in Focus View">⤢</button>
                 <button type="button" class="btn" id="btnCloseArtifactPreview" title="Close artifact preview">✕ Close</button>
               </div>
             </div>
-            <div class="artifact-preview" id="artifactPreviewContent"></div>
+            <div id="artifactPreviewBody">
+              <div class="artifact-preview" id="artifactPreviewContent"></div>
+            </div>
           </div>
 
-          <div class="section-card">
+          <div class="section-card" id="projectFilesCard">
             <div class="section-header">
-              <div class="section-title">🕒 Recently changed files</div>
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                <button type="button" class="btn card-collapse-btn" id="btnToggleProjectFiles" data-card-collapse="project-files" aria-expanded="true" aria-controls="projectFilesBody" aria-label="Collapse Recently changed files" title="Collapse or expand Recently changed files">▾</button>
+                <div class="section-title">🕒 Recently changed files</div>
+              </div>
               <span class="pill pill-accent" id="artifactCountBadge">0 files</span>
             </div>
+            <div id="projectFilesBody">
             <div class="text-caption" style="margin-bottom: 8px;">
               Sorted newest-modified first. Click <b>🔀 Diff</b> to inspect the artifact's diff, or <b>↗ Open</b> to launch it in your editor.
             </div>
@@ -1569,6 +1600,7 @@
               <input type="text" class="search-input" id="artifactSearch" aria-label="Filter artifacts by name, path, or phase" placeholder="Filter artifacts by name, path, or phase…" />
             </div>
             <div id="artifactsDirectoryList"></div>
+            </div>
           </div>
         </section>
       </main>
@@ -1608,11 +1640,9 @@
         const expandedDisclosures = new Set();
         const expandedPhaseChips = new Set();
         const PHASE_CHIP_PREVIEW_LIMIT = 4;
-        let currentFocusItems = [];
-        let currentFocusIndex = 0;
-        let currentFocusTopSignature = "";
-        let currentFocusBasisLabel = "Current focus";
-        let currentFocusConvCount = 0;
+        const collapsedCards = new Set();
+        const collapsedRecCards = new Set();
+        const collapsedQueueItems = new Set();
         let activeOverlay = null;
         let overlayFocusableIds = [];
         let suppressNextOverlayMissingToast = false;
@@ -2278,59 +2308,12 @@
           );
         }
 
-        function paintCurrentFocusSelection() {
-          const defaultFocusText =
-            "This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.";
-          const total = currentFocusItems.length;
-          const idx = total > 0 ? Math.max(0, Math.min(currentFocusIndex, total - 1)) : 0;
-          currentFocusIndex = idx;
-          const active = total > 0 ? currentFocusItems[idx] : { text: defaultFocusText, source: "deterministic" };
-
-          const heroEl = document.getElementById("currentFocusHero");
-          const textEl = document.getElementById("currentFocusText");
-          const basisEl = document.getElementById("currentFocusBasis");
-          const navEl = document.getElementById("currentFocusNav");
-          const counterEl = document.getElementById("currentFocusCounter");
-          const prevBtn = document.getElementById("btnFocusPrev");
-          const nextBtn = document.getElementById("btnFocusNext");
-
-          if (heroEl) {
-            heroEl.setAttribute("data-focus-source", active.source || "deterministic");
-            heroEl.setAttribute("data-conversation-count", String(currentFocusConvCount));
-            heroEl.setAttribute("data-focus-index", String(idx));
-          }
-          if (textEl) {
-            textEl.textContent = active.text || defaultFocusText;
-          }
-          if (basisEl) {
-            basisEl.textContent = currentFocusBasisLabel;
-          }
-          if (navEl) {
-            navEl.style.display = total > 1 ? "flex" : "none";
-          }
-          if (counterEl) {
-            counterEl.textContent = `${idx + 1} / ${Math.max(1, total)}`;
-          }
-          if (prevBtn) {
-            const atStart = idx <= 0;
-            prevBtn.disabled = atStart;
-            prevBtn.setAttribute("aria-disabled", atStart ? "true" : "false");
-          }
-          if (nextBtn) {
-            const atEnd = idx >= total - 1;
-            nextBtn.disabled = atEnd;
-            nextBtn.setAttribute("aria-disabled", atEnd ? "true" : "false");
-          }
-        }
-
-        function stepCurrentFocus(delta) {
-          if (currentFocusItems.length <= 1) return currentFocusIndex;
-          const nextIdx = Math.max(0, Math.min(currentFocusItems.length - 1, currentFocusIndex + Number(delta || 0)));
-          if (nextIdx !== currentFocusIndex) {
-            currentFocusIndex = nextIdx;
-            paintCurrentFocusSelection();
-          }
-          return currentFocusIndex;
+        function cleanFocusHeroText(rawText, defaultFocusText) {
+          const paragraphs = String(rawText || "")
+            .split(/\r?\n+/)
+            .map((p) => stripPanelBmadJargon(stripPanelMarkdown(p)).trim())
+            .filter(Boolean);
+          return paragraphs.length > 0 ? paragraphs.join("\n\n") : defaultFocusText;
         }
 
         function renderCurrentFocusHero(turn) {
@@ -2340,41 +2323,184 @@
           const defaultFocusText =
             "This workspace is ready for its next step. Pick a suggestion below to start a new conversation with a recommended model.";
           const rawText = typeof cf?.text === "string" && cf.text.trim() ? cf.text.trim() : "";
-          const focusText = rawText ? stripPanelBmadJargon(stripPanelMarkdown(rawText)) || defaultFocusText : defaultFocusText;
+          const focusText = rawText ? cleanFocusHeroText(rawText, defaultFocusText) : defaultFocusText;
           const basisLabel =
             typeof cf?.basisLabel === "string" && cf.basisLabel.trim() ? cf.basisLabel.trim() : "Current focus";
           const convCount = typeof cf?.conversationCount === "number" ? cf.conversationCount : 0;
           const focusSource = typeof cf?.source === "string" && cf.source ? cf.source : "deterministic";
 
-          const normalizedItems = [];
-          if (Array.isArray(cf?.items)) {
-            for (const entry of cf.items) {
-              const entryRaw = typeof entry?.text === "string" ? entry.text.trim() : "";
-              const cleaned = entryRaw ? stripPanelBmadJargon(stripPanelMarkdown(entryRaw)) : "";
-              if (!cleaned) continue;
-              normalizedItems.push({
-                text: cleaned,
-                source: typeof entry?.source === "string" && entry.source ? entry.source : focusSource
-              });
-              if (normalizedItems.length >= 3) break;
+          const heroEl = document.getElementById("currentFocusHero");
+          const textEl = document.getElementById("currentFocusText");
+          const basisEl = document.getElementById("currentFocusBasis");
+
+          if (heroEl) {
+            heroEl.setAttribute("data-focus-source", focusSource);
+            heroEl.setAttribute("data-conversation-count", String(convCount));
+          }
+          if (textEl) {
+            textEl.textContent = focusText;
+          }
+          if (basisEl) {
+            basisEl.textContent = basisLabel;
+          }
+          syncAllCardCollapses();
+        }
+
+        const STATIC_CARD_CONFIGS = [
+          { key: "focus-hero", btnId: "btnToggleFocusHero", bodyId: "currentFocusBody", label: "Current focus" },
+          { key: "queue-controls", btnId: "btnToggleQueueControls", bodyId: "queueControlsBody", label: "Queued tasks" },
+          { key: "queue-spotlight", btnId: "btnToggleQueueSpotlight", bodyId: "queueSpotlightBody", label: "Active task" },
+          { key: "project-reconcile", btnId: "btnToggleProjectReconcile", bodyId: "projectReconcileBody", label: "Line up your tickets with the code" },
+          { key: "project-artifact-preview", btnId: "btnToggleArtifactPreview", bodyId: "artifactPreviewBody", label: "Artifact Preview" },
+          { key: "project-files", btnId: "btnToggleProjectFiles", bodyId: "projectFilesBody", label: "Recently changed files" }
+        ];
+
+        function syncStaticCardCollapse(cfg) {
+          const btn = document.getElementById(cfg.btnId);
+          const body = document.getElementById(cfg.bodyId);
+          const isCollapsed = collapsedCards.has(cfg.key);
+          if (btn) {
+            btn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+            btn.setAttribute("aria-label", `${isCollapsed ? "Expand" : "Collapse"} ${cfg.label}`);
+            btn.textContent = isCollapsed ? "▸" : "▾";
+          }
+          if (body) {
+            body.style.display = isCollapsed ? "none" : "block";
+          }
+        }
+
+        function isTabAnyCardExpanded(tabId) {
+          if (tabId === "work") {
+            if (!collapsedCards.has("focus-hero")) return true;
+            const recs = currentState?.recommendations || [];
+            if (recs.some((r) => !collapsedRecCards.has(getRecOverrideKey(r)))) return true;
+            if (expandedDisclosures.has("ai-notes") || expandedDisclosures.has("models-providers")) return true;
+            return false;
+          }
+          if (tabId === "queue") {
+            if (!collapsedCards.has("queue-controls")) return true;
+            if (currentState?.taskQueue?.activeTask && !collapsedCards.has("queue-spotlight")) return true;
+            const items = currentState?.taskQueue?.items || [];
+            if (items.some((it) => !collapsedQueueItems.has(it.id))) return true;
+            return false;
+          }
+          if (tabId === "project") {
+            if (!collapsedCards.has("project-reconcile")) return true;
+            if (!collapsedCards.has("project-files")) return true;
+            const previewCard = document.getElementById("artifactPreviewCard");
+            if (previewCard && previewCard.style.display !== "none" && !collapsedCards.has("project-artifact-preview")) {
+              return true;
             }
+            const phases = currentState?.phases || [];
+            if (phases.some((p) => expandedPhases.has(p.id))) return true;
+            const epics = currentState?.epics || [];
+            if (epics.some((e) => expandedEpics.has(e.id))) return true;
+            return false;
           }
-          if (normalizedItems.length === 0) {
-            normalizedItems.push({ text: focusText, source: focusSource });
-          }
+          return false;
+        }
 
-          const topSig = `${normalizedItems.length}:${normalizedItems[0]?.text || ""}`;
-          if (topSig !== currentFocusTopSignature) {
-            currentFocusTopSignature = topSig;
-            currentFocusIndex = 0;
+        function syncTabCollapseAllButtons() {
+          const map = [
+            { tab: "work", id: "btnCollapseAllWork" },
+            { tab: "queue", id: "btnCollapseAllQueue" },
+            { tab: "project", id: "btnCollapseAllProject" }
+          ];
+          for (const entry of map) {
+            const btn = document.getElementById(entry.id);
+            if (!btn) continue;
+            const anyOpen = isTabAnyCardExpanded(entry.tab);
+            btn.textContent = anyOpen ? "▸ Collapse All" : "▾ Expand All";
+            btn.setAttribute("aria-pressed", anyOpen ? "false" : "true");
+          }
+        }
+
+        function syncAllCardCollapses() {
+          for (const cfg of STATIC_CARD_CONFIGS) {
+            syncStaticCardCollapse(cfg);
+          }
+          syncTabCollapseAllButtons();
+        }
+
+        function toggleCardCollapse(cardKey) {
+          if (!cardKey) return false;
+          if (collapsedCards.has(cardKey)) {
+            collapsedCards.delete(cardKey);
           } else {
-            currentFocusIndex = Math.max(0, Math.min(currentFocusIndex, normalizedItems.length - 1));
+            collapsedCards.add(cardKey);
           }
+          if (cardKey === "queue-spotlight" && currentState) {
+            renderLiveQueueBannerAndTab(true);
+            document.getElementById("btnToggleQueueSpotlight")?.focus?.();
+          } else {
+            syncAllCardCollapses();
+          }
+          return !collapsedCards.has(cardKey);
+        }
 
-          currentFocusItems = normalizedItems;
-          currentFocusBasisLabel = basisLabel;
-          currentFocusConvCount = convCount;
-          paintCurrentFocusSelection();
+        function toggleTabCollapseAll(tabId) {
+          const anyOpen = isTabAnyCardExpanded(tabId);
+          if (tabId === "work") {
+            const recs = currentState?.recommendations || [];
+            if (anyOpen) {
+              collapsedCards.add("focus-hero");
+              recs.forEach((r) => collapsedRecCards.add(getRecOverrideKey(r)));
+              expandedDisclosures.delete("ai-notes");
+              expandedDisclosures.delete("models-providers");
+            } else {
+              collapsedCards.delete("focus-hero");
+              collapsedRecCards.clear();
+              expandedDisclosures.add("ai-notes");
+              expandedDisclosures.add("models-providers");
+            }
+            syncWorkDisclosures(currentState);
+            if (currentState) {
+              renderRecommendations(recs, true);
+            }
+            syncAllCardCollapses();
+            return !anyOpen;
+          }
+          if (tabId === "queue") {
+            const items = currentState?.taskQueue?.items || [];
+            if (anyOpen) {
+              collapsedCards.add("queue-controls");
+              collapsedCards.add("queue-spotlight");
+              items.forEach((it) => collapsedQueueItems.add(it.id));
+            } else {
+              collapsedCards.delete("queue-controls");
+              collapsedCards.delete("queue-spotlight");
+              collapsedQueueItems.clear();
+            }
+            if (currentState) {
+              renderLiveQueueBannerAndTab(true);
+            }
+            syncAllCardCollapses();
+            return !anyOpen;
+          }
+          if (tabId === "project") {
+            const phases = currentState?.phases || [];
+            const epics = currentState?.epics || [];
+            if (anyOpen) {
+              collapsedCards.add("project-reconcile");
+              collapsedCards.add("project-artifact-preview");
+              collapsedCards.add("project-files");
+              phases.forEach((p) => expandedPhases.delete(p.id));
+              epics.forEach((e) => expandedEpics.delete(e.id));
+            } else {
+              collapsedCards.delete("project-reconcile");
+              collapsedCards.delete("project-artifact-preview");
+              collapsedCards.delete("project-files");
+              phases.forEach((p) => expandedPhases.add(p.id));
+              epics.forEach((e) => expandedEpics.add(e.id));
+            }
+            if (currentState) {
+              renderPhases(phases, true);
+              renderEpics(true);
+            }
+            syncAllCardCollapses();
+            return !anyOpen;
+          }
+          return false;
         }
 
         function disclosureCaret(isOpen) {
@@ -2447,6 +2573,7 @@
             expandedDisclosures.add(key);
           }
           syncWorkDisclosures(currentState);
+          syncTabCollapseAllButtons();
           if (key === "more-actions") {
             if (currentState) {
               renderRecommendations(currentState.recommendations || [], true);
@@ -2528,6 +2655,7 @@
           renderPhases(state.phases || []);
           renderEpics();
           renderArtifactsDirectory();
+          syncAllCardCollapses();
 
           if (isOverlayOpen()) {
             reconcileActiveOverlay(state);
@@ -3752,10 +3880,16 @@
             counts: { total: 0, running: 0, queued: 0, done: 0, failed: 0, progressPct: 0 },
             items: []
           };
+          const validQueueIds = new Set((q.items || []).map((it) => it.id));
+          for (const qid of [...collapsedQueueItems]) {
+            if (!validQueueIds.has(qid)) collapsedQueueItems.delete(qid);
+          }
           const queueSig = JSON.stringify({
             q,
             models: currentState.availableModels || [],
-            epics: (currentState.epics || []).map((e) => `${e.slug}:${(e.stories || []).length}:${(e.stories || []).filter((s) => s.smartStatus !== "done").length}`)
+            epics: (currentState.epics || []).map((e) => `${e.slug}:${(e.stories || []).length}:${(e.stories || []).filter((s) => s.smartStatus !== "done").length}`),
+            collapsedQueueItems: [...collapsedQueueItems],
+            spotlightCollapsed: collapsedCards.has("queue-spotlight")
           });
           if (!sectionNeedsRender("taskQueue", queueSig, force)) return;
 
@@ -3954,6 +4088,7 @@
           if (spotlightEl) {
             if (q.activeTask) {
               const act = q.activeTask;
+              const isSpotlightCollapsed = collapsedCards.has("queue-spotlight");
               const actPhasePill =
                 act.taskPhase === "plan"
                   ? `<span class="pill pill-purple">🧠 PLAN</span>`
@@ -3962,9 +4097,12 @@
                     : "";
               spotlightEl.innerHTML = `
                 <div class="queue-active-spotlight" data-overlay-trigger="active-spotlight:${escapeHtml(act.id)}" tabindex="-1">
-                  <div class="section-header">
-                    <div class="section-title" style="color: var(--success);">
-                      <span class="pulse-dot"></span>🟢 ACTIVE TASK NOW RUNNING
+                  <div class="section-header" style="${isSpotlightCollapsed ? "margin-bottom:0;" : ""}">
+                    <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                      <button type="button" class="btn card-collapse-btn" id="btnToggleQueueSpotlight" data-card-collapse="queue-spotlight" aria-expanded="${isSpotlightCollapsed ? "false" : "true"}" aria-controls="queueSpotlightBody" aria-label="${isSpotlightCollapsed ? "Expand" : "Collapse"} Active task" title="${isSpotlightCollapsed ? "Expand" : "Collapse"} Active task">${isSpotlightCollapsed ? "▸" : "▾"}</button>
+                      <div class="section-title" style="color: var(--success);">
+                        <span class="pulse-dot"></span>🟢 ACTIVE TASK NOW RUNNING
+                      </div>
                     </div>
                     <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
                       ${actPhasePill}
@@ -3973,12 +4111,18 @@
                       <button type="button" class="btn focus-expand-btn" data-focus-expand="active-spotlight:${escapeHtml(act.id)}" aria-label="Expand active task in Focus View" title="Expand active task in Focus View">⤢</button>
                     </div>
                   </div>
-                  <div class="section-title" style="margin-bottom:4px;">${escapeHtml(act.title)}</div>
-                  <div class="queue-prompt-inset">
-                    ${escapeHtml(act.effectivePrompt)}
+                  <div id="queueSpotlightBody" style="display:${isSpotlightCollapsed ? "none" : "block"};">
+                    <div class="section-title" style="margin-bottom:4px;">${escapeHtml(act.title)}</div>
+                    <div class="queue-prompt-inset">
+                      ${escapeHtml(act.effectivePrompt)}
+                    </div>
                   </div>
                 </div>
               `;
+              spotlightEl.querySelector("#btnToggleQueueSpotlight")?.addEventListener("click", (e) => {
+                if (typeof e?.stopPropagation === "function") e.stopPropagation();
+                toggleCardCollapse("queue-spotlight");
+              });
               bindFocusTriggers(spotlightEl);
             } else {
               spotlightEl.innerHTML = "";
@@ -3997,6 +4141,7 @@
                 </div>
               </div>
             `;
+            syncTabCollapseAllButtons();
             return;
           }
 
@@ -4005,6 +4150,7 @@
               const isAct = it.status === "running";
               const isDone = it.status === "done";
               const isFailed = it.status === "failed";
+              const isItemCollapsed = collapsedQueueItems.has(it.id);
               const stPill = isAct
                 ? `<span class="pill pill-success"><span class="pulse-dot"></span>ACTIVE</span>`
                 : isDone
@@ -4015,8 +4161,9 @@
 
               return `
                 <div class="queue-item-card ${isAct ? "is-active" : ""} ${isDone ? "is-done" : ""} ${isFailed ? "is-failed" : ""}" data-overlay-trigger="queue-item:${escapeHtml(it.id)}" tabindex="-1">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:${isItemCollapsed ? "0" : "5px"};">
                     <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
+                      <button type="button" class="btn card-collapse-btn" id="q-collapse-${idx}" data-queue-item-collapse="${escapeHtml(it.id)}" aria-expanded="${isItemCollapsed ? "false" : "true"}" aria-controls="q-body-${idx}" aria-label="${isItemCollapsed ? "Expand" : "Collapse"} ${escapeHtml(it.title)}" title="${isItemCollapsed ? "Expand task" : "Collapse task"}">${isItemCollapsed ? "▸" : "▾"}</button>
                       <span class="pill pill-purple" style="flex-shrink:0;">#${idx + 1}</span>
                       <span class="story-title" style="min-width:0;overflow-wrap:anywhere;">${escapeHtml(it.title)}</span>
                     </div>
@@ -4028,6 +4175,7 @@
                     </div>
                   </div>
 
+                  <div id="q-body-${idx}" style="display:${isItemCollapsed ? "none" : "block"};">
                   ${renderQueueItemControlsHtml({
                     modelSelectId: `q-model-${idx}`,
                     reviewSelectId: `q-review-${idx}`,
@@ -4068,10 +4216,26 @@
                       <button type="button" class="btn" style="padding:2px 7px;color:var(--danger);" data-q-remove="${escapeHtml(it.id)}" aria-label="Remove ${escapeHtml(it.title)} from queue" title="Remove task from queue">✕</button>
                     </div>
                   </div>
+                  </div>
                 </div>
               `;
             })
             .join("");
+
+          listEl.querySelectorAll("[data-queue-item-collapse]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              if (typeof e?.stopPropagation === "function") e.stopPropagation();
+              const qid = btn.getAttribute("data-queue-item-collapse");
+              if (!qid) return;
+              const hadFocus = document.activeElement === btn;
+              if (collapsedQueueItems.has(qid)) collapsedQueueItems.delete(qid);
+              else collapsedQueueItems.add(qid);
+              renderLiveQueueBannerAndTab(true);
+              if (hadFocus) {
+                listEl.querySelector(`[data-queue-item-collapse="${escapeAttrValue(qid)}"]`)?.focus?.();
+              }
+            });
+          });
 
           listEl.querySelectorAll("[data-q-model]").forEach((sel) => {
             sel.addEventListener("change", async () => {
@@ -4153,6 +4317,7 @@
           });
 
           bindFocusTriggers(listEl);
+          syncTabCollapseAllButtons();
         }
 
         async function launchQueueExecution(mode) {
@@ -4201,6 +4366,11 @@
               selectedRecKeys.delete(key);
             }
           }
+          for (const key of [...collapsedRecCards]) {
+            if (!validKeys.has(key)) {
+              collapsedRecCards.delete(key);
+            }
+          }
           updateRecSelectionControls(recs.length);
 
           const draftDigest = recs.map((r) => {
@@ -4216,6 +4386,7 @@
             models: currentState?.availableModels || [],
             queueItems: (currentState?.taskQueue?.items || []).map((i) => i.prompt + ":" + i.status),
             checked: [...selectedRecKeys],
+            collapsedRecCards: [...collapsedRecCards],
             drafts: draftDigest,
             moreOpen
           });
@@ -4224,11 +4395,13 @@
           const container = document.getElementById("recommendationsList");
           if (!recs.length) {
             container.innerHTML = `<div class="empty-state-card">No recommendations yet. Click <b>↻ Sync</b> to analyze workspace.</div>`;
+            syncTabCollapseAllButtons();
             return;
           }
           container.innerHTML = recs
             .map((r, idx) => {
               const recKey = getRecOverrideKey(r);
+              const isRecCollapsed = collapsedRecCards.has(recKey);
               const plainTitle = getPlainRecTitle(r);
               const plainSummary = getPlainRecSummary(r);
               const serverCmd = r.fullCommand || r.customPromptText || "";
@@ -4263,9 +4436,10 @@
               });
               return `
                 <div class="rec-card${idx === 0 ? " is-focal" : ""}" id="rec-card-${idx}" tabindex="-1" data-rec-card="${escapeHtml(recKey)}" data-overlay-trigger="recommendation:${escapeHtml(recKey)}" title="Click to customize prompt, change model, or view details">
-                  <div class="rec-top">
+                  <div class="rec-top" style="${isRecCollapsed ? "margin-bottom:0;" : ""}">
                     <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
                       <input type="checkbox" class="queue-cb" id="rec-cb-${idx}" data-rec-cb="${idx}" data-rec-key="${escapeHtml(recKey)}" ${isChecked ? "checked" : ""} aria-label="Select ${escapeHtml(plainTitle)} to add to the Execution Queue" title="Select this recommendation to add to the Execution Queue" />
+                      <button type="button" class="btn card-collapse-btn" id="rec-collapse-${idx}" data-rec-collapse="${escapeHtml(recKey)}" aria-expanded="${isRecCollapsed ? "false" : "true"}" aria-controls="rec-body-${idx}" aria-label="${isRecCollapsed ? "Expand" : "Collapse"} ${escapeHtml(plainTitle)}" title="${isRecCollapsed ? "Expand card" : "Collapse card"}">${isRecCollapsed ? "▸" : "▾"}</button>
                       <span class="rec-title" id="rec-title-${idx}">${escapeHtml(plainTitle)}</span>
                     </div>
                     <div style="display:flex;gap:4px;flex-shrink:0;flex-wrap:wrap;align-items:center;">
@@ -4275,17 +4449,19 @@
                       <button type="button" class="btn focus-expand-btn" id="rec-expand-${idx}" data-rec-expand="${idx}" aria-label="Expand ${escapeHtml(plainTitle)} in Focus View" title="Customize prompt, change model, or view details">⤢</button>
                     </div>
                   </div>
-                  <div class="rec-rationale" id="rec-summary-${idx}">${escapeHtml(plainSummary)}</div>
-                  <div class="rec-actions">
-                    <button type="button" class="btn ${idx === 0 ? "btn-primary" : ""}" id="rec-launch-${idx}" data-action="launch-new-rec" data-idx="${idx}" title="Open a new conversation directly with this prompt pre-pasted (does not run in the current session)">
-                      🚀 Launch in New Session
-                    </button>
-                    <button type="button" class="btn btn-purple" id="rec-queue-${idx}" data-action="queue-rec" data-idx="${idx}" title="Add this task with its selected model to the Multi-Task Execution Queue">
-                      ${qItem ? (qItem.status === "done" ? "↻ Re-queue" : "↻ Update in Queue") : "➕ Add to Queue"}
-                    </button>
-                    ${moreActions.toggleBtnHtml}
+                  <div id="rec-body-${idx}" style="display:${isRecCollapsed ? "none" : "block"};">
+                    <div class="rec-rationale" id="rec-summary-${idx}">${escapeHtml(plainSummary)}</div>
+                    <div class="rec-actions">
+                      <button type="button" class="btn ${idx === 0 ? "btn-primary" : ""}" id="rec-launch-${idx}" data-action="launch-new-rec" data-idx="${idx}" title="Open a new conversation directly with this prompt pre-pasted (does not run in the current session)">
+                        🚀 Launch in New Session
+                      </button>
+                      <button type="button" class="btn btn-purple" id="rec-queue-${idx}" data-action="queue-rec" data-idx="${idx}" title="Add this task with its selected model to the Multi-Task Execution Queue">
+                        ${qItem ? (qItem.status === "done" ? "↻ Re-queue" : "↻ Update in Queue") : "➕ Add to Queue"}
+                      </button>
+                      ${moreActions.toggleBtnHtml}
+                    </div>
+                    ${moreActions.bodyHtml}
                   </div>
-                  ${moreActions.bodyHtml}
                 </div>
               `;
             })
@@ -4360,7 +4536,25 @@
             });
           }
 
+          function bindRecCollapseBtn(btn) {
+            if (!btn || btn._bmadCollapseBound) return;
+            btn._bmadCollapseBound = true;
+            btn.addEventListener("click", (e) => {
+              if (typeof e.stopPropagation === "function") e.stopPropagation();
+              const recKey = btn.getAttribute("data-rec-collapse");
+              if (!recKey) return;
+              const hadFocus = document.activeElement === btn;
+              if (collapsedRecCards.has(recKey)) collapsedRecCards.delete(recKey);
+              else collapsedRecCards.add(recKey);
+              renderRecommendations(currentState?.recommendations || [], true);
+              if (hadFocus) {
+                container.querySelector(`[data-rec-collapse="${escapeAttrValue(recKey)}"]`)?.focus?.();
+              }
+            });
+          }
+
           container.querySelectorAll("[data-rec-cb]").forEach(bindRecCheckbox);
+          container.querySelectorAll("[data-rec-collapse]").forEach(bindRecCollapseBtn);
           container.querySelectorAll("[data-rec-more]").forEach(bindRecMoreBtn);
           container.querySelectorAll("button[data-action]").forEach(bindRecActionBtn);
 
@@ -4368,6 +4562,7 @@
             const recKey = getRecOverrideKey(r);
 
             bindRecCheckbox(document.getElementById(`rec-cb-${idx}`));
+            bindRecCollapseBtn(document.getElementById(`rec-collapse-${idx}`));
             bindRecMoreBtn(document.getElementById(`rec-more-actions-${idx}`));
             [
               `rec-launch-${idx}`,
@@ -4414,6 +4609,7 @@
               }
             }
           });
+          syncTabCollapseAllButtons();
         }
 
         function renderInsights(insights, force = false) {
@@ -4662,9 +4858,13 @@
               if (typeof e?.stopPropagation === "function") e.stopPropagation();
               const phaseId = btn.getAttribute("data-phase-chips-toggle");
               if (!phaseId) return;
+              const hadFocus = document.activeElement === btn;
               if (expandedPhaseChips.has(phaseId)) expandedPhaseChips.delete(phaseId);
               else expandedPhaseChips.add(phaseId);
               renderPhases(currentState?.phases || [], true);
+              if (hadFocus) {
+                container.querySelector(`[data-phase-chips-toggle="${escapeAttrValue(phaseId)}"]`)?.focus?.();
+              }
             });
           });
 
@@ -4689,6 +4889,7 @@
           });
 
           bindFocusTriggers(container);
+          syncTabCollapseAllButtons();
         }
 
         function renderEpics(force = false) {
@@ -4836,9 +5037,14 @@
           container.querySelectorAll("[data-epic-toggle]").forEach((el) => {
             el.addEventListener("click", () => {
               const id = el.getAttribute("data-epic-toggle");
+              if (!id) return;
+              const hadFocus = document.activeElement === el;
               if (expandedEpics.has(id)) expandedEpics.delete(id);
               else expandedEpics.add(id);
               renderEpics();
+              if (hadFocus) {
+                container.querySelector(`[data-epic-toggle="${escapeAttrValue(id)}"]`)?.focus?.();
+              }
             });
           });
 
@@ -4888,6 +5094,7 @@
           });
 
           bindFocusTriggers(container);
+          syncTabCollapseAllButtons();
         }
 
         function renderArtifactsDirectory(force = false) {
@@ -5035,6 +5242,7 @@
           selectedArtifactPath = relPath;
           artifactViewMode = mode;
           loadingArtifactPath = relPath;
+          collapsedCards.delete("project-artifact-preview");
           if (loadedArtifactData && loadedArtifactData.relPath !== relPath) {
             loadedArtifactData = null;
           }
@@ -5046,6 +5254,7 @@
           const btnDiff = document.getElementById("btnToggleDiffMode");
           const btnContent = document.getElementById("btnToggleContentMode");
           card.style.display = "block";
+          syncAllCardCollapses();
           title.textContent = relPath;
           if (metaSub) metaSub.textContent = "Loading artifact metadata…";
           setArtifactModeButtons(btnDiff, btnContent, mode);
@@ -5192,12 +5401,19 @@
           tabsNav.addEventListener("keydown", handleTabKeydown);
         }
 
-        document.getElementById("btnFocusPrev")?.addEventListener("click", () => {
-          stepCurrentFocus(-1);
+        document.querySelectorAll("[data-card-collapse]").forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            if (typeof e?.stopPropagation === "function") e.stopPropagation();
+            const cardKey = btn.getAttribute("data-card-collapse");
+            if (cardKey) toggleCardCollapse(cardKey);
+          });
         });
 
-        document.getElementById("btnFocusNext")?.addEventListener("click", () => {
-          stepCurrentFocus(1);
+        document.querySelectorAll("[data-collapse-all-tab]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const tabId = btn.getAttribute("data-collapse-all-tab");
+            if (tabId) toggleTabCollapseAll(tabId);
+          });
         });
 
         document.getElementById("btnSelectAllRecs")?.addEventListener("click", () => {
@@ -5410,6 +5626,7 @@
           loadedArtifactData = null;
           loadingArtifactPath = null;
           renderArtifactsDirectory();
+          syncAllCardCollapses();
           let rowBtn = null;
           if (prevPath && typeof document.querySelector === "function") {
             try {
@@ -5458,8 +5675,13 @@
             toggleDisclosure,
             syncWorkDisclosures,
             renderCurrentFocusHero,
-            stepCurrentFocus,
-            getCurrentFocusIndex: () => currentFocusIndex,
+            getCollapsedCards: () => collapsedCards,
+            getCollapsedRecCards: () => collapsedRecCards,
+            getCollapsedQueueItems: () => collapsedQueueItems,
+            toggleCardCollapse,
+            toggleTabCollapseAll,
+            isTabAnyCardExpanded,
+            syncAllCardCollapses,
             getPlainRecTitle,
             getPlainRecSummary,
             stripPanelBmadJargon,

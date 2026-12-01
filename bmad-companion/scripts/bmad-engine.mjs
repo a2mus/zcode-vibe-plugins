@@ -1417,6 +1417,7 @@ export function loadPersistedState(workspaceRoot) {
     lastTurnAnalyzedAt: null,
     recentTouchedFiles: [],
     recentConversations: [],
+    sessionlessTurns: [],
     turnCount: 0,
     agentAdvisorOverride: null,
     storyOverrides: {},
@@ -1425,11 +1426,14 @@ export function loadPersistedState(workspaceRoot) {
   };
 }
 
-// AD-18 rolling 3-conversation memory: hard snippet caps applied at capture
+// AD-18 conversation memory: hard snippet caps applied at capture
 // (hook-runner) and to incoming snippet fields in the gateway merge; existing
 // non-empty snippets are preserved (never blanked by an omitted/empty partial).
+// Each conversation retains up to maxTurnsPerConversation turns so Current Focus
+// keeps a full-conversation summary rather than only the last turn/3 prompts.
 export const CONVERSATION_LIMITS = Object.freeze({
   maxConversations: 3,
+  maxTurnsPerConversation: 50,
   promptSnippetChars: 300,
   outcomeSnippetChars: 400
 });
@@ -1438,6 +1442,84 @@ const CONVERSATION_SNIPPET_FIELDS = Object.freeze({
   promptSnippet: CONVERSATION_LIMITS.promptSnippetChars,
   outcomeSnippet: CONVERSATION_LIMITS.outcomeSnippetChars
 });
+
+function normalizeTurnEntry(turn) {
+  if (!turn || typeof turn !== "object") return null;
+  const promptSnippet =
+    typeof turn.promptSnippet === "string"
+      ? turn.promptSnippet.slice(0, CONVERSATION_LIMITS.promptSnippetChars)
+      : "";
+  const outcomeSnippet =
+    typeof turn.outcomeSnippet === "string"
+      ? turn.outcomeSnippet.slice(0, CONVERSATION_LIMITS.outcomeSnippetChars)
+      : "";
+  if (!promptSnippet.trim() && !outcomeSnippet.trim()) return null;
+  return {
+    ...(promptSnippet ? { promptSnippet } : {}),
+    ...(outcomeSnippet ? { outcomeSnippet } : {}),
+    ...(turn.promptAt ? { promptAt: turn.promptAt } : {}),
+    ...(turn.completedAt ? { completedAt: turn.completedAt } : {}),
+    ...(typeof turn.touchedCount === "number" ? { touchedCount: turn.touchedCount } : {})
+  };
+}
+
+function applyTurnEvents(existingTurns, fallbackEntry, incomingEntry) {
+  let turns = Array.isArray(existingTurns)
+    ? existingTurns.map(normalizeTurnEntry).filter(Boolean)
+    : [];
+  if (
+    turns.length === 0 &&
+    fallbackEntry &&
+    (String(fallbackEntry.promptSnippet || "").trim() || String(fallbackEntry.outcomeSnippet || "").trim())
+  ) {
+    const seeded = normalizeTurnEntry(fallbackEntry);
+    if (seeded) turns.push(seeded);
+  }
+  if (Array.isArray(incomingEntry?.turns)) {
+    turns = incomingEntry.turns.map(normalizeTurnEntry).filter(Boolean);
+  }
+  if (incomingEntry?.appendTurn && typeof incomingEntry.appendTurn === "object") {
+    const promptSnippet = String(incomingEntry.appendTurn.promptSnippet || "").slice(
+      0,
+      CONVERSATION_LIMITS.promptSnippetChars
+    );
+    const promptAt = incomingEntry.appendTurn.promptAt || incomingEntry.updatedAt || null;
+    if (promptSnippet.trim()) {
+      const last = turns[turns.length - 1];
+      if (last && !last.completedAt && last.promptSnippet === promptSnippet) {
+        if (promptAt) last.promptAt = promptAt;
+      } else {
+        turns.push({
+          promptSnippet,
+          ...(promptAt ? { promptAt } : {})
+        });
+      }
+    }
+  }
+  if (incomingEntry?.completeTurn && typeof incomingEntry.completeTurn === "object") {
+    const outcomeSnippet = String(incomingEntry.completeTurn.outcomeSnippet || "").slice(
+      0,
+      CONVERSATION_LIMITS.outcomeSnippetChars
+    );
+    const completedAt = incomingEntry.completeTurn.completedAt || incomingEntry.completedAt || null;
+    const touchedCount = incomingEntry.completeTurn.touchedCount;
+    if (outcomeSnippet.trim() || completedAt) {
+      const last = turns[turns.length - 1];
+      if (last && !last.completedAt) {
+        if (outcomeSnippet.trim()) last.outcomeSnippet = outcomeSnippet;
+        if (completedAt) last.completedAt = completedAt;
+        if (typeof touchedCount === "number") last.touchedCount = touchedCount;
+      } else if (outcomeSnippet.trim()) {
+        turns.push({
+          ...(outcomeSnippet.trim() ? { outcomeSnippet } : {}),
+          ...(completedAt ? { completedAt } : {}),
+          ...(typeof touchedCount === "number" ? { touchedCount } : {})
+        });
+      }
+    }
+  }
+  return turns.slice(-CONVERSATION_LIMITS.maxTurnsPerConversation);
+}
 
 // Field-preserving upsert/dedup/cap merge for recentConversations (AD-3/AD-18):
 // keyed by sessionId, updated sessions move to index 0, the array is capped at
@@ -1460,9 +1542,18 @@ function mergeRecentConversations(currentEntries, incomingEntries) {
   for (const entry of incomingEntries) {
     const sessionId = entry && typeof entry === "object" ? String(entry.sessionId || "") : "";
     if (!sessionId) continue;
-    const mergedEntry = { ...(bySessionId.get(sessionId) || { sessionId }) };
+    const existing = bySessionId.get(sessionId);
+    const mergedEntry = { ...(existing || { sessionId }) };
     for (const [field, value] of Object.entries(entry)) {
-      if (field === "sessionId" || value === undefined) continue;
+      if (
+        field === "sessionId" ||
+        field === "appendTurn" ||
+        field === "completeTurn" ||
+        field === "turns" ||
+        value === undefined
+      ) {
+        continue;
+      }
       const snippetCap = CONVERSATION_SNIPPET_FIELDS[field];
       if (snippetCap !== undefined) {
         const snippet = String(value ?? "").slice(0, snippetCap);
@@ -1471,6 +1562,13 @@ function mergeRecentConversations(currentEntries, incomingEntries) {
       } else {
         mergedEntry[field] = value;
       }
+    }
+    const nextTurns = applyTurnEvents(existing?.turns, existing, entry);
+    if (nextTurns.length > 0) {
+      mergedEntry.turns = nextTurns;
+    } else if (mergedEntry.promptSnippet || mergedEntry.outcomeSnippet) {
+      const seeded = normalizeTurnEntry(mergedEntry);
+      if (seeded) mergedEntry.turns = [seeded];
     }
     bySessionId.set(sessionId, mergedEntry);
     const existingIndex = order.indexOf(sessionId);
@@ -1485,20 +1583,31 @@ function mergeRecentConversations(currentEntries, incomingEntries) {
 
 export function savePersistedState(workspaceRoot, partial, options = {}) {
   const current = loadPersistedState(workspaceRoot);
+  const { appendSessionlessTurn, completeSessionlessTurn, ...cleanPartial } = partial || {};
+  let nextSessionlessTurns = Array.isArray(current.sessionlessTurns) ? current.sessionlessTurns : [];
+  if (Array.isArray(cleanPartial.sessionlessTurns)) {
+    nextSessionlessTurns = cleanPartial.sessionlessTurns.map(normalizeTurnEntry).filter(Boolean);
+  } else if (appendSessionlessTurn || completeSessionlessTurn) {
+    nextSessionlessTurns = applyTurnEvents(nextSessionlessTurns, null, {
+      appendTurn: appendSessionlessTurn,
+      completeTurn: completeSessionlessTurn
+    });
+  }
   const merged = {
     ...current,
-    ...partial,
+    ...cleanPartial,
     storyOverrides: {
       ...(current.storyOverrides || {}),
-      ...(partial.storyOverrides || {})
+      ...(cleanPartial.storyOverrides || {})
     },
-    taskQueue: partial.taskQueue
+    taskQueue: cleanPartial.taskQueue
       ? {
           ...(current.taskQueue || {}),
-          ...partial.taskQueue
+          ...cleanPartial.taskQueue
         }
       : current.taskQueue || createDefaultTaskQueueState(),
-    recentConversations: mergeRecentConversations(current.recentConversations, partial.recentConversations)
+    recentConversations: mergeRecentConversations(current.recentConversations, cleanPartial.recentConversations),
+    sessionlessTurns: nextSessionlessTurns.slice(-CONVERSATION_LIMITS.maxTurnsPerConversation)
   };
   // OQ-F: keys listed in options.replaceKeys are replaced wholesale with the
   // partial's value (explicit clear/replace). Every other caller keeps the
@@ -2823,14 +2932,6 @@ function ensureSentenceEnding(text) {
   return /[.!?…]$/.test(clean) ? clean : `${clean}.`;
 }
 
-// AD-18: currentFocus.text is capped at the first 2 sentences. Simple boundary
-// split on [.!?…] followed by whitespace (or end of string).
-function firstTwoSentences(text) {
-  const clean = String(text || "").trim();
-  if (!clean) return "";
-  return clean.split(/(?<=[.!?…])\s+/).slice(0, 2).join(" ");
-}
-
 // Recommendation plain copy only (AD-8): keep whole grammatical sentences.
 // Drop any sentence containing a jargon token and any parenthetical containing
 // an artifact filename (.md/.toml/.yaml/.yml/.json), instead of stripping
@@ -2886,18 +2987,24 @@ function buildPlainRecCopy(rec) {
   return { plainTitle, plainSummary };
 }
 
-// Clean focus text without premature mid-sentence ellipsis truncation: strip
-// Markdown & jargon first, cap to the first 2 complete sentences, and only
-// fall back to word-boundary bounding if a single unpunctuated block exceeds maxChars.
-function cleanFocusText(text, maxChars = 600) {
-  const clean = stripBmadJargon(stripMarkdown(text))
-    // Drop dangling empty sub-heading stubs like ": What it replaces (v0.4.0):" left at a snippet cap
-    .replace(/:\s+(?:(?!\.\s)[^\n:]){1,60}:\s*$/, ".")
-    .replace(/:\s*$/, ".");
+// Clean focus text without premature mid-sentence or 2-sentence truncation:
+// strip Markdown & jargon per paragraph, preserve paragraph breaks, and only
+// fall back to word-boundary bounding if content exceeds maxChars.
+function cleanFocusText(text, maxChars = 1200) {
+  const rawParagraphs = String(text || "")
+    .split(/\r?\n+/)
+    .map((p) =>
+      stripBmadJargon(stripMarkdown(p))
+        // Drop dangling empty sub-heading stubs like ": What it replaces (v0.4.0):" left at a snippet cap
+        .replace(/:\s+(?:(?!\.\s)[^\n:]){1,60}:\s*$/, ".")
+        .replace(/:\s*$/, ".")
+        .trim()
+    )
+    .filter(Boolean);
+  const clean = rawParagraphs.join("\n\n");
   if (!clean) return "";
-  const twoSentences = firstTwoSentences(clean);
-  if (twoSentences.length <= maxChars) return twoSentences;
-  const cut = twoSentences.slice(0, maxChars);
+  if (clean.length <= maxChars) return clean;
+  const cut = clean.slice(0, maxChars);
   const lastSpace = cut.lastIndexOf(" ");
   return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).replace(/[,;:\s]+$/, "")}…`;
 }
@@ -2920,21 +3027,43 @@ function formatPromptForFocus(rawPrompt) {
   return raw;
 }
 
-function buildConversationFocusText(conv) {
-  if (!conv || typeof conv !== "object") return "";
-  const outcome = cleanFocusText(conv.outcomeSnippet, 600);
-  const prompt = cleanFocusText(formatPromptForFocus(conv.promptSnippet), 600);
+function buildTurnFocusText(turn) {
+  if (!turn || typeof turn !== "object") return "";
+  const outcome = cleanFocusText(turn.outcomeSnippet, 1200);
+  const prompt = cleanFocusText(formatPromptForFocus(turn.promptSnippet), 1200);
   if (!outcome && !prompt) return "";
   const parts = [];
   if (outcome) parts.push(ensureSentenceEnding(outcome));
   if (prompt) parts.push(`You asked: ${ensureSentenceEnding(prompt)}`);
-  return firstTwoSentences(parts.join(" "));
+  return parts.join(" ");
+}
+
+function buildTurnsSummaryText(turns) {
+  const valid = (Array.isArray(turns) ? turns : [])
+    .map((turn, idx) => ({ turnNumber: idx + 1, text: buildTurnFocusText(turn) }))
+    .filter((entry) => Boolean(entry.text));
+  if (valid.length === 0) return "";
+  if (valid.length === 1) return valid[0].text;
+  // Latest-first ordering: keep the newest turn at the top, followed by earlier turns chronologically newest-to-oldest.
+  const reversed = [...valid].reverse();
+  return reversed
+    .map((entry, idx) => (idx === 0 ? `Latest: ${entry.text}` : `Turn ${entry.turnNumber}: ${entry.text}`))
+    .join("\n\n");
+}
+
+function buildConversationFocusText(conv) {
+  if (!conv || typeof conv !== "object") return "";
+  if (Array.isArray(conv.turns) && conv.turns.length > 0) {
+    const turnsText = buildTurnsSummaryText(conv.turns);
+    if (turnsText) return turnsText;
+  }
+  return buildTurnFocusText(conv);
 }
 
 // Deterministic jargon-free current-focus synthesis (AD-18). Priority:
-// 1. fresh advisor/stop focusSummary override (jargon-validated),
-// 2. recorded conversation snippets (newest first, up to 3 navigable items),
-// 3. last prompt/assistant text,
+// 1. fresh advisor/stop focusSummary override (jargon-validated, full summary),
+// 2. recorded conversation turns (latest first across the whole conversation),
+// 3. sessionless accumulated turns / last prompt & assistant text,
 // 4. plain ready-state sentence.
 // Never reuses buildTurnHeadline strings or aiSummaryHeadline.
 function buildCurrentFocus(persisted, activeAdvisorOverride) {
@@ -2958,11 +3087,11 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
     activeAdvisorOverride && typeof activeAdvisorOverride.focusSummary === "string"
       ? activeAdvisorOverride.focusSummary.trim()
       : "";
-  const overrideText = overrideFocus ? ensureSentenceEnding(cleanFocusText(overrideFocus, 600)) : "";
+  const overrideText = overrideFocus ? ensureSentenceEnding(cleanFocusText(overrideFocus, 4000)) : "";
   if (overrideText && !containsBmadJargon(overrideFocus)) {
     const source =
       activeAdvisorOverride.focusSummarySource === "stop-synthesis" ? "stop-synthesis" : "advisor-override";
-    const text = firstTwoSentences(overrideText);
+    const text = overrideText;
     const overrideSessionId = String(activeAdvisorOverride.focusSummarySessionId || "").trim();
     const overrideItem = {
       text,
@@ -2982,13 +3111,29 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
     return { ...base, text: items[0].text, source: "deterministic", items };
   }
 
-  const lastPrompt = cleanFocusText(formatPromptForFocus(persisted.lastUserPrompt), 600);
-  const lastAssistant = cleanFocusText(persisted.lastAssistantMessage, 600);
+  const sessionlessText = buildTurnsSummaryText(persisted.sessionlessTurns);
+  if (sessionlessText) {
+    return {
+      ...base,
+      text: sessionlessText,
+      source: "deterministic",
+      items: [
+        {
+          text: sessionlessText,
+          source: "deterministic",
+          ...(persisted.lastTurnAnalyzedAt ? { updatedAt: persisted.lastTurnAnalyzedAt } : {})
+        }
+      ]
+    };
+  }
+
+  const lastPrompt = cleanFocusText(formatPromptForFocus(persisted.lastUserPrompt), 1200);
+  const lastAssistant = cleanFocusText(persisted.lastAssistantMessage, 1200);
   if (lastPrompt || lastAssistant) {
     const parts = [];
     if (lastAssistant) parts.push(ensureSentenceEnding(lastAssistant));
     if (lastPrompt) parts.push(`You asked: ${ensureSentenceEnding(lastPrompt)}`);
-    const text = firstTwoSentences(parts.join(" "));
+    const text = parts.join(" ");
     return {
       ...base,
       text,

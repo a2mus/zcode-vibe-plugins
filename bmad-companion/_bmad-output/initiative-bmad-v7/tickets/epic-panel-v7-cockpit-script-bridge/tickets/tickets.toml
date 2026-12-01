@@ -1,0 +1,12 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Guarded BMAD script bridge in the panel: read-only runs, mutating asks first"
+description = "From the panel a user runs a read-only BMAD v7 script (such as tickets.py status), which executes automatically under a bounded timeout and shows its output, while a mutating or external-sync script (bmad setup, bmad migrate, tickets.py pull/mirror/mark/move) first shows a preview of what it will change and runs only on explicit confirmation. When uv is missing the action explains the fallback and nothing is spawned."
+verify = "In the ZCode Desktop panel with uv on PATH: a read-only script runs on click and prints its output; choosing Refresh Setup shows the preview and nothing runs until Confirm, and Cancel changes no file; repeating with uv removed from PATH shows the fallback message and spawns no process; the node --test script-bridge and no-uv tests pass."
+covers = []
+after = []
+hitl = false
+risk = "high"
+references = ["design — _bmad-output/planning-artifacts/ux-bmad-companion/DESIGN.md", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#state-patterns", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#live-polling--form-focus-guards", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#interaction-primitives"]
+refine = true

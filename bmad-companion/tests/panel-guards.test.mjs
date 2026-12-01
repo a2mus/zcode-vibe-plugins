@@ -4870,78 +4870,156 @@ describe("Epic 8 Story 8.7: Refactor sweep & verified review finding regression 
     assert.ok(text.includes('vNext is shorthand for "the next major version"—like v0.5.0, ready—plus guide old'), `unexpected cleaned text: ${text}`);
   });
 
-  it("navigates across up to 3 recent conversation focuses via Prev/Next arrows, preserves index across unchanged polls, and hides nav for 1 item", async () => {
+  it("renders full latest-first whole-conversation summary in #currentFocusText preserving paragraph breaks without arrow navigation", async () => {
     const env = createStubbedDomEnvironment();
     await env.flushMicrotasks();
     const hooks = env.getTestHooks();
 
-    const makeThreeItemsTurn = (latestText = "Latest conversation summary.") => ({
-      currentFocus: {
-        text: latestText,
-        basisLabel: "Current focus",
-        source: "deterministic",
-        conversationCount: 3,
-        items: [
-          { text: latestText, source: "deterministic" },
-          { text: "**Previous** conversation summary.", source: "deterministic" },
-          { text: "Oldest `third` conversation summary.", source: "deterministic" }
-        ]
-      }
-    });
+    assert.equal(env.elements.get("currentFocusNav"), undefined, "arrow nav container must not exist");
+    assert.equal(env.elements.get("btnFocusPrev"), undefined, "prev arrow button must not exist");
+    assert.equal(env.elements.get("btnFocusNext"), undefined, "next arrow button must not exist");
 
-    hooks.renderCurrentFocusHero(makeThreeItemsTurn());
-    const navEl = env.elements.get("currentFocusNav");
-    const prevBtn = env.elements.get("btnFocusPrev");
-    const nextBtn = env.elements.get("btnFocusNext");
-    const counterEl = env.elements.get("currentFocusCounter");
-    const textEl = env.elements.get("currentFocusText");
+    const fullSummary = [
+      "Latest: **Verified** tests and `panel.html` collapse controls. You asked: add collapse all.",
+      "Turn 2: Refined *scroll* behavior on `/bmad-ux` focus hero. You asked: make it scrollable.",
+      "Turn 1: Initialized `focus-hero` layout. You asked: review UI."
+    ].join("\n\n");
 
-    assert.equal(navEl.style.display, "flex");
-    assert.equal(counterEl.textContent, "1 / 3");
-    assert.equal(prevBtn.disabled, true);
-    assert.equal(nextBtn.disabled, false);
-    assert.equal(textEl.textContent, "Latest conversation summary.");
-
-    // Step forward to item 2 and item 3
-    nextBtn.dispatchEvent({ type: "click" });
-    assert.equal(counterEl.textContent, "2 / 3");
-    assert.equal(textEl.textContent, "Previous conversation summary.");
-    assert.equal(prevBtn.disabled, false);
-    assert.equal(nextBtn.disabled, false);
-
-    nextBtn.dispatchEvent({ type: "click" });
-    assert.equal(counterEl.textContent, "3 / 3");
-    assert.equal(textEl.textContent, "Oldest third conversation summary.");
-    assert.equal(prevBtn.disabled, false);
-    assert.equal(nextBtn.disabled, true);
-
-    // Unchanged 5s poll preserves current index (3 / 3)
-    hooks.renderCurrentFocusHero(makeThreeItemsTurn());
-    assert.equal(hooks.getCurrentFocusIndex(), 2);
-    assert.equal(counterEl.textContent, "3 / 3");
-
-    // Step back to item 2
-    prevBtn.dispatchEvent({ type: "click" });
-    assert.equal(counterEl.textContent, "2 / 3");
-    assert.equal(textEl.textContent, "Previous conversation summary.");
-
-    // New conversation arriving resets index to 1 / 3
-    hooks.renderCurrentFocusHero(makeThreeItemsTurn("Brand new conversation summary."));
-    assert.equal(hooks.getCurrentFocusIndex(), 0);
-    assert.equal(counterEl.textContent, "1 / 3");
-    assert.equal(textEl.textContent, "Brand new conversation summary.");
-
-    // Single-item state hides navigation controls
     hooks.renderCurrentFocusHero({
       currentFocus: {
-        text: "Only one focus item.",
+        text: fullSummary,
         basisLabel: "Current focus",
         source: "deterministic",
-        conversationCount: 1,
-        items: [{ text: "Only one focus item.", source: "deterministic" }]
+        conversationCount: 1
       }
     });
-    assert.equal(navEl.style.display, "none");
+
+    const textEl = env.elements.get("currentFocusText");
+    const paragraphs = textEl.textContent.split("\n\n");
+    assert.equal(paragraphs.length, 3, "paragraph breaks across turns must be preserved for scrollable reading");
+    assert.ok(paragraphs[0].startsWith("Latest: Verified tests and panel.html collapse controls."));
+    assert.ok(paragraphs[1].includes("Turn 2: Refined scroll behavior"));
+    assert.ok(paragraphs[2].includes("Turn 1: Initialized focus-hero layout."));
+    assert.ok(!/\*\*|`|\/bmad-/.test(textEl.textContent), "Markdown and BMAD jargon stripped across all turns");
+  });
+
+  it("supports collapsing and expanding every card across Work, Queue, and Project plus per-tab Collapse All / Expand All toggles without opening overlays or dropping state on 5s polls", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    const makeState = () => ({
+      projectName: "Collapsible All Cards Test",
+      metrics: { totalEpics: 1, totalStories: 1, smartDoneStories: 0, smartOverallPct: 0, declaredOverallPct: 0 },
+      turnAnalysis: {
+        currentFocus: { text: "Latest: Working on UI.\n\nTurn 1: Started.", basisLabel: "Current focus", conversationCount: 1 }
+      },
+      recommendations: [
+        {
+          title: "Task One",
+          plainTitle: "First task",
+          plainSummary: "First summary.",
+          skill: "/bmad-build",
+          fullCommand: '/bmad-build "Task One"',
+          recommendedModel: { modelId: "prov/m1", tier: "💻", reason: "Fit" }
+        },
+        {
+          title: "Task Two",
+          plainTitle: "Second task",
+          plainSummary: "Second summary.",
+          skill: "/bmad-ux",
+          fullCommand: '/bmad-ux "Task Two"',
+          recommendedModel: { modelId: "prov/m2", tier: "🎨", reason: "Fit" }
+        }
+      ],
+      smartInsights: [{ title: "Note", detail: "Detail", severity: "info" }],
+      providerState: { activeProviders: [{ providerName: "P1", modelCount: 2, kind: "api" }] },
+      taskQueue: {
+        status: "running",
+        counts: { total: 1, running: 1, queued: 0, done: 0, failed: 0, progressPct: 0 },
+        activeTask: { id: "q1", title: "Running task", model: "prov/m1", reviewMode: "none", effectivePrompt: "Run it" },
+        items: [{ id: "q1", title: "Running task", status: "running", model: "prov/m1", reviewMode: "none", effectivePrompt: "Run it" }]
+      },
+      phases: [{ id: "1-analysis", name: "Phase 1 · Analysis", progressPct: 50, status: "active", summary: "Summary", artifacts: [] }],
+      epics: [{ id: "e1", number: 1, slug: "epic-1", title: "Epic One", smartProgressPct: 0, declaredProgressPct: 0, stories: [{ id: "1.1", title: "S1", smartStatus: "backlog", overrideKey: "epic-1#1" }] }],
+      artifacts: [{ relPath: "docs/a.md", name: "a.md", kind: "doc", phaseId: "1-analysis", phaseName: "Phase 1", mtimeMs: 1000, gitStatus: "modified" }]
+    });
+
+    hooks.renderWorkspaceState(makeState());
+
+    const btnWorkAll = env.elements.get("btnCollapseAllWork");
+    const btnQueueAll = env.elements.get("btnCollapseAllQueue");
+    const btnProjectAll = env.elements.get("btnCollapseAllProject");
+    assert.equal(btnWorkAll.textContent, "▸ Collapse All");
+    assert.equal(btnQueueAll.textContent, "▸ Collapse All");
+    assert.equal(btnProjectAll.textContent, "▸ Collapse All");
+
+    // Collapse individual Current Focus hero
+    const focusToggleBtn = env.elements.get("btnToggleFocusHero");
+    focusToggleBtn.dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("currentFocusBody").style.display, "none");
+    assert.equal(focusToggleBtn.getAttribute("aria-expanded"), "false");
+    assert.equal(hooks.isOverlayOpen(), false, "collapsing focus hero must not open overlay");
+
+    // Collapse individual recommendation card 0 (must not open Action Window overlay)
+    hooks.toggleCardCollapse("focus-hero"); // re-open focus hero
+    const rec0Collapse = env.elements.get("rec-collapse-0");
+    assert.ok(rec0Collapse);
+    rec0Collapse.focus();
+    rec0Collapse.dispatchEvent({ type: "click", target: rec0Collapse, bubbles: true });
+    assert.equal(hooks.isOverlayOpen(), false, "clicking rec collapse button must not open Action Window");
+    assert.equal(env.elements.get("rec-body-0").style.display, "none");
+    assert.equal(env.getActiveElement()?.id, "rec-collapse-0", "focus stays on rec collapse button after re-render");
+
+    // 5s background poll preserves collapse state
+    hooks.renderWorkspaceState(makeState());
+    assert.equal(env.elements.get("rec-body-0").style.display, "none");
+
+    // Work Collapse All -> collapses focus hero + all rec cards + disclosures, switches button to Expand All
+    btnWorkAll.dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("currentFocusBody").style.display, "none");
+    assert.equal(env.elements.get("rec-body-0").style.display, "none");
+    assert.equal(env.elements.get("rec-body-1").style.display, "none");
+    assert.equal(btnWorkAll.textContent, "▾ Expand All");
+    assert.equal(btnWorkAll.getAttribute("aria-pressed"), "true");
+
+    // Clicking Work Expand All restores all cards + disclosures on Work
+    btnWorkAll.dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("currentFocusBody").style.display, "block");
+    assert.equal(env.elements.get("rec-body-0").style.display, "block");
+    assert.equal(env.elements.get("rec-body-1").style.display, "block");
+    assert.equal(hooks.getExpandedDisclosures().has("ai-notes"), true);
+    assert.equal(hooks.getExpandedDisclosures().has("models-providers"), true);
+    assert.equal(btnWorkAll.textContent, "▸ Collapse All");
+
+    // Queue Collapse All -> collapses Queue controls, Spotlight, and Queue items
+    btnQueueAll.dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("queueControlsBody").style.display, "none");
+    assert.equal(env.elements.get("queueSpotlightBody").style.display, "none");
+    assert.equal(env.elements.get("q-body-0").style.display, "none");
+    assert.equal(hooks.isOverlayOpen(), false);
+    assert.equal(btnQueueAll.textContent, "▾ Expand All");
+
+    // Queue Expand All
+    btnQueueAll.dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("queueControlsBody").style.display, "block");
+    assert.equal(env.elements.get("queueSpotlightBody").style.display, "block");
+    assert.equal(env.elements.get("q-body-0").style.display, "block");
+    assert.equal(btnQueueAll.textContent, "▸ Collapse All");
+
+    // Project Collapse All -> collapses Reconciliation, Phases, Epics, and Recently Changed Files
+    btnProjectAll.dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("projectReconcileBody").style.display, "none");
+    assert.equal(env.elements.get("projectFilesBody").style.display, "none");
+    assert.equal(hooks.getExpandedPhases().size, 0);
+    assert.equal(btnProjectAll.textContent, "▾ Expand All");
+
+    // Project Expand All
+    btnProjectAll.dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("projectReconcileBody").style.display, "block");
+    assert.equal(env.elements.get("projectFilesBody").style.display, "block");
+    assert.equal(hooks.getExpandedPhases().has("1-analysis"), true);
+    assert.equal(btnProjectAll.textContent, "▸ Collapse All");
   });
 });
 
