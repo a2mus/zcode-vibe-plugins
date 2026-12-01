@@ -1,8 +1,13 @@
 ---
-description: Explain the last AI response in the right-side Vibe Debrief panel using STE-80 clarity, a live SVG diagram, proof & uncertainty checks, and complex-only animated scenes
-argument-hint: "[optional: vibe-mentor | visual-mapper | indie-founder | eli5-storyteller]"
+description: Explain a change, file, symbol, or concept in plain language in the VibeCompass right-side panel on explicit user request
+argument-hint: "[optional: <file, symbol, or topic to explain>]"
 ---
 
-Explain the last AI response in the right-side **Vibe Debrief** panel via `vibe_debrief_publish` using 80% STE-100 phrasing, an always-on node-and-arrow `diagram`, Bug Fix or Implementation cards fused with `proofClaims`, `uncertaintyAudit`, and `verificationChecklist`, plus `explainerScenes` only for complex workflows. Save any confirmed lessons to ZCode Memory via `vibe_debrief_confirm_lesson`.
+Answer the user's explanation request in plain language via `vibe_debrief_publish` with `moment: "user-pull"` (keeps the panel quiet with no unsolicited milestone banner):
+
+- Use short active sentences (22 words or fewer), concrete verbs, and real `<file>:<line>` / symbol anchors.
+- Ground the explanation in the actual workspace code instead of repeating chat prose.
+- Include `responseType`, `tldrHeadline`, relevant `touchedFiles`, and optional `diagram` or `concepts` when they clarify the flow.
+- Save a lesson via `vibe_debrief_confirm_lesson` only if the user confirms one.
 
 User arguments: $ARGUMENTS

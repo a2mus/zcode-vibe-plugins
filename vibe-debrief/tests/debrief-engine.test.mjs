@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -6,6 +7,7 @@ import { describe, it } from "node:test";
 import { createContext, runInContext } from "node:vm";
 
 import {
+  acknowledgeRhythmSignal,
   applySte100Polish,
   assessWorkflowComplexity,
   buildDefaultDiagram,
@@ -15,15 +17,23 @@ import {
   buildPlainTextScript,
   buildStage2FallbackColumns,
   buildXrayDualCodedMarkup,
+  CALM_HUD_PUBLISH_CONTRACT,
   classifyFileRole,
   collectXrayTechTokens,
   computeSte100Metrics,
   confirmAndSaveLessonToZCodeMemory,
+  createDefaultRhythmState,
+  deriveRepoOverview,
+  deriveResumeRecap,
   detectResponseType,
   discoverCheapestEnabledModels,
   discoverInstalledVisualPlugins,
   discoverLightweightGeminiModels,
   ensureDebriefEnriched,
+  evaluateColdStartRhythm,
+  evaluateMilestoneRhythm,
+  evaluatePublishRhythm,
+  evaluateStopRhythm,
   generateStandaloneHtmlArtifact,
   loadPersistedState,
   normalizeChoices,
@@ -36,6 +46,7 @@ import {
   normalizeXray,
   renderXrayTechHtml,
   resolveDiagramGrammar,
+  RHYTHM_THRESHOLDS,
   savePersistedState,
   saveStandaloneHtmlArtifact,
   synthesizeHeuristicDebrief,
@@ -3255,3 +3266,752 @@ describe("Story 9.2 — Freshness payload plumbing in debrief-engine", () => {
     }
   });
 });
+
+describe("Story 13.2 — Day-1 Repo Overview (deriveRepoOverview & buildFullPanelState)", () => {
+  it("derives branch · short-hash, 2-sentence summary, and live freshness on a brand-new git repo with zero config writes", () => {
+    const ws = createTempGitWorkspace({
+      prefix: "vibe-debrief-day1-git-",
+      files: {
+        "README.md": "# Demo Studio\n\nA fast local tool for checking audio pipelines.\n",
+        "package.json": JSON.stringify({ name: "demo-studio", main: "src/index.mjs", dependencies: { react: "^19.0.0" } }),
+        "src/index.mjs": "export function start() { return true; }\n"
+      }
+    });
+
+    try {
+      assert.equal(existsSync(join(ws.root, ".zcode")), false, "precondition: no .zcode dir");
+      const panelState = buildFullPanelState(ws.root);
+      assert.equal(existsSync(join(ws.root, ".zcode")), false, "buildFullPanelState must write zero config/state files");
+
+      const ov = panelState.repoOverview;
+      assert.ok(ov, "panelState must carry repoOverview");
+      assert.equal(ov.repoName, basename(ws.root));
+      assert.equal(ov.hasGit, true);
+      assert.equal(ov.gitUnavailable, false);
+      assert.equal(ov.anchorMode, "git");
+      assert.ok(typeof ov.branch === "string" && ov.branch.length > 0);
+      assert.match(ov.shortHash, /^[0-9a-f]{7}$/);
+      assert.equal(ov.anchorLabel, `${ov.branch} · ${ov.shortHash}`);
+      assert.equal(ov.stateKind, "ready");
+      assert.equal(ov.isEmpty, false);
+      assert.equal(ov.isTrivial, false);
+      assert.equal(ov.honestyNote, null);
+      assert.equal(ov.freshness.status, "live");
+      assert.equal(panelState.freshness.status, "live");
+      assert.equal(panelState.resumeRecap, null);
+
+      const sentences = ov.summary.split(/(?<=[.!?])\s+/).filter(Boolean);
+      assert.equal(sentences.length, 2, `Expected 2-sentence summary, got: ${ov.summary}`);
+      assert.match(ov.summary, /audio pipelines/i);
+      assert.match(ov.summary, /src\/index\.mjs/);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("uses file-mtime fallback with zero git spawns on a git-less workspace", async () => {
+    const ws = createTempWorkspace({ prefix: "vibe-debrief-day1-nogit-" });
+    const traceDir = mkdtempSync(join(tmpdir(), "vibe-debrief-trace-day1-"));
+    const tracePath = join(traceDir, "trace.log");
+    const resetTrace = () => writeFileSync(tracePath, "");
+    const gitCalls = () => {
+      if (!existsSync(tracePath)) return [];
+      return readFileSync(tracePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.includes("git.c:") && line.includes("trace: built-in: git"));
+    };
+
+    try {
+      mkdirSync(join(ws.root, "src"), { recursive: true });
+      writeFileSync(join(ws.root, "README.md"), "# Plain Folder\n\nSimple utilities for local scripts.\n");
+      writeFileSync(join(ws.root, "src/app.js"), "export const ok = 1;\n");
+      writeFileSync(join(ws.root, "src/helper.js"), "export const two = 2;\n");
+
+      await withEnv({ GIT_TRACE: tracePath }, () => {
+        resetTrace();
+        const panelState = buildFullPanelState(ws.root);
+        const ov = panelState.repoOverview;
+
+        assert.deepEqual(gitCalls(), [], "git-less workspace must spawn zero git processes");
+        assert.equal(ov.hasGit, false);
+        assert.equal(ov.gitUnavailable, false);
+        assert.equal(ov.anchorMode, "mtime");
+        assert.equal(ov.branch, null);
+        assert.equal(ov.shortHash, null);
+        assert.equal(ov.fileCount, 3);
+        assert.ok(typeof ov.latestModifiedAt === "string" && !Number.isNaN(Date.parse(ov.latestModifiedAt)));
+        assert.ok(typeof ov.latestFile === "string" && ov.latestFile.length > 0);
+        assert.match(ov.anchorLabel, /Local folder/i);
+        assert.equal(ov.freshness.status, "live");
+      });
+    } finally {
+      rmSync(traceDir, { recursive: true, force: true });
+      ws.cleanup();
+    }
+  });
+
+  it("handles an unborn-HEAD git repository without throwing and anchors to disk files", () => {
+    const ws = createTempWorkspace({ prefix: "vibe-debrief-day1-unborn-" });
+    try {
+      mkdirSync(join(ws.root, "src"), { recursive: true });
+      writeFileSync(join(ws.root, "src/index.mjs"), "export const x = 1;\n");
+      writeFileSync(join(ws.root, "src/a.mjs"), "export const a = 1;\n");
+      writeFileSync(join(ws.root, "src/b.mjs"), "export const b = 2;\n");
+
+      // Initialize git with zero commits (unborn HEAD)
+      const initRes = spawnSync("git", ["init"], { cwd: ws.root, encoding: "utf8" });
+      assert.equal(initRes.status, 0);
+
+      const ov = deriveRepoOverview(ws.root);
+      assert.equal(ov.hasGit, true);
+      assert.equal(ov.gitUnavailable, false);
+      assert.equal(ov.shortHash, null);
+      assert.equal(ov.anchorMode, "mtime");
+      assert.ok(typeof ov.branch === "string" && ov.branch.length > 0);
+      assert.match(ov.anchorLabel, /no commits yet/i);
+      assert.match(ov.summary, /no commits yet/i);
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("marks overview freshness degraded when git binary is unavailable on a .git workspace", async () => {
+    const ws = createTempGitWorkspace({
+      prefix: "vibe-debrief-day1-nogitbin-",
+      files: {
+        "src/index.mjs": "export const ok = true;\n",
+        "src/a.mjs": "export const a = 1;\n",
+        "src/b.mjs": "export const b = 2;\n"
+      }
+    });
+
+    try {
+      await withEnv({ GIT_PATH: join(ws.root, "nonexistent-git-binary") }, () => {
+        const ov = deriveRepoOverview(ws.root);
+        assert.equal(ov.hasGit, true);
+        assert.equal(ov.gitUnavailable, true);
+        assert.equal(ov.anchorMode, "mtime");
+        assert.equal(ov.freshness.status, "degraded");
+        assert.equal(ov.freshness.reason, "git-unavailable");
+      });
+    } finally {
+      ws.cleanup();
+    }
+  });
+
+  it("provides honest empty and trivial-repo classification and passes through resumeRecap", () => {
+    const emptyWs = createTempWorkspace({ prefix: "vibe-debrief-day1-empty-" });
+    const trivialWs = createTempWorkspace({ prefix: "vibe-debrief-day1-trivial-" });
+
+    try {
+      const emptyOv = deriveRepoOverview(emptyWs.root);
+      assert.equal(emptyOv.isEmpty, true);
+      assert.equal(emptyOv.isTrivial, false);
+      assert.equal(emptyOv.stateKind, "empty");
+      assert.ok(emptyOv.honestyNote && emptyOv.honestyNote.length > 0);
+      assert.match(emptyOv.summary, /no project files yet/i);
+
+      writeFileSync(join(trivialWs.root, "README.md"), "# Tiny Starter\n\nJust getting started.\n");
+      const trivialOv = deriveRepoOverview(trivialWs.root);
+      assert.equal(trivialOv.isEmpty, false);
+      assert.equal(trivialOv.isTrivial, true);
+      assert.equal(trivialOv.stateKind, "trivial");
+      assert.ok(trivialOv.honestyNote && /codebase grows/i.test(trivialOv.honestyNote));
+
+      const recapPayload = {
+        headline: "3 commits while you were away",
+        commits: [{ shortHash: "abc1234", subject: "Add login guard" }]
+      };
+      savePersistedState(trivialWs.root, { resumeRecap: recapPayload });
+      const panelState = buildFullPanelState(trivialWs.root);
+      assert.deepEqual(panelState.resumeRecap, recapPayload);
+    } finally {
+      emptyWs.cleanup();
+      trivialWs.cleanup();
+    }
+  });
+});
+
+describe("Story 13.3 — Quiet-by-default rhythm engine (milestone, cold-start, SM-5)", () => {
+  it("keeps routine 0/1/2-file turns, repeated single-file edits, and .zcode/ writes quiet", () => {
+    assert.equal(RHYTHM_THRESHOLDS.milestoneMinFiles, 3);
+    assert.equal(RHYTHM_THRESHOLDS.coldStartGapMs, 24 * 60 * 60 * 1000);
+
+    const zero = evaluateMilestoneRhythm({ touchedFiles: [], turnCount: 1 });
+    assert.equal(zero.triggered, false);
+    assert.equal(zero.rhythm.mode, "quiet");
+    assert.equal(zero.rhythm.activeSignal, null);
+
+    const one = evaluateMilestoneRhythm({ touchedFiles: ["src/a.mjs"], turnCount: 2 });
+    assert.equal(one.triggered, false);
+    assert.equal(one.rhythm.mode, "quiet");
+
+    const repeated = evaluateMilestoneRhythm({
+      touchedFiles: ["src/a.mjs", "src/a.mjs", "src/a.mjs", "src/a.mjs"],
+      turnCount: 3
+    });
+    assert.equal(repeated.triggered, false);
+    assert.equal(repeated.rhythm.mode, "quiet");
+
+    const withZcode = evaluateMilestoneRhythm({
+      touchedFiles: ["src/a.mjs", "src/b.mjs", ".zcode/vibe-debrief-state.json"],
+      turnCount: 4
+    });
+    assert.equal(withZcode.triggered, false);
+    assert.equal(withZcode.rhythm.mode, "quiet");
+    assert.equal(withZcode.rhythm.activeSignal, null);
+  });
+
+  it("fires exactly one milestone signal when N >= 3 distinct workspace files change and guards duplicate turn", () => {
+    const res = evaluateMilestoneRhythm({
+      touchedFiles: [
+        "src/auth/login.mjs",
+        "src/auth/verify.mjs",
+        "src/routes/session.mjs",
+        "src/auth/login.mjs"
+      ],
+      turnCount: 5,
+      nowMs: Date.parse("2026-12-01T10:00:00.000Z")
+    });
+    assert.equal(res.triggered, true);
+    assert.equal(res.clearResumeRecap, true);
+    assert.equal(res.rhythm.mode, "milestone");
+    assert.equal(res.rhythm.lastMilestoneTurn, 5);
+    assert.equal(res.rhythm.activeSignal.kind, "milestone");
+    assert.equal(res.rhythm.activeSignal.fileCount, 3);
+    assert.deepEqual(res.rhythm.activeSignal.touchedFiles, [
+      "src/auth/login.mjs",
+      "src/auth/verify.mjs",
+      "src/routes/session.mjs"
+    ]);
+    assert.match(res.rhythm.activeSignal.scopeSummary, /3 files updated/);
+    // Jargon lint on generated copy
+    assert.doesNotMatch(
+      res.rhythm.activeSignal.scopeSummary,
+      /\b(STE-80|Rungs|Decoder|Debrief|Diff)\b/i
+    );
+
+    const dup = evaluateMilestoneRhythm({
+      touchedFiles: ["src/x.mjs", "src/y.mjs", "src/z.mjs"],
+      turnCount: 5,
+      rhythm: res.rhythm
+    });
+    assert.equal(dup.triggered, false);
+    assert.equal(dup.rhythm.activeSignal.id, res.rhythm.activeSignal.id);
+  });
+
+  it("filters dated commits strictly to (lastSessionAt, nowMs] and caps resumeRecap at 5 commits", () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-rhythm-cold-",
+      files: { "README.md": "# Cold Start Test\n" }
+    });
+    try {
+      const t0 = Date.parse("2026-11-20T12:00:00.000Z");
+      const commitAt = (filename, content, subject, isoDate) => {
+        workspace.write(filename, content);
+        assert.equal(workspace.git(["add", "-A"]).status, 0);
+        const env = { GIT_AUTHOR_DATE: isoDate, GIT_COMMITTER_DATE: isoDate };
+        assert.equal(workspace.git(["commit", "-qm", subject], env).status, 0);
+      };
+
+      commitAt("pre.txt", "1\n", "Pre-session commit C1", "2026-11-21T10:00:00.000Z");
+      const lastSessionAt = "2026-11-22T12:00:00.000Z";
+      commitAt("g1.txt", "1\n", "Gap commit C2", "2026-11-23T08:00:00.000Z");
+      commitAt("g2.txt", "2\n", "Gap commit C3", "2026-11-24T09:00:00.000Z");
+
+      const nowMs = Date.parse("2026-11-25T12:00:00.000Z");
+      const cold = evaluateColdStartRhythm(
+        workspace.root,
+        { lastSessionAt, rhythm: createDefaultRhythmState() },
+        { nowMs }
+      );
+      assert.equal(cold.triggered, true);
+      assert.equal(cold.rhythm.mode, "cold-start");
+      assert.equal(cold.rhythm.activeSignal.kind, "cold-start");
+      assert.equal(cold.resumeRecap.commitCount, 2);
+      assert.deepEqual(
+        cold.resumeRecap.commits.map((c) => c.subject),
+        ["Gap commit C3", "Gap commit C2"]
+      );
+      for (const c of cold.resumeRecap.commits) {
+        assert.match(c.shortHash, /^[0-9a-f]{7}$/);
+        assert.match(c.hash, /^[0-9a-f]{40}$/);
+      }
+
+      // Add 6 more commits inside gap -> total 8, capped at 5
+      for (let i = 4; i <= 9; i++) {
+        commitAt(`g${i}.txt`, `${i}\n`, `Gap commit C${i}`, `2026-11-25T0${i}:00:00.000Z`);
+      }
+      const cappedRecap = deriveResumeRecap(workspace.root, lastSessionAt, { nowMs });
+      assert.equal(cappedRecap.commitCount, 8);
+      assert.equal(cappedRecap.commits.length, 5);
+      assert.match(cappedRecap.summary, /Showing the 5 newest of 8 commits/);
+
+      // Fresh, absent, corrupt, and future lastSessionAt do not trigger cold-start
+      const fresh = evaluateColdStartRhythm(workspace.root, { lastSessionAt: new Date(nowMs - 60_000).toISOString() }, { nowMs });
+      assert.equal(fresh.triggered, false);
+      const absent = evaluateColdStartRhythm(workspace.root, { lastSessionAt: null }, { nowMs });
+      assert.equal(absent.triggered, false);
+      const corrupt = evaluateColdStartRhythm(workspace.root, { lastSessionAt: "not-a-date" }, { nowMs });
+      assert.equal(corrupt.triggered, false);
+      const future = evaluateColdStartRhythm(workspace.root, { lastSessionAt: new Date(nowMs + 3600_000).toISOString() }, { nowMs });
+      assert.equal(future.triggered, false);
+      assert.ok(t0 > 0);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("spawns zero git processes on a git-less workspace and degrades cleanly when GIT_PATH is invalid", () => {
+    const nogit = createTempWorkspace({
+      prefix: "vibe-debrief-rhythm-nogit-",
+      files: { "a.txt": "hello\n" }
+    });
+    const traceFile = join(nogit.root, "git-trace.log");
+    try {
+      let cold;
+      withEnv({ GIT_TRACE: traceFile }, () => {
+        cold = evaluateColdStartRhythm(
+          nogit.root,
+          { lastSessionAt: "2026-11-20T00:00:00.000Z" },
+          { nowMs: Date.parse("2026-11-25T00:00:00.000Z") }
+        );
+      });
+      assert.equal(cold.triggered, true);
+      assert.equal(cold.resumeRecap.commitCount, 0);
+      assert.deepEqual(cold.resumeRecap.commits, []);
+      assert.equal(existsSync(traceFile), false, "git-less workspace must spawn zero git processes");
+    } finally {
+      nogit.cleanup();
+    }
+
+    {
+      const gitWs = createTempGitWorkspace({
+        prefix: "vibe-debrief-rhythm-badgit-",
+        files: { "a.txt": "hello\n" }
+      });
+      try {
+        let coldMissingGit;
+        withEnv({ GIT_PATH: join(gitWs.root, "nonexistent-git-xyz") }, () => {
+          coldMissingGit = evaluateColdStartRhythm(
+            gitWs.root,
+            { lastSessionAt: "2026-11-20T00:00:00.000Z" },
+            { nowMs: Date.parse("2026-11-25T00:00:00.000Z") }
+          );
+        });
+        assert.equal(coldMissingGit.triggered, true);
+        assert.equal(coldMissingGit.resumeRecap.commitCount, 0);
+        assert.deepEqual(coldMissingGit.resumeRecap.commits, []);
+      } finally {
+        gitWs.cleanup();
+      }
+    }
+  });
+
+  it("acknowledgeRhythmSignal clears once, honors signalId guard, and is a zero-write no-op when quiet", () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-rhythm-ack-",
+      files: { "src/a.mjs": "export const a = 1;\n" }
+    });
+    try {
+      // Quiet workspace: acknowledgeRhythmSignal must be a zero-write no-op
+      const noop = acknowledgeRhythmSignal(workspace.root);
+      assert.equal(noop.acknowledged, false);
+      assert.equal(noop.reason, "already-quiet");
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+
+      const milestone = evaluateMilestoneRhythm({
+        touchedFiles: ["src/a.mjs", "src/b.mjs", "src/c.mjs"],
+        turnCount: 2,
+        nowMs: Date.parse("2026-12-01T10:00:00.000Z")
+      });
+      savePersistedState(workspace.root, {
+        rhythm: milestone.rhythm,
+        resumeRecap: { headline: "Welcome back", commits: [] }
+      });
+
+      const mismatch = acknowledgeRhythmSignal(workspace.root, { signalId: "wrong-id" });
+      assert.equal(mismatch.acknowledged, false);
+      assert.equal(mismatch.reason, "signal-id-mismatch");
+
+      const acked = acknowledgeRhythmSignal(workspace.root, {
+        signalId: milestone.signal.id,
+        nowMs: Date.parse("2026-12-01T10:05:00.000Z")
+      });
+      assert.equal(acked.acknowledged, true);
+      assert.equal(acked.inspectedSignalId, milestone.signal.id);
+      assert.equal(acked.state.rhythm.mode, "quiet");
+      assert.equal(acked.state.rhythm.activeSignal, null);
+      assert.equal(acked.state.rhythm.lastInspectedSignalId, milestone.signal.id);
+      assert.equal(acked.state.resumeRecap, null);
+
+      const second = acknowledgeRhythmSignal(workspace.root);
+      assert.equal(second.acknowledged, false);
+      assert.equal(second.reason, "already-quiet");
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("enforces SM-5 structurally in buildFullPanelState by omitting lastAssistantMessage and lastUserPrompt", () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-rhythm-sm5-",
+      files: { "src/a.mjs": "export const a = 1;\n" }
+    });
+    try {
+      savePersistedState(workspace.root, {
+        lastUserPrompt: "SECRET_USER_PROMPT_TEXT",
+        lastAssistantMessage: "SECRET_ASSISTANT_REPLY_TEXT"
+      });
+
+      const onDisk = loadPersistedState(workspace.root);
+      assert.equal(onDisk.lastAssistantMessage, "SECRET_ASSISTANT_REPLY_TEXT");
+
+      const panelState = buildFullPanelState(workspace.root);
+      assert.equal("lastAssistantMessage" in panelState, false);
+      assert.equal("lastUserPrompt" in panelState, false);
+      assert.equal(panelState.rhythm.mode, "quiet");
+      assert.equal(panelState.rhythm.activeSignal, null);
+      assert.equal(panelState.resumeRecap, null);
+      assert.doesNotMatch(JSON.stringify(panelState.rhythm), /SECRET_ASSISTANT_REPLY_TEXT|SECRET_USER_PROMPT_TEXT/);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+});
+
+describe("Story 13.5 — CALM_HUD_PUBLISH_CONTRACT & evaluatePublishRhythm", () => {
+  it("exports frozen CALM_HUD_PUBLISH_CONTRACT separating active, focal, and ignored legacy fields", () => {
+    assert.equal(Object.isFrozen(CALM_HUD_PUBLISH_CONTRACT), true);
+    assert.equal(Object.isFrozen(CALM_HUD_PUBLISH_CONTRACT.activeFields), true);
+    assert.equal(Object.isFrozen(CALM_HUD_PUBLISH_CONTRACT.focalDeferredFields), true);
+    assert.equal(Object.isFrozen(CALM_HUD_PUBLISH_CONTRACT.ignoredLegacyFields), true);
+
+    for (const f of ["moment", "milestone", "scopeSummary", "touchedFiles", "tldrHeadline", "responseType"]) {
+      assert.ok(CALM_HUD_PUBLISH_CONTRACT.activeFields.includes(f), `Expected active field ${f}`);
+    }
+    for (const f of ["diagram", "concepts", "lessonsLearned"]) {
+      assert.ok(CALM_HUD_PUBLISH_CONTRACT.focalDeferredFields.includes(f), `Expected focal field ${f}`);
+    }
+    for (const f of ["persona", "bugReport", "implementationReport", "proofClaims", "uncertaintyAudit", "verificationChecklist", "explainerScenes"]) {
+      assert.ok(CALM_HUD_PUBLISH_CONTRACT.ignoredLegacyFields.includes(f), `Expected ignored legacy field ${f}`);
+    }
+  });
+
+  it("keeps routine and user-pull publishes quiet with zero proactive banner", () => {
+    const routineDefault = evaluatePublishRhythm({
+      tldrHeadline: "Fixed a typo.",
+      turnCount: 2,
+      nowMs: Date.parse("2026-12-01T12:00:00.000Z")
+    });
+    assert.equal(routineDefault.moment, "routine");
+    assert.equal(routineDefault.surfacesProactiveBanner, false);
+    assert.equal(routineDefault.signal, null);
+    assert.equal(routineDefault.rhythm.mode, "quiet");
+    assert.equal(routineDefault.rhythm.activeSignal, null);
+    assert.equal(routineDefault.clearResumeRecap, true);
+
+    const routineExplicit = evaluatePublishRhythm({
+      moment: "routine",
+      milestone: false,
+      tldrHeadline: "Small tweak.",
+      turnCount: 2
+    });
+    assert.equal(routineExplicit.moment, "routine");
+    assert.equal(routineExplicit.surfacesProactiveBanner, false);
+    assert.equal(routineExplicit.rhythm.mode, "quiet");
+    assert.equal(routineExplicit.rhythm.activeSignal, null);
+
+    const userPull = evaluatePublishRhythm({
+      moment: "user-pull",
+      tldrHeadline: "Explained cache lock.",
+      turnCount: 2
+    });
+    assert.equal(userPull.moment, "user-pull");
+    assert.equal(userPull.surfacesProactiveBanner, false);
+    assert.equal(userPull.signal, null);
+    assert.equal(userPull.rhythm.mode, "quiet");
+    assert.equal(userPull.rhythm.activeSignal, null);
+    assert.equal(userPull.clearResumeRecap, false);
+  });
+
+  it("produces at most one milestone signal with scopeSummary fallback chain, .zcode/ filtering, and lastMilestoneTurn stamp", () => {
+    const t1 = Date.parse("2026-12-01T12:10:00.000Z");
+    const explicit = evaluatePublishRhythm({
+      moment: "milestone",
+      scopeSummary: "3 files updated in auth",
+      touchedFiles: [
+        "src/auth/login.mjs",
+        "src/auth/session.mjs",
+        "src/auth/guard.mjs",
+        ".zcode/vibe-debrief-state.json",
+        "src/auth/login.mjs"
+      ],
+      turnCount: 4,
+      nowMs: t1
+    });
+    assert.equal(explicit.moment, "milestone");
+    assert.equal(explicit.surfacesProactiveBanner, true);
+    assert.equal(explicit.rhythm.mode, "milestone");
+    assert.equal(explicit.rhythm.lastMilestoneTurn, 5);
+    assert.equal(explicit.signal.kind, "milestone");
+    assert.equal(explicit.signal.fileCount, 3);
+    assert.deepEqual(explicit.signal.touchedFiles, [
+      "src/auth/login.mjs",
+      "src/auth/session.mjs",
+      "src/auth/guard.mjs"
+    ]);
+    assert.equal(explicit.signal.scopeSummary, "3 files updated in auth");
+    assert.equal(explicit.clearResumeRecap, true);
+
+    // Shorthand milestone: true derives scopeSummary from touchedFiles when scopeSummary omitted
+    const fromFiles = evaluatePublishRhythm({
+      milestone: true,
+      touchedFiles: ["src/api/a.mjs", "src/api/b.mjs", "src/api/c.mjs"],
+      turnCount: 4,
+      rhythm: explicit.rhythm,
+      nowMs: t1 + 1000
+    });
+    assert.equal(fromFiles.moment, "milestone");
+    assert.equal(fromFiles.rhythm.mode, "milestone");
+    assert.equal(fromFiles.rhythm.activeSignal.scopeSummary, "3 files updated in api");
+    assert.equal(fromFiles.rhythm.lastMilestoneTurn, 5);
+
+    // Fallback to tldrHeadline when neither scopeSummary nor touchedFiles are provided
+    const fromHeadline = evaluatePublishRhythm({
+      moment: "milestone",
+      tldrHeadline: "Wired payment webhooks cleanly.",
+      turnCount: 4,
+      nowMs: t1 + 2000
+    });
+    assert.equal(fromHeadline.signal.scopeSummary, "Wired payment webhooks cleanly.");
+
+    // Same-turn stop hook respects lastMilestoneTurn and does not duplicate or erase the signal
+    const stopCheck = evaluateMilestoneRhythm({
+      touchedFiles: ["src/api/a.mjs"],
+      turnCount: 5,
+      rhythm: fromFiles.rhythm,
+      nowMs: t1 + 3000
+    });
+    assert.equal(stopCheck.triggered, false);
+    assert.equal(stopCheck.rhythm.mode, "milestone");
+    assert.equal(stopCheck.rhythm.activeSignal.id, fromFiles.signal.id);
+  });
+
+  it("produces a single cold-start signal preserving existing resumeRecap", () => {
+    const existingRecap = {
+      headline: "Welcome back — 2 new commits",
+      summary: "2 commits merged while you were away.",
+      since: "2026-11-28T10:00:00.000Z",
+      generatedAt: "2026-12-01T10:00:00.000Z",
+      commitCount: 2,
+      commits: [{ hash: "abc1234", shortHash: "abc1234", subject: "Add auth", date: "2026-11-29T10:00:00.000Z" }]
+    };
+    const res = evaluatePublishRhythm({
+      moment: "cold-start",
+      tldrHeadline: "Welcome back.",
+      resumeRecap: existingRecap,
+      nowMs: Date.parse("2026-12-01T12:30:00.000Z")
+    });
+    assert.equal(res.moment, "cold-start");
+    assert.equal(res.surfacesProactiveBanner, true);
+    assert.equal(res.rhythm.mode, "cold-start");
+    assert.equal(res.signal.kind, "cold-start");
+    assert.equal(res.signal.commitCount, 2);
+    assert.equal(res.signal.headline, "Welcome back — 2 new commits");
+    assert.equal(res.clearResumeRecap, false);
+  });
+});
+
+describe("Story 13.6 — evaluateStopRhythm (stop-hook gating)", () => {
+  it("returns shouldSynthesize: false and reason: routine for 0, 1, or 2 non-.zcode/ files", () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "vibe-debrief-stop-rhythm-routine-"));
+    try {
+      const nowMs = Date.parse("2026-12-01T12:00:00.000Z");
+      const recentSession = "2026-12-01T11:30:00.000Z";
+
+      for (const touched of [[], ["src/a.mjs"], ["src/a.mjs", "src/b.mjs", ".zcode/vibe-debrief-state.json"]]) {
+        const res = evaluateStopRhythm(
+          tmpRoot,
+          {
+            turnCount: 0,
+            lastSessionAt: recentSession,
+            recentTouchedFiles: touched,
+            agentPublishedThisTurn: false
+          },
+          { nextTurnCount: 1, nowMs }
+        );
+        assert.equal(res.shouldSynthesize, false);
+        assert.equal(res.reason, "routine");
+        assert.equal(res.agentPublished, false);
+        assert.equal(res.rhythm.mode, "quiet");
+        assert.equal(res.rhythm.activeSignal, null);
+        assert.deepEqual(res.resumeRecapPatch, { resumeRecap: null });
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("returns shouldSynthesize: false and reason: agent-published even on 3+ files or aged session", () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "vibe-debrief-stop-rhythm-agent-"));
+    try {
+      const nowMs = Date.parse("2026-12-01T12:00:00.000Z");
+      const res = evaluateStopRhythm(
+        tmpRoot,
+        {
+          turnCount: 2,
+          lastSessionAt: "2026-11-28T10:00:00.000Z",
+          recentTouchedFiles: ["src/a.mjs", "src/b.mjs", "src/c.mjs"],
+          agentPublishedThisTurn: true,
+          currentDebrief: { id: "published-1", tldrHeadline: "Published." }
+        },
+        { nextTurnCount: 3, nowMs }
+      );
+      assert.equal(res.shouldSynthesize, false);
+      assert.equal(res.reason, "agent-published");
+      assert.equal(res.agentPublished, true);
+      assert.equal(res.rhythm.mode, "milestone");
+      assert.deepEqual(res.resumeRecapPatch, { resumeRecap: null });
+
+      // Preserves same-turn cold-start-publish- signal when no milestone fired
+      const coldPublishRes = evaluateStopRhythm(
+        tmpRoot,
+        {
+          turnCount: 2,
+          lastSessionAt: "2026-12-01T11:55:00.000Z",
+          recentTouchedFiles: [],
+          agentPublishedThisTurn: true,
+          currentDebrief: { id: "published-2", tldrHeadline: "Welcome back." },
+          rhythm: {
+            mode: "cold-start",
+            activeSignal: {
+              id: "cold-start-publish-12345",
+              kind: "cold-start",
+              createdAt: "2026-12-01T11:55:00.000Z",
+              headline: "Welcome back",
+              summary: "Recap"
+            }
+          }
+        },
+        { nextTurnCount: 3, nowMs }
+      );
+      assert.equal(coldPublishRes.shouldSynthesize, false);
+      assert.equal(coldPublishRes.reason, "agent-published");
+      assert.equal(coldPublishRes.rhythm.mode, "cold-start");
+      assert.equal(coldPublishRes.rhythm.activeSignal.id, "cold-start-publish-12345");
+      assert.deepEqual(coldPublishRes.resumeRecapPatch, {});
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("triggers milestone synthesis on >= 3 distinct files and guards duplicate turn", () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "vibe-debrief-stop-rhythm-milestone-"));
+    try {
+      const nowMs = Date.parse("2026-12-01T12:00:00.000Z");
+      const first = evaluateStopRhythm(
+        tmpRoot,
+        {
+          turnCount: 4,
+          lastSessionAt: "2026-12-01T11:30:00.000Z",
+          recentTouchedFiles: ["src/a.mjs", "src/b.mjs", "src/c.mjs"],
+          agentPublishedThisTurn: false
+        },
+        { nextTurnCount: 5, nowMs }
+      );
+      assert.equal(first.shouldSynthesize, true);
+      assert.equal(first.reason, "milestone");
+      assert.equal(first.rhythm.mode, "milestone");
+      assert.equal(first.rhythm.lastMilestoneTurn, 5);
+      assert.deepEqual(first.resumeRecapPatch, { resumeRecap: null });
+
+      const duplicate = evaluateStopRhythm(
+        tmpRoot,
+        {
+          turnCount: 4,
+          lastSessionAt: "2026-12-01T11:30:00.000Z",
+          recentTouchedFiles: ["src/a.mjs", "src/b.mjs", "src/c.mjs"],
+          agentPublishedThisTurn: false,
+          rhythm: first.rhythm
+        },
+        { nextTurnCount: 5, nowMs }
+      );
+      assert.equal(duplicate.shouldSynthesize, false);
+      assert.equal(duplicate.reason, "routine");
+      assert.equal(duplicate.rhythm.mode, "milestone");
+      assert.equal(duplicate.rhythm.activeSignal.id, first.rhythm.activeSignal.id);
+      assert.deepEqual(duplicate.resumeRecapPatch, {});
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("triggers cold-start synthesis with gap commits when aged >= 24h and < 3 files, and milestone supersedes cold-start", () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "vibe-debrief-stop-rhythm-cold-"));
+    try {
+      const runGit = (args, extraEnv = {}) => {
+        const res = spawnSync("git", args, {
+          cwd: tmpRoot,
+          encoding: "utf8",
+          env: { ...process.env, ...extraEnv }
+        });
+        assert.equal(res.status, 0, res.stderr || `git ${args.join(" ")} failed`);
+      };
+      runGit(["init", "-q"]);
+      runGit(["config", "user.email", "test@example.com"]);
+      runGit(["config", "user.name", "Test"]);
+      writeFileSync(join(tmpRoot, "a.mjs"), "export const a = 1;\n");
+      runGit(["add", "a.mjs"]);
+      runGit(["commit", "-q", "-m", "Initial commit"], {
+        GIT_AUTHOR_DATE: "2026-11-28T10:00:00.000Z",
+        GIT_COMMITTER_DATE: "2026-11-28T10:00:00.000Z"
+      });
+      writeFileSync(join(tmpRoot, "b.mjs"), "export const b = 2;\n");
+      runGit(["add", "b.mjs"]);
+      runGit(["commit", "-q", "-m", "Gap commit"], {
+        GIT_AUTHOR_DATE: "2026-11-30T10:00:00.000Z",
+        GIT_COMMITTER_DATE: "2026-11-30T10:00:00.000Z"
+      });
+
+      const nowMs = Date.parse("2026-12-01T12:00:00.000Z");
+      const coldRes = evaluateStopRhythm(
+        tmpRoot,
+        {
+          turnCount: 1,
+          lastSessionAt: "2026-11-29T10:00:00.000Z",
+          recentTouchedFiles: ["a.mjs"],
+          agentPublishedThisTurn: false
+        },
+        { nextTurnCount: 2, nowMs }
+      );
+      assert.equal(coldRes.shouldSynthesize, true);
+      assert.equal(coldRes.reason, "cold-start");
+      assert.equal(coldRes.rhythm.mode, "cold-start");
+      assert.equal(coldRes.rhythm.activeSignal.kind, "cold-start");
+      assert.equal(coldRes.resumeRecapPatch.resumeRecap.commitCount, 1);
+      assert.equal(coldRes.resumeRecapPatch.resumeRecap.commits[0].subject, "Gap commit");
+
+      // Milestone supersedes cold-start when both conditions hold simultaneously
+      const bothRes = evaluateStopRhythm(
+        tmpRoot,
+        {
+          turnCount: 1,
+          lastSessionAt: "2026-11-29T10:00:00.000Z",
+          recentTouchedFiles: ["a.mjs", "b.mjs", "c.mjs"],
+          agentPublishedThisTurn: false
+        },
+        { nextTurnCount: 2, nowMs }
+      );
+      assert.equal(bothRes.shouldSynthesize, true);
+      assert.equal(bothRes.reason, "milestone");
+      assert.equal(bothRes.rhythm.mode, "milestone");
+      assert.deepEqual(bothRes.resumeRecapPatch, { resumeRecap: null });
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+
+

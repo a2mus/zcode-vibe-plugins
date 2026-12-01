@@ -5,7 +5,7 @@
 id = 1
 type = "story"
 title = "Zero-AI change payload with 3 notch projections"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Epic 8's corrected getGitDiff/buildChangeTimeline (8.3, 8.6) and Epic 13's state plumbing to derive the Live Change Inspector payload from git/fs only (FR-6 met-when: correct breakdown with the AI thread disabled — tests run with VIBE_DEBRIEF_OPENAI_KEY/OPENAI_API_KEY unset): Plain Why (purpose/problem/key-decision bullets extracted from commit messages, hunk headers and changed symbols — concrete repo nouns only), Concrete Flow (graph of real files/symbols, <= 6 primary sidebar nodes, numbered edges 1..N), Exact Code (focused hunks around changed lines, never an unanchored dump); a clean working tree falls back to the most recent commit with message/hash badge instead of an empty dead-end (EXPERIENCE.md state table); a fluff-lint test fails on generic filler sentences (RULE-2, PRD FR-8 'generic fluff is banned at all three notches'). Hands off the frozen payload shape to Stories 2-4, Epic 15's curator targets and Epic 18's Done-when check 3."
 verify = "Run `node --test \"tests/*.test.mjs\"`: a multi-file fixture commit yields all three projections with every file:line anchor resolving on disk; a clean-tree fixture yields HEAD mode with badge; derivation makes zero network/model calls (keys unset, asserted); the fluff lint passes on all notch copy."
 covers = ["R1"]
@@ -17,7 +17,7 @@ risk = "medium"
 id = 2
 type = "story"
 title = "zoom-dial radiogroup & one-focal change-inspector"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Story 1's payload to render the zoom-dial per DESIGN.md tokens in assets/panel.html: 3-notch segmented pill (Plain Why | Concrete Flow | Exact Code) as role=radiogroup/radio with aria-checked, click and ArrowLeft/ArrowRight glide, local notch switching with zero re-derivation, the selected node/file preserved across notches, and prefers-reduced-motion disabling slide transitions; the change-inspector container hosts Back navigation, the commit/working-tree label, the Epic 9 freshness-pulse and exactly one notch body at a time (FR-3 one focal view). Hands off the notch state machine to Story 3's canvas and Epic 17's wide-canvas continuity. (FR-8.)"
 verify = "Run `node --test \"tests/*.test.mjs\"`: panel-a11y-style static assertions confirm radiogroup roles, aria-checked, arrow-key wiring and the reduced-motion query; view-state unit tests on the panel's pure functions prove notch cycling and selection preservation without re-derivation; theme assertions match the zoom-dial tokens in both themes."
 covers = ["R2"]
@@ -29,7 +29,7 @@ risk = "medium"
 id = 3
 type = "story"
 title = "Visuals-first flow-canvas & 30-Second Mute Test proxy"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Story 2's notch state and Epic 9's frame binding to render the Concrete Flow notch as the flow-canvas SVG per DESIGN.md tokens: 460px sidebar viewBox with <= 6 primary nodes, dot-grid grounding ({colors.grid-dot} 20px matrix), live/stale frame border bound to the freshness lock (1.5px solid {colors.fresh-stroke} vs dashed {colors.stale-stroke} at 0.78 opacity), numbered directional edges 1..N, risk-accent node strokes; zero prose overlay before click — clicking a node/edge highlights its path and opens the code-proof-pane (Story 4) or the curator-drawer hook point (Epic 15); a 30-Second Mute Test proxy (SM-2/FR-4) renders the labels-stripped variant and asserts geometry alone (nodes, edges, numbering, frame state) still conveys the change; every node/edge is keyboard focusable per the Accessibility Floor. Hands off the canvas to Epic 15's tap targets and Epic 17's 760px wide variant."
 verify = "Run `node --test \"tests/*.test.mjs\"`: static SVG contract asserts the node cap, edge numbering, frame-state binding and dot grid; the stripped-label render still contains full geometry (mute-test proxy); click/keyboard targets are focusable with >= 3:1 focus rings; both themes resolve node/edge strokes from tokens."
 covers = ["R3"]
@@ -41,7 +41,7 @@ risk = "medium"
 id = 5
 type = "spike"
 title = "Host bridge file-open capability verification (FR-7 transport)"
-status = "ready-for-dev"
+status = "done"
 description = "Time-boxed spike, built BEFORE Story 4 so FR-7's acceptance is decided, not assumed (reviewer gap: EXPERIENCE.md requires 'opens the exact file and line in the host editor' but the only demonstrated bridge capability is dispatching ui/message prompts — assets/panel.html:2520-2527 sendUiMessage -> sendRpcRequest('ui/message', ...); a file-open transport is unverified). Investigate the MCP-App postMessage protocol and ZCode host surface for any open-file-at-line capability (host docs, installed plugin precedents, a prototype round trip from the dev panel); record in the epic decision log exactly one outcome: (a) capability EXISTS -> Story 4 wires exact-position open with the spike's prototype as reference; (b) capability ABSENT -> v1 FR-7 acceptance is formally RESTATED to the guaranteed behavior (1-click copy of <file>:<line> + status-toast confirmation + the engine-side guarantee that every anchor resolves to a real on-disk line), the restatement is signed off by the PO as satisfying FR-7's 1-click proof intent, and a host feature request is filed. No production code ships from this spike. Hands off the decided FR-7 transport branch to Story 4 and the manual jump check to Epic 18's smoke checklist."
 verify = "Decision recorded in epic-change-inspector.md Notes with evidence (protocol reference, host docs citation, or prototype transcript); Story 4's acceptance text updated to the chosen branch BEFORE Story 4 is pulled; if branch (b), the PO sign-off line and the filed host feature request are referenced."
 covers = ["R4"]
@@ -53,9 +53,9 @@ risk = "low"
 id = 4
 type = "story"
 title = "code-proof-pane & file-line-link proof jumps"
-status = "ready-for-dev"
-description = "Builds on Story 3's click targets and the Story 5 spike's recorded transport decision to render the Exact Code notch and proof surfaces: code-proof-pane with focused hunks around the changed lines ({typography.code}, {colors.fresh-soft}/{colors.risk-soft} line washes, file-line-link header — never an unanchored 500-line dump) and file-line-link chips (<file>:<line> mono pills, {rounded.xs}) exposed from EVERY node, edge, hunk header and Plain Why bullet; activating a chip follows the spike's branch — (a) confirmed host file-open transport opens the exact position, or (b) restated v1 acceptance: 1-click copy of <file>:<line> + status-toast confirmation (mandatory fallback in BOTH branches when the transport is unavailable at runtime); chips are keyboard-activatable and wrap via overflow-wrap:anywhere at 320px (zero horizontal scroll); the FR-7 met-when is asserted engine-side in every branch: every payload anchor resolves to a real on-disk line, and the test fails if any node/edge lacks an anchor. Hands off the proof surface to Epic 17's export and Epic 18's Done-when check 3."
-verify = "Run `node --test \"tests/*.test.mjs\"`: the anchor-resolution test fails if any payload file:line misses disk or any node/edge lacks an anchor; static contract asserts chip markup, wrap rule, focusability and both wash tokens; the branch (a) transport call or branch (b) copy+toast path is covered per the recorded spike decision; the fallback toast path is covered when the transport is unavailable."
+status = "done"
+description = "Builds on Story 3's click targets and the Story 5 spike's recorded Branch (b) decision (2026-12-01, PO-signed restatement in epic-change-inspector.md Notes; host feature request filed at host-feature-request-fr7-file-open.md) to render the Exact Code notch and proof surfaces: code-proof-pane with focused hunks around the changed lines ({typography.code}, {colors.fresh-soft}/{colors.risk-soft} line washes, file-line-link header — never an unanchored 500-line dump) and file-line-link chips (<file>:<line> mono pills, {rounded.xs}) exposed from EVERY node, edge, hunk header and Plain Why bullet; activating a chip implements the PO-signed Branch (b) v1 acceptance: 1-click copy of <file>:<line> to clipboard + status-toast confirmation (with graceful toast fallback if clipboard API is unavailable at runtime); chips are keyboard-activatable and wrap via overflow-wrap:anywhere at 320px (zero horizontal scroll); the FR-7 met-when is asserted engine-side: every payload anchor resolves to a real on-disk line, and the test fails if any node/edge lacks an anchor. Hands off the proof surface to Epic 17's export and Epic 18's Done-when check 3."
+verify = "Run `node --test \"tests/*.test.mjs\"`: the anchor-resolution test fails if any payload file:line misses disk or any node/edge lacks an anchor; static contract asserts chip markup, wrap rule, focusability and both wash tokens; Branch (b) 1-click copy of <file>:<line> + status-toast confirmation (and graceful toast fallback when clipboard is unavailable) is covered by unit/panel tests."
 covers = ["R4"]
 after = [3, 5]
 hitl = false

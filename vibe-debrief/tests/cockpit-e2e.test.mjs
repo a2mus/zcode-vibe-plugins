@@ -8,6 +8,9 @@ import { savePersistedState } from "../scripts/debrief-engine.mjs";
 import {
   PANEL_HTML_PATH,
   createTempFixture,
+  createTempGitWorkspace,
+  createTempHome,
+  createTempWorkspace,
   extractInlineScript,
   memoryDirectoryFor,
   readJsonFile,
@@ -73,6 +76,7 @@ function createCockpitE2eHarness({
   const toolCalls = [];
   const pendingRpcPromises = [];
   const canvasDrawOps = [];
+  const copiedTexts = [];
 
   function makeClassList(initial = []) {
     const set = new Set(initial);
@@ -99,7 +103,7 @@ function createCockpitE2eHarness({
 
   function parseRenderedChildren(html) {
     const children = [];
-    const tagRe = /<(g|div|button|input)\s+([^>]*class="[^"]*(?:diagram-node-group|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|chk-verify-box|concept-pill|stage1-drawer|popout-btn|stage1-close)[^"]*"[^>]*)>/gi;
+    const tagRe = /<(g|div|button|input)\s+([^>]*class="[^"]*(?:diagram-node-group|flow-node|flow-edge|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|chk-verify-box|concept-pill|stage1-drawer|popout-btn|stage1-close|file-line-link|code-proof-file|code-proof-hunk|code-proof-line)[^"]*"[^>]*)>/gi;
     for (const m of html.matchAll(tagRe)) {
       const idMatch = m[2].match(/\bid="([^"]+)"/);
       const childId = idMatch ? idMatch[1] : "";
@@ -248,7 +252,13 @@ function createCockpitE2eHarness({
     requestAnimationFrame: () => 1,
     cancelAnimationFrame: () => {},
     performance,
-    navigator: { clipboard: { writeText: async () => {} } },
+    navigator: {
+      clipboard: {
+        writeText: async (text) => {
+          copiedTexts.push(text);
+        }
+      }
+    },
     document: {
       documentElement,
       body,
@@ -348,6 +358,7 @@ function createCockpitE2eHarness({
     outboundMessages,
     toolCalls,
     canvasDrawOps,
+    copiedTexts,
     getActiveElement: () => activeElement,
     dispatchWindowEvent: (event) => sandbox.window.dispatchEvent(event),
     pushToolResult(structuredContent) {
@@ -482,714 +493,786 @@ function runStandaloneExportOffline(html) {
   return { elements, body };
 }
 
-describe("Story 7.5 — End-to-end Cockpit HUD suite (UJ-1..UJ-4 & snapshot compatibility)", () => {
-  it("UJ-1: 10s bug isolation, Action chip ui/message, instant <16ms X-Ray toggle, FlowDiff node inspect & check-row MCP persistence", async () => {
-    const { workspace, home, cleanup } = createTempFixture();
-    workspace.write("src/webhook.mjs", "export function retryWebhook() { return 200; }\n");
-    workspace.write("tests/webhook.test.mjs", "import assert from 'node:assert/strict';\n");
-
-    try {
-      // 1. Agent publishes a bug fix via real stdio MCP server
-      await callRealMcpTool(
-        "vibe_debrief_publish",
-        {
-          responseType: "bug",
-          persona: "vibe-mentor",
-          tldrHeadline: "Fixed webhook retry loop in two files.",
-          realWorldAnalogy: "Like adding a circuit breaker to stop repeated doorbell rings.",
-          verdict: "Solved",
-          waitingOnYou: {
-            state: "action",
-            label: "Verify / Run",
-            prompt: "Run the webhook retry test to confirm.",
-            allowInlineReply: false,
-            chips: [
-              {
-                id: "chip-run-webhook",
-                key: "1",
-                label: "Run webhook retry test",
-                messagePrompt: "Run `node --test tests/webhook.test.mjs` and report the result."
-              }
-            ]
-          },
-          xray: {
-            plain: {
-              headline: "Fixed webhook retry loop in two files.",
-              summaryBullets: ["Stopped the retry loop after 3 attempts."]
-            },
-            tech: {
-              headline: "Guarded retryWebhook() in src/webhook.mjs (exit 0).",
-              summaryBullets: ["Added maxRetries <= 3 guard in retryWebhook()."],
-              symbols: ["retryWebhook()"],
-              paths: ["src/webhook.mjs"],
-              commands: ["node --test tests/webhook.test.mjs"],
-              exitCodes: [0],
-              proofLines: ["node --test tests/webhook.test.mjs -> exit 0"]
-            }
-          },
-          diagram: {
-            grammar: "flow-diff",
-            title: "Webhook Retry Guard",
-            nodes: [
-              {
-                id: "n1",
-                label: "Webhook",
-                sublabel: "Incoming 500",
-                role: "API",
-                file: "src/webhook.mjs",
-                risk: "high",
-                status: "active"
-              },
-              {
-                id: "n2",
-                label: "Retry Test",
-                sublabel: "Passes",
-                role: "Test",
-                file: "tests/webhook.test.mjs",
-                risk: "low",
-                status: "done"
-              }
-            ],
-            edges: [{ from: "n1", to: "n2", stepNumber: 1, label: "Guards", risk: "low", animated: true }]
-          },
-          bugReport: {
-            cause: "Retries ran without an attempt cap.",
-            plan: "Cap retries at three in retryWebhook.",
-            succeeded: "yes",
-            successSummary: "Webhook returns 200 on recovery.",
-            consequences: "Prevents duplicate delivery storms."
-          },
-          proofClaims: [
-            {
-              claim: "Retry guard passes.",
-              evidence: "node --test tests/webhook.test.mjs",
-              status: "verified"
-            }
-          ],
-          uncertaintyAudit: [
-            {
-              area: "Timeout jitter",
-              reason: "Backoff jitter was mocked in unit tests.",
-              riskLevel: "medium"
-            }
-          ],
-          verificationChecklist: [
-            {
-              id: "chk-uj1-1",
-              text: "Verify retryWebhook stops after 3 attempts",
-              source: "CLI",
-              risk: "low",
-              checked: false
-            }
-          ],
-          touchedFiles: ["src/webhook.mjs", "tests/webhook.test.mjs"]
-        },
-        { workspace, home }
-      );
-
-      // 2. Mount real panel.html connected to real MCP server
-      const env = createCockpitE2eHarness({ workspace, home });
-      await env.settle();
-
-      assert.equal(env.elements.get("radarVerdictPill").textContent, "Solved");
-      assert.equal(env.elements.get("diagramSvg").getAttribute("data-grammar"), "flow-diff");
-      assert.equal(env.elements.get("waitingBadgeText").textContent, "Verify / Run");
-
-      // 3. X-Ray Plain <-> Tech instant toggle (< 16ms, zero RPCs)
-      const callsBeforeXray = env.toolCalls.length;
-      const t0 = performance.now();
-      env.elements.get("btnXrayToggle").dispatchEvent({ type: "click" });
-      const elapsedMs = performance.now() - t0;
-      assert.ok(elapsedMs < 16, `X-Ray toggle took ${elapsedMs.toFixed(2)}ms (must be < 16ms)`);
-      assert.equal(env.toolCalls.length, callsBeforeXray, "X-Ray toggle must trigger zero RPCs");
-      assert.equal(env.elements.get("appShell").getAttribute("data-xray-mode"), "tech");
-      assert.match(env.elements.get("tldrHeadline").innerHTML, /retryWebhook\(\)/);
-
-      // 4. Keyboard node inspection & toggle-off on FlowDiff SVG node
-      const nodes = env.elements.get("diagramSvg").querySelectorAll(".diagram-node-group");
-      assert.equal(nodes.length, 2);
-      nodes[0].dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-      assert.match(env.elements.get("nodeInspectorBar").innerHTML, /src\/webhook\.mjs/);
-      nodes[0].dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-      assert.equal(env.elements.get("nodeInspectorBar").innerHTML.includes("Click or press Enter on any diagram node"), true);
-
-      // 5. Waiting On You action-chip dispatches ui/message + marks selected
-      const chip = env.elements.get("waitingChipsRow").querySelectorAll(".action-chip")[0];
-      assert.ok(chip, "Action chip must be rendered");
-      chip.dispatchEvent({ type: "click" });
-      await env.settle();
-      const actionMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-      assert.ok(actionMsg, "Action chip click must dispatch ui/message");
-      assert.match(actionMsg.params.content[0].text, /tests\/webhook\.test\.mjs/);
-      assert.ok(env.elements.get("toastBanner").classList.contains("toast-ok"));
-
-      // 6. Check-row toggle persists via real MCP vibe_debrief_toggle_check to disk
-      const chkBox = env.elements.get("bugOversightBlock").querySelectorAll(".chk-verify-box")[0];
-      assert.ok(chkBox, "Verification checkbox must be rendered");
-      chkBox.checked = true;
-      chkBox.dispatchEvent({ type: "change" });
-      await env.settle();
-
-      const persisted = readJsonFile(workspace.statePath);
-      const savedChk = persisted.currentDebrief.verificationChecklist.find((c) => c.id === "chk-uj1-1");
-      assert.equal(savedChk?.checked, true, "vibe_debrief_toggle_check must persist checked=true on disk");
-    } finally {
-      cleanup();
-    }
-  });
-
-  it("UJ-2: Multi-intent Choice + Stage 1 <100ms drawer + Stage 2 installed ui/message & missing-plugin HTML fallback + tool-result survival + Minimal/Visual tour", async () => {
-    const { workspace, home, cleanup } = createTempFixture();
-    // Install ONLY `visualize`; `vectorcraft` remains uninstalled so we test both branches end-to-end.
-    home.write(
-      ".zcode/cli/plugins/installed_plugins.json",
-      JSON.stringify({
-        plugins: [
-          { name: "visualize", version: "0.1.2", enabled: true }
-        ]
-      })
-    );
-
-    try {
-      // 1. Publish hybrid multi-intent debrief with Sequence diagram, Choice, and 2 Concepts
-      await callRealMcpTool(
-        "vibe_debrief_publish",
-        {
-          responseType: "implementation",
-          persona: "visual-mapper",
-          tldrHeadline: "Added streaming cache boundary with two options.",
-          realWorldAnalogy: "Like a live radio feed paired with a rain barrel.",
-          verdict: "Built",
-          waitingOnYou: {
-            state: "choice",
-            label: "Pick a Choice",
-            prompt: "Select cache strategy A or B.",
-            chips: []
-          },
-          choices: [
-            {
-              id: "opt-a",
-              key: "A",
-              title: "Sliding window cache",
-              summary: "Simple fixed memory footprint.",
-              speedScore: 4,
-              safetyScore: 3,
-              messagePrompt: "Proceed with Option A: Sliding window cache."
-            },
-            {
-              id: "opt-b",
-              key: "B",
-              title: "Token bucket limiter",
-              summary: "Smooth burst control.",
-              speedScore: 3,
-              safetyScore: 5,
-              messagePrompt: "Proceed with Option B: Token bucket limiter."
-            }
-          ],
-          diagram: {
-            grammar: "sequence",
-            title: "SSE Cache Flow",
-            nodes: [
-              { id: "n1", label: "Client", role: "View", risk: "low", status: "done" },
-              { id: "n2", label: "SSE", role: "API", risk: "medium", status: "active" },
-              { id: "n3", label: "Cache", role: "State", risk: "low", status: "done" }
-            ],
-            edges: [
-              { from: "n1", to: "n2", stepNumber: 1, label: "Subscribe", risk: "low" },
-              { from: "n2", to: "n3", stepNumber: 2, label: "Read", risk: "low" }
-            ]
-          },
-          concepts: [
-            {
-              slug: "sse-stream",
-              label: "SSE Stream",
-              techSymbol: "EventSource",
-              targetPlugin: "visualize",
-              stage1: {
-                definition: "Server pushes updates over one open HTTP stream.",
-                analogy: "Like tuning into a live radio station.",
-                microVisualSpec: { type: "loop-3node", nodes: ["Client", "Stream", "Chunk"] }
-              },
-              stage2: {
-                howItWorks: "Client connects once via EventSource; server writes text/event-stream frames.",
-                keyTradeOff: "One-way only, but far simpler than WebSockets.",
-                inYourCodebase: "Handled by the SSE route and EventSource listener."
-              },
-              stage2Prompt: "Create an interactive SSE stream simulation."
-            },
-            {
-              slug: "token-bucket",
-              label: "Token Bucket",
-              techSymbol: "RateLimiter",
-              targetPlugin: "vectorcraft",
-              stage1: {
-                definition: "Refills request tokens at a steady rate.",
-                analogy: "Like an arcade coin jar that fills every second.",
-                microVisualSpec: { type: "pipeline-3node", nodes: ["Refill", "Bucket", "Gate"] }
-              },
-              stage2: {
-                howItWorks: "Each incoming request consumes a token; empty buckets return 429.",
-                keyTradeOff: "Allows short bursts while enforcing average throughput.",
-                inYourCodebase: "Applied before opening new SSE client streams."
-              },
-              stage2Prompt: "Draw a clean vector schematic of the token bucket."
-            }
-          ],
-          implementationReport: {
-            objective: "Support live SSE updates safely.",
-            planAndWhy: "Combine EventSource streaming with a rate-limit boundary.",
-            result: "Hybrid stream and limiter flow ready.",
-            consequences: "Requires choosing cache strategy A or B."
-          }
-        },
-        { workspace, home }
-      );
-
-      // Enable pushToolResultAfterExport to simulate ZCode host pushing ui/notifications/tool-result
-      // immediately after vibe_debrief_export_html returns (high-risk check AD-10/AD-17).
-      const env = createCockpitE2eHarness({
-        workspace,
-        home,
-        pushToolResultAfterExport: true
-      });
-      await env.settle();
-
-      // Verify Choice dispatch
-      const choiceBtn = env.elements.get("choiceGrid").querySelectorAll(".choice-item")[0];
-      assert.ok(choiceBtn, "Choice grid item must render");
-      choiceBtn.dispatchEvent({ type: "click" });
-      await env.settle();
-      const choiceMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-      assert.match(choiceMsg.params.content[0].text, /Option A/);
-
-      // Stage 1: click `SSE Stream` pill -> opens inline in < 100ms with zero RPCs
-      const pills = env.elements.get("microBlockConcepts").querySelectorAll(".concept-pill");
-      assert.equal(pills.length, 2);
-      const callsBeforeStage1 = env.toolCalls.length;
-      const t0 = performance.now();
-      pills[0].dispatchEvent({ type: "click" });
-      const stage1Ms = performance.now() - t0;
-      assert.ok(stage1Ms < 100, `Stage 1 drawer took ${stage1Ms.toFixed(2)}ms (must be < 100ms)`);
-      assert.equal(env.toolCalls.length, callsBeforeStage1, "Stage 1 open must make zero RPCs");
-      assert.ok(env.elements.get("microBlockConcepts").innerHTML.includes("stage1MicroSvg"));
-
-      // Stage 2 (Installed plugin `visualize`): dispatches structured ui/message + toast-ok
-      env.elements.get("btnOpenStage2").dispatchEvent({ type: "click" });
-      await env.settle();
-      const stage2InstalledMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-      assert.match(stage2InstalledMsg.params.content[0].text, /sse-stream/);
-      assert.match(stage2InstalledMsg.params.content[0].text, /diagramSpec/);
-      assert.ok(env.elements.get("toastBanner").classList.contains("toast-ok"));
-
-      // Stage 2 (Missing plugin `vectorcraft`): triggers real MCP vibe_debrief_export_html,
-      // writes Stage 2 3-column HTML to disk, survives immediate tool-result push, keeps missing-banner visible
-      pills[1].dispatchEvent({ type: "click" });
-      env.elements.get("btnOpenStage2").dispatchEvent({ type: "click" });
-      await env.settle();
-
-      const exportCall = env.toolCalls.find(
-        (c) => c.name === "vibe_debrief_export_html" && c.arguments?.targetPlugin === "vectorcraft"
-      );
-      assert.ok(exportCall, "Missing plugin must invoke vibe_debrief_export_html");
-      assert.equal(exportCall.arguments.conceptSlug, "token-bucket");
-
-      const banner = env.elements.get("missingPluginBanner");
-      assert.equal(banner.style.display, "flex", "missing-banner must stay visible after tool-result push");
-      assert.ok(banner.classList.contains("visible"));
-      const artifactHref = env.elements.get("missingArtifactLink").getAttribute("href");
-      assert.ok(artifactHref && existsSync(artifactHref), `Exported HTML must exist on disk at ${artifactHref}`);
-
-      const exportedHtml = readFileSync(artifactHref, "utf8");
-      assert.match(exportedHtml, /stage2-popout/);
-      assert.match(exportedHtml, /How It Works/);
-      assert.match(exportedHtml, /Key Trade-off/);
-      assert.match(exportedHtml, /In Your Codebase/);
-      assert.match(exportedHtml, /Install vectorcraft/);
-      assert.equal(/\beval\(|new Function\s*\(/.test(exportedHtml), false);
-
-      // Run exported HTML offline in vm to verify zero runtime failures
-      const offline = runStandaloneExportOffline(exportedHtml);
-      assert.ok(offline.elements.get("stage2Grid") || exportedHtml.includes("stage2-deep-card"));
-
-      // Install CTA dispatches 1-click ui/message
-      env.elements.get("btnInstallMissingPlugin").dispatchEvent({ type: "click" });
-      await env.settle();
-      const installMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-      assert.match(installMsg.params.content[0].text, /Install Plugin/);
-      assert.match(installMsg.params.content[0].text, /vectorcraft/);
-
-      // Tiny-turn Minimal Mode + Anytime Visual Generate Quick Tour
-      await callRealMcpTool(
-        "vibe_debrief_publish",
-        {
-          responseType: "implementation",
-          tldrHeadline: "Trimmed trailing space in README.",
-          realWorldAnalogy: "Like wiping a smudge off glass.",
-          minimalMode: true,
-          waitingOnYou: { state: "none", label: "All Clear", prompt: "Done.", chips: [] },
-          implementationReport: {
-            objective: "Format README.",
-            planAndWhy: "Remove extra whitespace.",
-            result: "Clean file.",
-            consequences: "No code impact."
-          }
-        },
-        { workspace, home }
-      );
-      const minEnv = createCockpitE2eHarness({ workspace, home });
-      await minEnv.settle();
-      assert.equal(minEnv.elements.get("minimalStrip").style.display, "flex");
-      minEnv.elements.get("btnMinimalExpand").dispatchEvent({ type: "click" });
-      assert.notEqual(minEnv.elements.get("radarCard").style.display, "none");
-
-      // Switch to Visual tab on minimal turn -> Anytime Visual offers Generate Quick Tour via real MCP
-      minEnv.elements.get("tabBtnVisual").dispatchEvent({ type: "click" });
-      assert.equal(minEnv.elements.get("visualEmptyPrompt").style.display, "flex");
-      minEnv.elements.get("btnGenerateQuickTour").dispatchEvent({ type: "click" });
-      await minEnv.settle();
-      assert.ok(
-        minEnv.toolCalls.some((c) => c.name === "vibe_debrief_generate_explainer"),
-        "Generate Quick Tour must call real MCP vibe_debrief_generate_explainer"
-      );
-      assert.equal(minEnv.elements.get("explainerStageWrap").style.display, "block");
-    } finally {
-      cleanup();
-    }
-  });
-
-  it("UJ-3: Cost-aware Clarification via dynamic model discovery (non-Argon) after low-confidence Stop hook & Reply inline box", async () => {
-    const { workspace, home, cleanup } = createTempFixture({
-      home: {
-        providerConfig: {
-          config: {
-            providerConfigRules: {
-              providerRules: [
-                {
-                  providerId: "anthropic",
-                  providerName: "Anthropic",
-                  enabled: true,
-                  config: {
-                    access: { type: "api-key", apiKey: "sk-ant-test" },
-                    modelOrder: ["claude-opus-4-5", "claude-haiku-4-5"]
-                  }
-                },
-                {
-                  providerId: "openai",
-                  providerName: "OpenAI",
-                  enabled: true,
-                  config: {
-                    access: { type: "api-key", apiKey: "sk-openai-test" },
-                    modelOrder: ["gpt-5", "gpt-5-nano"]
-                  }
-                }
-              ]
-            }
-          }
-        }
-      }
+describe("Story 13.1 — End-to-end Calm HUD shell <-> real MCP server suite", () => {
+  it("completes ui/initialize handshake, renders repo pill & live freshness pulse, and re-derives on click", async () => {
+    const workspace = createTempGitWorkspace({
+      files: { "src/index.mjs": "export const ready = true;\n" }
     });
+    const home = createTempHome();
+    const cleanup = () => {
+      workspace.cleanup();
+      home.cleanup();
+    };
 
     try {
-      // 1. Simulate failed command in post-tool and unstructured error reply in Stop hook
-      const promptRes = await runHookRunner(
-        "user-prompt",
-        { prompt: "Why did the migration fail?" },
-        { cwd: workspace.root, env: mcpEnv(workspace, home) }
-      );
-      assert.equal(promptRes.exitCode, 0);
-
-      const bashRes = await runHookRunner(
+      await runHookRunner(
         "post-tool",
-        { tool_name: "Bash", tool_response: { stderr: "Error: migration failed on column X" } },
+        { tool_name: "Edit", tool_input: { file_path: "src/index.mjs" } },
         { cwd: workspace.root, env: mcpEnv(workspace, home) }
       );
-      assert.equal(bashRes.exitCode, 0);
-
-      const stopRes = await runHookRunner(
-        "stop",
-        {
-          last_assistant_message:
-            "Well there could be several things going on in the schema migration table and maybe a lock or column mismatch occurred."
-        },
-        { cwd: workspace.root, env: mcpEnv(workspace, home) }
-      );
-      assert.equal(stopRes.exitCode, 0);
-
-      const stateOnDisk = readJsonFile(workspace.statePath);
-      assert.ok(stateOnDisk.currentDebrief.heuristicConfidence < 0.55);
-
-      // 2. Mount panel: unclear-box renders with raw quote + cheapest non-Argon model
-      const env = createCockpitE2eHarness({ workspace, home });
-      await env.settle();
-
-      assert.equal(env.elements.get("microBlockUnclear").style.display, "flex");
-      assert.ok(env.elements.get("unclearRawQuote").textContent.length > 0);
-      assert.ok(env.elements.get("unclearRawQuote").textContent.length <= 280);
-
-      // Toggle Show Raw Reply
-      env.elements.get("btnShowRawReply").dispatchEvent({ type: "click" });
-      assert.equal(env.elements.get("unclearRawReplyBox").style.display, "block");
-      assert.equal(env.elements.get("btnShowRawReply").getAttribute("aria-expanded"), "true");
-
-      // Click Clarify -> dispatches [Vibe Debrief — Clarify] with discovered cheap model (not hardcoded Argon)
-      env.elements.get("btnClarifyFast").dispatchEvent({ type: "click" });
-      await env.settle();
-      const clarifyMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-      assert.ok(clarifyMsg, "Clarify must dispatch ui/message");
-      const clarifyText = clarifyMsg.params.content[0].text;
-      assert.match(clarifyText, /^\[Vibe Debrief — Clarify\]/);
-      assert.match(clarifyText, /gpt-5-nano|claude-haiku-4-5/);
-      assert.equal(clarifyText.includes("gemini-4-argon"), false, "Must never hardcode Argon when another cheapest model is configured");
-
-      // 3. Refreshed turn returns with Waiting On You: Reply (inline-reply-box)
-      const clarified = await callRealMcpTool(
-        "vibe_debrief_publish",
-        {
-          responseType: "bug",
-          tldrHeadline: "Migration needs explicit column default.",
-          realWorldAnalogy: "Like adding a fallback seat before boarding.",
-          heuristicConfidence: 0.92,
-          waitingOnYou: {
-            state: "reply",
-            label: "Answer Question",
-            prompt: "Should the default value be 0 or null?",
-            allowInlineReply: true,
-            chips: []
-          },
-          bugReport: {
-            cause: "Column X lacked a default.",
-            plan: "Add default 0 or null.",
-            succeeded: "partial",
-            successSummary: "Awaiting user choice.",
-            consequences: "Safe once default is chosen."
-          }
-        },
-        { workspace, home }
-      );
-      env.pushToolResult(clarified.structuredContent);
-      await env.settle();
-
-      assert.equal(env.elements.get("inlineReplyBox").style.display, "flex");
-      const input = env.elements.get("inlineReplyInput");
-      input.value = "Use default 0";
-      env.elements.get("btnSendInlineReply").dispatchEvent({ type: "click" });
-      await env.settle();
-      const replyMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-      assert.match(replyMsg.params.content[0].text, /Use default 0/);
-      assert.equal(input.value, "");
-    } finally {
-      cleanup();
-    }
-  });
-
-  it("UJ-4: Promotes audit item to MEMORY.md via real MCP confirm_lesson & displays in Memory & History", async () => {
-    const { workspace, home, cleanup } = createTempFixture();
-
-    try {
       await callRealMcpTool(
         "vibe_debrief_publish",
         {
           responseType: "implementation",
-          tldrHeadline: "Added atomic temp-rename state persistence.",
-          realWorldAnalogy: "Like writing on a fresh sheet before swapping it in.",
-          uncertaintyAudit: [
-            {
-              area: "Windows rename lock",
-              reason: "Missing atomic write temp-rename retry on EPERM.",
-              riskLevel: "high"
-            }
-          ],
-          implementationReport: {
-            objective: "Protect state writes.",
-            planAndWhy: "Write sibling .tmp then renameSync.",
-            result: "Atomic writes succeed.",
-            consequences: "Prevents partial JSON corruption."
+          tldrHeadline: "Initialized Calm HUD workspace.",
+          touchedFiles: [{ path: "src/index.mjs", shortName: "index.mjs", role: "Core", risk: "low" }],
+          diagram: {
+            diagramType: "architecture",
+            title: "Workspace",
+            nodes: [{ id: "n1", label: "index.mjs", role: "Core", risk: "low", status: "done" }],
+            edges: []
           }
         },
         { workspace, home }
       );
 
-      const env = createCockpitE2eHarness({ workspace, home });
-      await env.settle();
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel.settle();
 
-      // Promote audit-row -> prefill lesson-form -> add How to apply -> Confirm & Save
-      const promoteBtn = env.elements.get("implOversightBlock").querySelectorAll(".btn-promote-audit")[0];
-      assert.ok(promoteBtn, "Audit promote button must render");
-      promoteBtn.dispatchEvent({ type: "click" });
+      const repoPill = panel.elements.get("panelRepoPill");
+      assert.equal(repoPill.style.display, "inline-block");
+      assert.ok(repoPill.textContent.length > 0, "repo pill must show project name");
+      assert.equal(repoPill.getAttribute("title"), repoPill.textContent);
 
-      assert.equal(env.elements.get("customLessonForm").style.display, "block");
-      assert.match(env.elements.get("customLessonTitle").value, /Windows rename lock/);
-      env.elements.get("customLessonHow").value = "Always write to sibling .tmp and retry EPERM on Windows.";
-      env.elements.get("btnSaveCustomLesson").dispatchEvent({ type: "click" });
-      await env.settle();
+      const pulse = panel.elements.get("freshnessPulse");
+      assert.equal(pulse.style.display, "inline-flex");
+      assert.equal(pulse.classList.contains("is-live"), true);
 
-      const memDir = memoryDirectoryFor(home, workspace.root);
-      const memoryIndexPath = join(memDir, "MEMORY.md");
-      assert.equal(existsSync(memoryIndexPath), true, "MEMORY.md must be written under ZCODE_HOME_DIR");
-      const indexText = readFileSync(memoryIndexPath, "utf8");
-      assert.match(indexText, /Windows rename lock/i);
+      // Edit file on disk and click pulse -> real MCP get_state({ refresh: true }) flips to stale
+      workspace.write("src/index.mjs", "export const ready = false;\n");
+      pulse.dispatchEvent({ type: "click" });
+      await panel.settle();
 
-      // Switch to Memory & History tab and verify bank + MEMORY.md preview + history snapshot replay
-      env.elements.get("tabBtnMemory").dispatchEvent({ type: "click" });
-      assert.match(env.elements.get("confirmedTotalPill").textContent, /^1 saved/);
-      assert.match(env.elements.get("memoryIndexPreviewBox").textContent, /Windows rename lock/i);
-      assert.ok(env.elements.get("confirmedLessonsBankList").innerHTML.includes("Double-check Windows rename lock"));
-
-      const histItems = env.elements.get("historyListContainer").querySelectorAll(".history-item");
-      assert.ok(histItems.length >= 1, "History snapshot list must contain the turn");
-      histItems[0].dispatchEvent({ type: "click" });
-      assert.equal(env.elements.get("tab-hud").style.display, "block");
-      assert.equal(env.elements.get("historySnapshotBanner").style.display, "flex");
-      env.elements.get("btnReturnLatest").dispatchEvent({ type: "click" });
-      assert.equal(env.elements.get("historySnapshotBanner").style.display, "none");
+      assert.equal(pulse.classList.contains("is-stale"), true);
+      assert.equal(panel.elements.get("pulseLabel").textContent, "Edited on disk");
     } finally {
       cleanup();
     }
   });
 
-  it("Backward-compatibility: upgrades authentic v0.2.0 and v0.3.0 state snapshots end-to-end across MCP, Panel HUD, History & Export", async () => {
-    for (const [label, seedState] of [
-      [
-        "v0.2.0",
-        {
-          projectName: "legacy-v020-app",
-          activePersona: "vibe-mentor",
-          ste100Enabled: true,
-          turnCount: 3,
-          currentDebrief: {
-            id: "v020-current",
-            createdAt: "2026-10-01T10:00:00.000Z",
-            responseType: "bug",
-            tldrHeadline: "Fixed null token crash.",
-            realWorldAnalogy: "Like checking your ticket before boarding.",
-            diagram: {
-              diagramType: "cause-effect",
-              title: "Auth Guard",
-              nodes: [
-                { id: "n1", label: "Login", role: "UI", risk: "low", status: "done" },
-                { id: "n2", label: "Token", role: "Auth", risk: "high", status: "active" }
-              ],
-              edges: [{ from: "n1", to: "n2", stepNumber: 1, label: "Validates", risk: "medium" }]
-            },
-            bugReport: {
-              cause: "Token was null.",
-              plan: "Guard null token.",
-              succeeded: "yes",
-              successSummary: "Login succeeds.",
-              consequences: "Safe auth check."
-            },
-            touchedFiles: ["src/auth.mjs"]
-          },
-          history: [
-            {
-              id: "v020-prev",
-              createdAt: "2026-10-01T09:00:00.000Z",
-              responseType: "implementation",
-              tldrHeadline: "Created initial auth module.",
-              implementationReport: {
-                objective: "Create auth.",
-                planAndWhy: "Modular file.",
-                result: "Auth file added.",
-                consequences: "Ready for guard."
-              }
-            }
-          ]
+  it("persists Language selection via real MCP savePersistedState and round-trips on reopen", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+
+    try {
+      const panel1 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel1.settle();
+
+      const langSel1 = panel1.elements.get("gearLanguageSelect");
+      assert.equal(langSel1.value, "en");
+
+      langSel1.value = "fr";
+      langSel1.dispatchEvent({ type: "change" });
+      await panel1.settle();
+
+      assert.equal(panel1.elements.get("toastBanner").classList.contains("toast-ok"), true);
+      const persisted = readJsonFile(workspace.statePath);
+      assert.equal(persisted.language, "fr");
+
+      // Reopen a fresh panel against the same workspace
+      const panel2 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel2.settle();
+
+      assert.equal(panel2.elements.get("gearLanguageSelect").value, "fr");
+      // Static UI chrome stays English-only in v1 (Epic Decision 2026-11-29)
+      assert.match(PANEL_HTML, /<span class="brand-title" id="panelTitle">VibeCompass<\/span>/);
+      assert.match(PANEL_HTML, /id="btnExpandCanvas"[^>]*>\s*Expand Canvas ↗/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("persists Theme preference via real MCP savePersistedState and overrides host theme on reopen", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+
+    try {
+      const panel1 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel1.settle();
+      assert.equal(panel1.documentElement.getAttribute("data-theme"), "dark");
+
+      const themeSel1 = panel1.elements.get("gearThemeSelect");
+      themeSel1.value = "light";
+      themeSel1.dispatchEvent({ type: "change" });
+      await panel1.settle();
+
+      assert.equal(panel1.documentElement.getAttribute("data-theme"), "light");
+      assert.equal(panel1.body.classList.contains("theme-light"), true);
+      assert.equal(readJsonFile(workspace.statePath).themePreference, "light");
+
+      // Reopen with host sending "dark" -> persisted "light" wins
+      const panel2 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel2.settle();
+      assert.equal(panel2.documentElement.getAttribute("data-theme"), "light");
+      assert.equal(panel2.body.classList.contains("theme-light"), true);
+      assert.equal(panel2.elements.get("gearThemeSelect").value, "light");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps Export Offline HTML inert with zero MCP export calls", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+
+    try {
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel.settle();
+
+      const callsBefore = panel.toolCalls.length;
+      const exportBtn = panel.elements.get("gearExportHtmlBtn");
+      exportBtn.dispatchEvent({ type: "click" });
+      await panel.settle();
+
+      const exportCalls = panel.toolCalls
+        .slice(callsBefore)
+        .filter((c) => c.name === "vibe_debrief_export_html");
+      assert.equal(exportCalls.length, 0);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("Backward-compatibility: loads authentic v0.2.0 and v0.3.0 state snapshots cleanly in Calm HUD", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+
+    try {
+      savePersistedState(workspace.root, {
+        projectName: "legacy-snapshot-app",
+        activePersona: "indie-founder",
+        language: "es",
+        ste100Enabled: true,
+        confirmedLessons: [],
+        history: [],
+        currentDebrief: {
+          id: "v020-turn",
+          createdAt: "2026-10-01T10:00:00.000Z",
+          responseType: "bug",
+          tldrHeadline: "Legacy v0.2.0 bug fix.",
+          touchedFiles: ["src/legacy.js"]
         }
-      ],
-      [
-        "v0.3.0",
-        {
-          projectName: "legacy-v030-app",
-          activePersona: "visual-mapper",
-          ste100Enabled: true,
-          turnCount: 5,
-          confirmedLessons: [
-            {
-              id: "l-030",
-              slug: "guard-null-tokens",
-              title: "Guard null tokens",
-              summary: "Always validate token presence early.",
-              memoryType: "feedback",
-              confirmed: true
-            }
-          ],
-          currentDebrief: {
-            id: "v030-current",
-            createdAt: "2026-11-10T12:00:00.000Z",
-            responseType: "implementation",
-            tldrHeadline: "Added theme parity across exports.",
-            realWorldAnalogy: "Like matching day and night cockpit dials.",
-            diagram: {
-              diagramType: "architecture",
-              title: "Theme Parity",
-              nodes: [
-                { id: "n1", label: "Tokens", role: "CSS", risk: "low", status: "done" },
-                { id: "n2", label: "Export", role: "HTML", risk: "low", status: "done" }
-              ],
-              edges: [{ from: "n1", to: "n2", stepNumber: 1, label: "Styles", risk: "low" }]
-            },
-            implementationReport: {
-              objective: "Support light theme.",
-              planAndWhy: "Share CSS variables.",
-              result: "Parity complete.",
-              consequences: "Readable in daylight."
-            },
-            proofClaims: [{ claim: "Theme tests pass", evidence: "node --test", status: "verified" }],
-            verificationChecklist: [{ id: "chk-030", text: "Check daylight contrast", source: "UI", risk: "low", checked: true }],
-            ste100Metrics: { score: 92, readTimeSec: 18, grade: "STE-80" },
-            explainerScenes: []
-          },
-          history: []
-        }
-      ]
-    ]) {
-      const { workspace, home, cleanup } = createTempFixture();
-      try {
-        savePersistedState(workspace.root, seedState);
+      });
 
-        // Load via real MCP and mount into panel
-        const env = createCockpitE2eHarness({ workspace, home });
-        await env.settle();
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel.settle();
 
-        assert.equal(
-          env.elements.get("panelWorkspace").textContent,
-          `· ${seedState.projectName}`,
-          `${label} project name must render`
-        );
-        assert.ok(env.elements.get("radarVerdictPill").textContent.length > 0, `${label} must synthesize OQ-5 verdict`);
-        const grammar = env.elements.get("diagramSvg").getAttribute("data-grammar");
-        assert.ok(
-          ["sequence", "flow-diff", "subway-map", "before-after", "decision-tree"].includes(grammar),
-          `${label} legacy diagramType must map to a valid 5-grammar value (got ${grammar})`
-        );
-
-        // Verify Gear -> Export HTML works cleanly on upgraded snapshot
-        env.elements.get("gearExportHtmlBtn").dispatchEvent({ type: "click" });
-        await env.settle();
-        const exportCall = env.toolCalls.find((c) => c.name === "vibe_debrief_export_html");
-        assert.ok(exportCall, `${label} Gear Export HTML must call MCP export_html`);
-        const artifactsDir = workspace.path(".zcode", "vibe-debrief-artifacts");
-        const artifactFiles = readdirSync(artifactsDir).filter((f) => f.endsWith(".html"));
-        assert.equal(artifactFiles.length, 1, `${label} must write one exported HTML file`);
-        const exportedHtml = readFileSync(join(artifactsDir, artifactFiles[0]), "utf8");
-        runStandaloneExportOffline(exportedHtml);
-        assert.ok(
-          env.elements.get("toastBanner").classList.contains("toast-ok"),
-          `${label} HTML export must succeed with toast-ok`
-        );
-
-        if (seedState.history.length > 0) {
-          env.elements.get("tabBtnMemory").dispatchEvent({ type: "click" });
-          const histItems = env.elements.get("historyListContainer").querySelectorAll(".history-item");
-          assert.ok(histItems.length >= 1, `${label} history item must render`);
-          histItems[0].dispatchEvent({ type: "click" });
-          assert.equal(env.elements.get("historySnapshotBanner").style.display, "flex");
-          env.elements.get("btnReturnLatest").dispatchEvent({ type: "click" });
-          assert.equal(env.elements.get("historySnapshotBanner").style.display, "none");
-        }
-      } finally {
-        cleanup();
-      }
+      assert.equal(panel.elements.get("panelRepoPill").textContent, "legacy-snapshot-app");
+      assert.equal(panel.elements.get("gearLanguageSelect").value, "es");
+      assert.equal(panel.elements.get("bugStoryboardSection"), undefined);
+      assert.equal(panel.elements.get("activePersonaPill"), undefined);
+    } finally {
+      cleanup();
     }
   });
 });
+
+describe("Story 13.2 — Day-1 Repo Overview E2E <-> real MCP server", () => {
+  it("opens fresh-install Day-1 overview on a real temp git repo with zero config writes and working 3-action stubs", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-day1-git-",
+      files: {
+        "README.md": "# Orbit CLI\n\nA fast local task runner for Node scripts.\n",
+        "package.json": JSON.stringify({ name: "orbit-cli", main: "src/index.mjs" }),
+        "src/index.mjs": "export function main() { return 0; }\n"
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-day1-home-" });
+
+    try {
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel.settle();
+
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false, "Day-1 open must write zero files under .zcode/");
+      assert.ok(panel.elements.get("overviewRepoName").textContent.length > 0);
+      assert.match(panel.elements.get("overviewAnchor").textContent, /^.+ · [0-9a-f]{7}$/);
+      assert.match(panel.elements.get("overviewSummary").textContent, /task runner/i);
+      assert.equal(panel.elements.get("freshnessPulse").classList.contains("is-live"), true);
+      assert.equal(panel.elements.get("resumeRecapSlot").style.display, "none");
+
+      // Activate first action -> live change-inspector opens with real HEAD commit payload; Back returns to overview
+      panel.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      assert.equal(panel.elements.get("changeInspectorView").style.display, "flex");
+      assert.equal(panel.elements.get("focalStubView").style.display, "none");
+      assert.match(panel.elements.get("inspectorBadgeLabel").textContent, /^HEAD commit [0-9a-f]{7}$/);
+      assert.equal(panel.elements.get("inspectorFreshnessPulse").classList.contains("is-live"), true);
+      assert.equal(panel.elements.get("zoomNotchPlainWhy").getAttribute("aria-checked"), "true");
+      panel.elements.get("btnInspectorBack").dispatchEvent({ type: "click" });
+      assert.equal(panel.elements.get("changeInspectorView").style.display, "none");
+      assert.equal(panel.elements.get("day1OverviewView").style.display, "flex");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+
+  it("opens Day-1 overview on a git-less temp workspace with mtime fallback and all 3 actions active", async () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-e2e-day1-nogit-",
+      files: {
+        "README.md": "# Local Scratchpad\n\nPlain local scripts without git.\n",
+        "src/app.js": "export const ok = true;\n",
+        "src/utils.js": "export const add = (a, b) => a + b;\n"
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-day1-nogit-home-" });
+
+    try {
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "light" });
+      await panel.settle();
+
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false, "git-less Day-1 open must write zero files under .zcode/");
+      assert.match(panel.elements.get("overviewAnchor").textContent, /Local folder/i);
+      assert.match(panel.elements.get("overviewSummary").textContent, /Plain local scripts/i);
+      for (const id of ["actionExplainChanges", "actionLearnConcepts", "actionExplainThis"]) {
+        assert.equal(panel.elements.get(id).disabled, false);
+      }
+
+      panel.elements.get("actionExplainThis").dispatchEvent({ type: "click" });
+      assert.equal(panel.elements.get("focalStubView").style.display, "flex");
+      assert.equal(panel.elements.get("focalStubTitle").textContent, "Explain this");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+});
+
+describe("Story 13.3 — Cold-Start resumeRecap in #resumeRecapSlot E2E <-> real MCP server", () => {
+  it("renders dated gap commits inside #resumeRecapSlot after session-start and hides on second read after inspect", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-rhythm-cold-",
+      files: { "README.md": "# E2E Cold Start\n" }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-rhythm-cold-home-" });
+
+    try {
+      const commitAt = (rel, content, subject, isoDate) => {
+        workspace.write(rel, content);
+        assert.equal(workspace.git(["add", "-A"]).status, 0);
+        assert.equal(
+          workspace.git(["commit", "-qm", subject], {
+            GIT_AUTHOR_DATE: isoDate,
+            GIT_COMMITTER_DATE: isoDate
+          }).status,
+          0
+        );
+      };
+
+      commitAt("c1.txt", "1\n", "Before session C1", "2026-11-10T10:00:00.000Z");
+      savePersistedState(workspace.root, { lastSessionAt: "2026-11-12T12:00:00.000Z" });
+      commitAt("c2.txt", "2\n", "During gap C2", "2026-11-13T12:00:00.000Z");
+      commitAt("c3.txt", "3\n", "During gap C3", "2026-11-14T12:00:00.000Z");
+
+      const ss = await runHookRunner("session-start", { cwd: workspace.root }, {
+        cwd: workspace.root,
+        env: mcpEnv(workspace, home)
+      });
+      assert.equal(ss.exitCode, 0);
+
+      const panel1 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel1.settle();
+
+      const slot1 = panel1.elements.get("resumeRecapSlot");
+      assert.equal(slot1.style.display, "flex");
+      assert.match(slot1.innerHTML, /During gap C3/);
+      assert.match(slot1.innerHTML, /During gap C2/);
+      assert.doesNotMatch(slot1.innerHTML, /Before session C1/);
+
+      // Inspect & acknowledge via MCP tool -> second read hides slot
+      await callRealMcpTool("vibe_debrief_get_state", { acknowledgeSignal: true }, { workspace, home });
+      const panel2 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel2.settle();
+      const slot2 = panel2.elements.get("resumeRecapSlot");
+      assert.equal(slot2.style.display, "none");
+      assert.equal(slot2.innerHTML, "");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+});
+
+describe("Story 13.4 — milestone-banner & calm-ambient-strip E2E <-> real hooks & MCP server", () => {
+  it("rests on #calmAmbientStrip on a 1-file routine turn with zero popups, flips live->stale on disk edit, and expands on click", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-routine-",
+      files: {
+        "README.md": "# Routine App\n",
+        "src/a.mjs": "export const a = 1;\n",
+        "src/b.mjs": "export const b = 2;\n"
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-routine-home-" });
+
+    try {
+      const env = mcpEnv(workspace, home);
+      // Seed a prior locked debrief on src/a.mjs so the routine turn's bookkeeping-only
+      // stop preserves it and out-of-band edits to src/a.mjs still flip live -> stale.
+      await callRealMcpTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Baseline module ready.",
+          touchedFiles: ["src/a.mjs"]
+        },
+        { workspace, home }
+      );
+      assert.equal(
+        (await runHookRunner("user-prompt", { cwd: workspace.root, prompt: "Update b.mjs" }, { cwd: workspace.root, env })).exitCode,
+        0
+      );
+      workspace.write("src/b.mjs", "export const b = 10;\n");
+      assert.equal(
+        (
+          await runHookRunner(
+            "post-tool",
+            {
+              cwd: workspace.root,
+              tool_name: "Write",
+              tool_input: { file_path: join(workspace.root, "src/b.mjs") }
+            },
+            { cwd: workspace.root, env }
+          )
+        ).exitCode,
+        0
+      );
+      assert.equal(
+        (
+          await runHookRunner(
+            "stop",
+            { cwd: workspace.root, last_assistant_message: "Updated b.mjs." },
+            { cwd: workspace.root, env }
+          )
+        ).exitCode,
+        0
+      );
+
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel.settle();
+
+      const strip = panel.elements.get("calmAmbientStrip");
+      const banner = panel.elements.get("milestoneBanner");
+      const overview = panel.elements.get("day1OverviewView");
+      const toast = panel.elements.get("toastBanner");
+
+      assert.equal(strip.style.display, "flex");
+      assert.equal(strip.classList.contains("is-live"), true);
+      assert.equal(panel.elements.get("ambientLabel").textContent, "Live on disk · Quiet");
+      assert.equal(banner.style.display, "none");
+      assert.equal(overview.style.display, "none");
+      assert.equal(toast.classList.contains("visible"), false, "Routine turn must emit zero toasts/popups");
+
+      // Out-of-band edit on disk -> refresh via real MCP -> strip flips to is-stale
+      workspace.write("src/a.mjs", "export const a = 99;\n");
+      const refreshed = await callRealMcpTool("vibe_debrief_get_state", { refresh: true }, { workspace, home });
+      panel.pushToolResult(refreshed.structuredContent);
+
+      assert.equal(strip.style.display, "flex");
+      assert.equal(strip.classList.contains("is-stale"), true);
+      assert.equal(strip.classList.contains("is-live"), false);
+      assert.equal(panel.elements.get("ambientLabel").textContent, "Edited on disk · Quiet");
+      assert.equal(banner.style.display, "none");
+      assert.equal(toast.classList.contains("visible"), false);
+
+      // Click strip -> expands Day-1 overview & focuses first action with zero popups
+      strip.dispatchEvent({ type: "click" });
+      assert.equal(strip.style.display, "none");
+      assert.equal(overview.style.display, "flex");
+      assert.equal(panel.getActiveElement(), panel.elements.get("actionExplainChanges"));
+      assert.equal(toast.classList.contains("visible"), false);
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+
+  it("surfaces exactly one #milestoneBanner on a 3-file milestone turn and clears on disk via CTA and Dismiss", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-milestone-",
+      files: {
+        "README.md": "# Auth Service\n",
+        "src/auth/login.mjs": "export const login = () => true;\n",
+        "src/auth/session.mjs": "export const session = () => true;\n",
+        "src/auth/guard.mjs": "export const guard = () => true;\n"
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-milestone-home-" });
+
+    try {
+      const env = mcpEnv(workspace, home);
+      const runMilestoneTurn = async (tag) => {
+        assert.equal(
+          (
+            await runHookRunner(
+              "user-prompt",
+              { cwd: workspace.root, prompt: `Update auth flow ${tag}` },
+              { cwd: workspace.root, env }
+            )
+          ).exitCode,
+          0
+        );
+        for (const rel of ["src/auth/login.mjs", "src/auth/session.mjs", "src/auth/guard.mjs"]) {
+          workspace.write(rel, `export const ${tag} = true;\n`);
+          assert.equal(
+            (
+              await runHookRunner(
+                "post-tool",
+                {
+                  cwd: workspace.root,
+                  tool_name: "Edit",
+                  tool_input: { file_path: join(workspace.root, rel) }
+                },
+                { cwd: workspace.root, env }
+              )
+            ).exitCode,
+            0
+          );
+        }
+        assert.equal(
+          (
+            await runHookRunner(
+              "stop",
+              { cwd: workspace.root, last_assistant_message: "Auth refactor complete." },
+              { cwd: workspace.root, env }
+            )
+          ).exitCode,
+          0
+        );
+      };
+
+      // Turn 1: milestone surfaced -> inspected via Explain CTA -> auto-cleared on disk
+      await runMilestoneTurn("v1");
+      const panel1 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel1.settle();
+
+      assert.equal(panel1.elements.get("milestoneBanner").style.display, "flex");
+      assert.equal(panel1.elements.get("calmAmbientStrip").style.display, "none");
+      assert.equal(panel1.elements.get("day1OverviewView").style.display, "none");
+      assert.equal(panel1.elements.get("toastBanner").classList.contains("visible"), false);
+      assert.match(panel1.elements.get("milestoneScope").textContent, /3 files updated in auth/);
+
+      panel1.elements.get("btnMilestoneExplain").dispatchEvent({ type: "click" });
+      assert.equal(panel1.elements.get("changeInspectorView").style.display, "flex");
+      assert.equal(panel1.elements.get("focalStubView").style.display, "none");
+      assert.match(panel1.elements.get("inspectorBadgeLabel").textContent, /^Working tree/);
+      await panel1.settle();
+
+      const afterCta = readJsonFile(workspace.statePath);
+      assert.equal(afterCta.rhythm.mode, "quiet");
+      assert.equal(afterCta.rhythm.activeSignal, null);
+
+      panel1.elements.get("btnInspectorBack").dispatchEvent({ type: "click" });
+      assert.equal(panel1.elements.get("changeInspectorView").style.display, "none");
+      assert.equal(panel1.elements.get("calmAmbientStrip").style.display, "flex");
+      assert.equal(panel1.getActiveElement(), panel1.elements.get("calmAmbientStrip"));
+
+      // Reopen fresh panel -> stays quiet on #calmAmbientStrip
+      const panel2 = createCockpitE2eHarness({ workspace, home, initTheme: "light" });
+      await panel2.settle();
+      assert.equal(panel2.elements.get("milestoneBanner").style.display, "none");
+      assert.equal(panel2.elements.get("calmAmbientStrip").style.display, "flex");
+
+      // Turn 2: second milestone surfaced -> Dismiss -> clears on disk with zero toasts
+      await runMilestoneTurn("v2");
+      const panel3 = createCockpitE2eHarness({ workspace, home, initTheme: "light" });
+      await panel3.settle();
+      assert.equal(panel3.elements.get("milestoneBanner").style.display, "flex");
+
+      panel3.elements.get("btnMilestoneDismiss").dispatchEvent({ type: "click" });
+      assert.equal(panel3.elements.get("milestoneBanner").style.display, "none");
+      assert.equal(panel3.elements.get("calmAmbientStrip").style.display, "flex");
+      assert.equal(panel3.getActiveElement(), panel3.elements.get("calmAmbientStrip"));
+      assert.equal(panel3.elements.get("toastBanner").classList.contains("visible"), false);
+      await panel3.settle();
+
+      const afterDismiss = readJsonFile(workspace.statePath);
+      assert.equal(afterDismiss.rhythm.mode, "quiet");
+      assert.equal(afterDismiss.rhythm.activeSignal, null);
+      assert.equal(panel3.elements.get("toastBanner").classList.contains("visible"), false);
+
+      // Reopen fresh panel -> stays quiet
+      const panel4 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel4.settle();
+      assert.equal(panel4.elements.get("milestoneBanner").style.display, "none");
+      assert.equal(panel4.elements.get("calmAmbientStrip").style.display, "flex");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+});
+
+describe("Story 13.5 — publish->panel Calm HUD E2E contract", () => {
+  it("keeps Calm HUD quiet on routine vibe_debrief_publish (even with legacy persona/4-card fields) and renders exactly one #milestoneBanner on milestone publish", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-publish-contract-",
+      files: {
+        "README.md": "# Publish Contract App\n",
+        "src/auth/login.mjs": "export const login = () => true;\n",
+        "src/auth/session.mjs": "export const session = () => true;\n",
+        "src/auth/guard.mjs": "export const guard = () => true;\n"
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-publish-contract-home-" });
+
+    try {
+      // 1. Routine publish with legacy persona + 4-card fields -> zero proactive banner, zero toasts
+      const routineRes = await callRealMcpTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Tidied a helper export.",
+          persona: "indie-founder",
+          proofClaims: [{ claim: "Checked", evidence: "ok", status: "verified" }],
+          uncertaintyAudit: [{ area: "None", reason: "Low risk", riskLevel: "low" }],
+          verificationChecklist: [{ id: "c1", text: "Check export", risk: "low", checked: false }]
+        },
+        { workspace, home }
+      );
+      assert.equal(routineRes.structuredContent.rhythm.mode, "quiet");
+
+      const panel1 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel1.settle();
+      assert.equal(panel1.elements.get("milestoneBanner").style.display, "none");
+      assert.equal(panel1.elements.get("toastBanner").classList.contains("visible"), false);
+      assert.equal(panel1.elements.has("activePersonaPill"), false);
+      assert.equal(panel1.elements.has("bugStoryboardSection"), false);
+
+      // 2. Milestone-flagged publish -> exactly one #milestoneBanner with scopeSummary, zero toasts
+      const milestoneRes = await callRealMcpTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Completed auth middleware overhaul.",
+          moment: "milestone",
+          scopeSummary: "3 files updated in auth",
+          touchedFiles: ["src/auth/login.mjs", "src/auth/session.mjs", "src/auth/guard.mjs"]
+        },
+        { workspace, home }
+      );
+      assert.equal(milestoneRes.structuredContent.rhythm.mode, "milestone");
+
+      const panel2 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel2.settle();
+      assert.equal(panel2.elements.get("milestoneBanner").style.display, "flex");
+      assert.equal(panel2.elements.get("milestoneScope").textContent, "3 files updated in auth");
+      assert.equal(panel2.elements.get("toastBanner").classList.contains("visible"), false);
+
+      // 3. Clicking Dismiss clears signal on disk via real MCP
+      panel2.elements.get("btnMilestoneDismiss").dispatchEvent({ type: "click" });
+      assert.equal(panel2.elements.get("milestoneBanner").style.display, "none");
+      await panel2.settle();
+
+      const afterDismiss = readJsonFile(workspace.statePath);
+      assert.equal(afterDismiss.rhythm.mode, "quiet");
+      assert.equal(afterDismiss.rhythm.activeSignal, null);
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+
+  it("Story 13.6: routine stop rests on calmAmbientStrip while cold-start stop renders resumeRecapSlot inside repoOverviewCard", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-13-6-",
+      files: { "src/app.mjs": "export const app = 1;\n" }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-13-6-home-" });
+
+    try {
+      const env = mcpEnv(workspace, home);
+      // 1. Routine stop (1 file) -> #calmAmbientStrip rests, zero #milestoneBanner, zero routine history
+      await runHookRunner("user-prompt", { prompt: "Small edit." }, { cwd: workspace.root, env });
+      await runHookRunner(
+        "post-tool",
+        { tool_name: "Edit", tool_input: { file_path: join(workspace.root, "src/app.mjs") } },
+        { cwd: workspace.root, env }
+      );
+      await runHookRunner(
+        "stop",
+        { last_assistant_message: "Updated app." },
+        { cwd: workspace.root, env }
+      );
+
+      const panel1 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel1.settle();
+      assert.equal(panel1.elements.get("calmAmbientStrip").style.display, "flex");
+      assert.match(panel1.elements.get("ambientLabel").textContent, /Quiet/);
+      assert.equal(panel1.elements.get("milestoneBanner").style.display, "none");
+      assert.equal(panel1.elements.get("resumeRecapSlot").style.display, "none");
+      assert.equal(readJsonFile(workspace.statePath).history.length, 0);
+
+      // 2. Cold-start stop (aged lastSessionAt on dated-commit git repo) -> #resumeRecapSlot inside #repoOverviewCard, zero duplicate #milestoneBanner
+      const { spawnSync } = await import("node:child_process");
+      const commitIso = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
+      const gitEnv = { ...process.env, GIT_AUTHOR_DATE: commitIso, GIT_COMMITTER_DATE: commitIso };
+      workspace.write("src/new-mod.mjs", "export const m = 1;\n");
+      spawnSync("git", ["add", "src/new-mod.mjs"], { cwd: workspace.root, env: gitEnv });
+      spawnSync("git", ["commit", "-q", "-m", "Landed cold-start commit"], { cwd: workspace.root, env: gitEnv });
+
+      savePersistedState(workspace.root, {
+        lastSessionAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+        recentTouchedFiles: []
+      });
+
+      await runHookRunner(
+        "stop",
+        { last_assistant_message: "Resumed session." },
+        { cwd: workspace.root, env }
+      );
+
+      const panel2 = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel2.settle();
+      assert.equal(panel2.elements.get("resumeRecapSlot").style.display, "flex");
+      assert.match(panel2.elements.get("resumeRecapSlot").innerHTML, /Landed cold-start commit/);
+      assert.equal(panel2.elements.get("milestoneBanner").style.display, "none");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+});
+
+describe("Story 14.3 — Visuals-first flow-canvas E2E <-> real MCP server", () => {
+  it("renders live flow-canvas SVG from real deriveChangeInspector payload with zero .zcode writes, highlights node path, and jumps to exact-code", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-14-3-",
+      files: {
+        "README.md": "# Flow Demo\n\nDemo repo for Concrete Flow.\n",
+        "src/backoff.mjs": "export function computeDelay(n) { return n * 100; }\n",
+        "src/auth.mjs": [
+          "import { computeDelay } from \"./backoff.mjs\";",
+          "export function verifyToken(t) {",
+          "  return computeDelay(1) > 0 && Boolean(t);",
+          "}",
+          ""
+        ].join("\n")
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-14-3-home-" });
+
+    try {
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel.settle();
+
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false, "E2E open must write zero files under .zcode/");
+
+      panel.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      panel.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+
+      const stage = panel.elements.get("flowCanvasStage");
+      const tray = panel.elements.get("flowSelectionTray");
+      assert.equal(stage.style.display, "block");
+      assert.equal(stage.classList.contains("is-live"), true);
+      assert.equal(tray.style.display, "none", "zero prose overlay before canvas click");
+      assert.match(stage.innerHTML, /viewBox="0 0 460 \d+"/);
+      assert.match(stage.innerHTML, /class="flow-node[^"]*is-risk/);
+
+      const authNode = Array.from(panel.elements.values()).find(
+        (el) => el.classList.contains("flow-node") && el.getAttribute("data-file-path") === "src/auth.mjs"
+      );
+      assert.ok(authNode, "src/auth.mjs node must render in Concrete Flow SVG");
+      authNode.dispatchEvent({ type: "click" });
+
+      assert.equal(tray.style.display, "flex");
+      assert.equal(panel.elements.get("flowSelectionTitle").textContent, "auth.mjs");
+      assert.equal(panel.elements.get("changeInspectorView").getAttribute("data-selected-file"), "src/auth.mjs");
+
+      panel.elements.get("btnFlowOpenCodeProof").dispatchEvent({ type: "click" });
+      assert.equal(panel.elements.get("zoomNotchExactCode").getAttribute("aria-checked"), "true");
+      assert.equal(panel.elements.get("changeInspectorView").getAttribute("data-selected-file"), "src/auth.mjs");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+});
+
+describe("Story 14.4 — code-proof-pane & Branch (b) file-line-link E2E <-> real MCP server", () => {
+  it("renders real-repo Exact Code hunks and copies on-disk file:line anchors with toast and zero extra RPCs across all proof surfaces", async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-e2e-14-4-",
+      files: {
+        "README.md": "# Proof Demo\n\nDemo repo for code-proof-pane.\n",
+        "src/backoff.mjs": "export function computeDelay(n) {\n  return n * 100;\n}\n",
+        "src/auth.mjs": [
+          "import { computeDelay } from \"./backoff.mjs\";",
+          "export function verifyToken(t) {",
+          "  return computeDelay(1) > 0 && Boolean(t);",
+          "}",
+          ""
+        ].join("\n")
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-e2e-14-4-home-" });
+
+    try {
+      // Dirty working-tree modification so hunks carry real added & removed lines
+      workspace.write("src/backoff.mjs", "export function computeDelay(n) {\n  return Math.min(n, 6) * 200;\n}\n");
+
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+      const panel = createCockpitE2eHarness({ workspace, home, initTheme: "dark" });
+      await panel.settle();
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false, "E2E open must write zero files under .zcode/");
+
+      panel.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      const callsBefore = panel.toolCalls.length;
+      const msgsBefore = panel.outboundMessages.length;
+
+      // 1. Plain Why bullet proof chip copies real <file>:<line>
+      const bulletProof = panel.elements.get("inspectorBulletProof0");
+      assert.equal(bulletProof.style.display, "inline-flex");
+      const bulletRef = bulletProof.getAttribute("data-proof-ref");
+      assert.match(bulletRef, /^[^:]+:\d+$/);
+      bulletProof.dispatchEvent({ type: "click" });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(panel.copiedTexts.at(-1), bulletRef);
+      assert.equal(panel.elements.get("toastText").textContent, `Copied ${bulletRef}`);
+
+      // 2. Concrete Flow node -> tray proof chip copies real <file>:<line>
+      panel.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+      const backoffNode = Array.from(panel.elements.values()).find(
+        (el) => el.classList.contains("flow-node") && el.getAttribute("data-file-path") === "src/backoff.mjs"
+      );
+      assert.ok(backoffNode, "src/backoff.mjs node must render in Concrete Flow");
+      backoffNode.dispatchEvent({ type: "click" });
+      const flowAnchorBtn = panel.elements.get("flowSelectionAnchor");
+      assert.equal(flowAnchorBtn.style.display, "inline-flex");
+      const flowRef = flowAnchorBtn.getAttribute("data-proof-ref");
+      assert.match(flowRef, /^src\/backoff\.mjs:\d+$/);
+      flowAnchorBtn.dispatchEvent({ type: "click" });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(panel.copiedTexts.at(-1), flowRef);
+      assert.equal(panel.elements.get("toastText").textContent, `Copied ${flowRef}`);
+
+      // 3. View exact code -> #codeProofPane renders focused added/removed lines and clickable file/hunk chips
+      panel.elements.get("btnFlowOpenCodeProof").dispatchEvent({ type: "click" });
+      assert.equal(panel.elements.get("zoomNotchExactCode").getAttribute("aria-checked"), "true");
+      const pane = panel.elements.get("codeProofPane");
+      assert.equal(pane.style.display, "flex");
+      assert.match(pane.innerHTML, /class="code-proof-line is-added"/);
+      assert.match(pane.innerHTML, /class="code-proof-line is-removed"/);
+
+      const paneChips = pane.querySelectorAll(".file-line-link");
+      assert.ok(paneChips.length >= 2, "file and hunk file-line-link chips must render in #codeProofPane");
+      const hunkChip = paneChips.find((c) => c.classList.contains("code-proof-hunk-link"));
+      assert.ok(hunkChip, "hunk chip must render in #codeProofPane");
+      const hunkRef = hunkChip.getAttribute("data-proof-ref");
+      assert.match(hunkRef, /^src\/backoff\.mjs:\d+$/);
+      hunkChip.dispatchEvent({ type: "click" });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(panel.copiedTexts.at(-1), hunkRef);
+      assert.equal(panel.elements.get("toastText").textContent, `Copied ${hunkRef}`);
+
+      assert.equal(panel.toolCalls.length, callsBefore, "Branch (b) proof chips must emit zero MCP tool calls");
+      assert.equal(panel.outboundMessages.length, msgsBefore, "Branch (b) proof chips must emit zero postMessage RPCs");
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false, "E2E proof flow must write zero files under .zcode/");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+});
+
+
+

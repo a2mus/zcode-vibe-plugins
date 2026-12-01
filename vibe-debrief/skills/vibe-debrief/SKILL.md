@@ -1,50 +1,40 @@
 ---
 name: vibe-debrief
-description: Simplify the last AI response into the Vibe Debrief right-side panel using 80% ASD-STE100 clarity, an always-on interactive SVG diagram, inline proof & uncertainty checks, standalone HTML export, complex-only animated explainer scenes, and ZCode Memory persistence.
+description: Rhythm-gated right-side comprehension HUD for VibeCompass. Stays quiet on routine turns and publishes plain-language summaries only at Milestone Checkpoints, Cold-Start recaps, or explicit user pulls.
 ---
 
-# Vibe Debrief — Karpathy Comprehension Panel Skill (v0.2.0)
+# VibeCompass Calm HUD Skill
 
-Use this skill whenever the user wants a high-ROI, scannable comprehension pass of the last AI response or opens the **Vibe Debrief (ELI5)** right-side panel.
+Use this skill to keep the right-side panel calm, grounded in real workspace files, and free of unsolicited noise.
 
-## Core Principles (Reading-Boundary Pass)
-1. **80% ASD-STE100 Clarity:** Keep sentences short (<= 22 words), use active voice, pick plain verbs (`use` not `utilize`), focus each card on one topic, and skip academic filler.
-2. **Always Include a Diagram:** Every single `vibe_debrief_publish` call (`bug` or `implementation`) must supply a `diagram` with real file/component names on nodes and numbered edges (`stepNumber: 1..N`).
-3. **Fused Oversight Inside Cards 3 & 4:**
-   - **Card 3 (`Did It Succeed?` / `Result`)**: Pair the outcome with `proofClaims` (concrete evidence from tests, commands, or edited files).
-   - **Card 4 (`Consequences & What to Double-Check`)**: Pair ripple effects with `uncertaintyAudit` (1–3 least-certain assumptions) and `verificationChecklist` (1–3 quick checks).
-4. **Complex-Only Animation (`explainerScenes`):** Only generate `explainerScenes` when the workflow is genuinely **complex** (multi-file `>= 3`, multi-layer `>= 2`, or branching data flow). Keep simple turns fast and uncluttered.
+## Quiet-by-Default Rhythm Rules
 
-## Structure by Response Type
+The right-side panel stays quiet during routine turns. Do **not** auto-publish after routine single-file edits, small fixes, or normal back-and-forth chat.
 
-### Case A — Bug / Error Fix (`responseType: "bug"`)
-1. **🔴 1. What Was the Cause?** — Plain-language root cause.
-2. **🛠️ 2. Fix Plan** — Targeted fix strategy.
-3. **✅ 3. Did It Succeed?** — `"yes" | "partial" | "no"` + inline `proofClaims`.
-4. **🌊 4. Consequences & What to Double-Check** — Ripple effects + `uncertaintyAudit` + `verificationChecklist`.
-5. **🧠 5. Lessons Learned** — Save confirmed rules to ZCode Memory (`vibe_debrief_confirm_lesson`).
+Call `vibe_debrief_publish` **only** at one of these three moments:
 
-### Case B — Implementation (`responseType: "implementation"`)
-1. **🎯 1. Objective & Why It Matters** — Clear goal and product value.
-2. **🧭 2. Plan & Why This Way** — Chosen path and why it beats over-engineering.
-3. **🏆 3. Result & Evidence** — What works now + inline `proofClaims`.
-4. **🌊 4. Consequences & What to Double-Check** — Trade-offs + `uncertaintyAudit` + `verificationChecklist`.
-5. **🧠 5. Lessons Learned** — Save confirmed rules to ZCode Memory.
+1. **Milestone Checkpoint (`moment: "milestone"` or `milestone: true`)** — A multi-file feature or fix just landed in one turn window. Surface at most one calm banner summarizing what changed.
+2. **Cold-Start / Resume Recap (`moment: "cold-start"`)** — The user returned after an extended gap and needs a brief, grounded recap of recent workspace commits.
+3. **Explicit User Pull (`moment: "user-pull"`)** — The user explicitly asked to explain a change, file, concept, or reply. Keep the panel quiet (no unsolicited proactive banner).
 
-## Required Tool Execution
-1. Load Vibe Debrief MCP tools via `LocalToolSearch` (`select:mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_publish,mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_open,mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_confirm_lesson,mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_export_html`) if deferred.
-2. Call `vibe_debrief_publish` with `responseType`, `persona`, `tldrHeadline`, `realWorldAnalogy`, `diagram`, `bugReport`/`implementationReport`, `proofClaims`, `uncertaintyAudit`, `verificationChecklist`, `lessonsLearned`, and `explainerScenes` (complex workflows only).
-3. Call `vibe_debrief_confirm_lesson` whenever a lesson is confirmed to write `<slug>.md` and update `MEMORY.md`.
-4. Call `vibe_debrief_export_html` if the user asks for a standalone shareable HTML explainer file.
+If `moment` is omitted or set to `"routine"`, `vibe_debrief_publish` updates stored state quietly with zero proactive surface.
 
-## Optional OQ-5 Cockpit HUD Publish Hints (v0.4.0+)
-When enriching the debrief for Cockpit HUD vNext, you may optionally include any of the following additive OQ-5 fields in `vibe_debrief_publish` (all fields degrade cleanly and are inferred if omitted):
-- **`verdict`**: Top-of-fold verdict pill (`"Solved" | "Built" | "Explained" | "Blocked" | "Planned"`).
-- **`waitingOnYou`**: 5-state radar status (`"choice" | "action" | "reply" | "blocked" | "none"`) with actionable `chips` (`[{ id, key, label, techLabel, messagePrompt, primary }]`) and `allowInlineReply`.
-- **`choices`**: Architectural or next-step choices with trade-off meter scores (`tradeOffs: [{ label, score }]`, `0..100`).
-- **`xray`**: Dual-coded copy (`plain: { headline, summaryBullets }`, `tech: { headline, summaryBullets, symbols, paths, commands, exitCodes, proofLines }`) for instant `<16ms` client-side toggling.
-- **`diagramSpec`**: 5-grammar Diagram Spec alias (`sequence`, `flow-diff`, `subway-map`, `before-after`, `decision-tree`; `viewBoxWidth: 460`, `<= 6` nodes).
-- **`concepts`**: Up to 6 key technical concept pills (`[{ slug, label, techSymbol, targetPlugin, stage1: { definition, analogy, microVisualSpec }, stage2: { howItWorks, keyTradeOff, inYourCodebase }, stage2Prompt }]`).
-- **`microBlocks`**: Explicit block composition order (`["radar", "choices", "diagram", "proof-audit", "concepts", "lessons"]`).
-- **`heuristicConfidence` & `rawQuote`**: Honesty metrics (`0.0–1.0` confidence, raw response snippet `<= 280` chars). Flags `< 0.55` trigger the `unclear-box` instead of fabricating claims.
+## Plain-Language Voice Rules
 
+- Write short active sentences (22 words or fewer) using concrete everyday verbs (`use`, `update`, `check`, `remove`).
+- Anchor every claim to real workspace paths and symbols (`path/to/file.mjs:42`, `functionName`), leaving identifiers untouched.
+- Never repeat or paraphrase what the chat already said on proactive surfaces; focus on file-grounded structure and scope.
+- Avoid internal workflow jargon, theatrical labels, or synthetic tone switches.
+
+## Active Tool Contract
+
+1. Load MCP tools via `LocalToolSearch` (`select:mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_publish,mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_open,mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_confirm_lesson,mcp__plugin_vibe-debrief_vibe-debrief__vibe_debrief_export_html`) if deferred.
+2. Call `vibe_debrief_publish` with the active Calm HUD fields:
+   - `responseType`: `"implementation"` or `"bug"`.
+   - `tldrHeadline`: one short active sentence naming the workspace change or answer.
+   - `moment`: `"milestone"`, `"cold-start"`, or `"user-pull"` (or `milestone: true` shorthand).
+   - `scopeSummary`: plain one-line milestone scope (for example, `"3 files updated in auth"`).
+   - `touchedFiles`: workspace-relative paths touched in the milestone (never include `.zcode/` or outside-repo paths).
+   - Optional focal fields stored for on-demand inspection: `diagram` (real file/component nodes + numbered edges), `concepts`, and `lessonsLearned`.
+3. Call `vibe_debrief_confirm_lesson` only when the user confirms a reusable lesson to save in ZCode Memory (`<slug>.md` + `MEMORY.md`).
+4. Call `vibe_debrief_export_html` only when the user asks to export a standalone offline HTML file.

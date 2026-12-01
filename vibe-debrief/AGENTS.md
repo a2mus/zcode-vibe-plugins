@@ -38,3 +38,9 @@ Comprehension-first ZCode right-side panel plugin (`ui://vibe-debrief/panel.html
 - Optional Stop-hook AI synthesis (`tryOptionalAiDebriefSynthesis`) runs only when `VIBE_DEBRIEF_OPENAI_KEY` or `OPENAI_API_KEY` is set (`VIBE_DEBRIEF_OPENAI_BASE_URL` default `https://api.openai.com/v1`, `VIBE_DEBRIEF_MODEL` default `gemini-2.5-flash`, 4500ms timeout) and must fall back cleanly to `synthesizeHeuristicDebrief`.
 
 <!-- /bmad:context -->
+
+## Known v1 Boundaries (PostToolUse Hook & Attribution Ledger)
+
+- Bash-driven file writes (`sed -i`, shell redirects, `git checkout`, formatters) classify as `human` in `classifyEdit`: the `hooks/hooks.json` `PostToolUse` matcher (`Edit|Write|Bash`) gives Bash payloads no file path, and command text is never parsed to guess one (documented v1 boundary; the `MultiEdit`/`NotebookEdit` matcher extension is a v1.1 candidate recorded in `_bmad-output/initiative-vibe-debrief/tickets/epic-attribution-ledger/epic-attribution-ledger.md`).
+- The `post-tool` branch reads `file_path` / `filePath` / `path` across `tool_input` and `toolInput` (an empty `{}` or non-object `tool_input` never masks a valid `toolInput`), rejects non-string candidates before `resolveWorkspacePath`, and explicitly ignores `notebook_path` / `notebookPath`.
+- For Bash, a finite numeric `exit_code` / `exitCode` (nested in `tool_response`/`toolResponse` or top-level) decides `lastCommandExitZero` before the `/error|failed|exception/i` output-regex fallback; absent or non-numeric codes keep the regex heuristic.

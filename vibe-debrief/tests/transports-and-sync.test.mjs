@@ -14,11 +14,13 @@ import {
 import {
   PANEL_HTML_PATH,
   REPO_ROOT,
+  assertChangeInspectorAnchorsResolve,
   buildDebriefFixture,
   createTempFixture,
   createTempGitWorkspace,
   createTempHome,
   createTempWorkspace,
+  lintChangeInspectorCopy,
   readJsonFile,
   runHookRunner,
   runMcpServer,
@@ -869,10 +871,11 @@ describe("hook runner stdout isolation", () => {
       });
       const sessionFrame = parseHookFrame(session, "session-start");
       assert.match(sessionFrame.additionalContext, /Vibe Debrief v0\.4\.0/);
-      assert.match(sessionFrame.additionalContext, /Persona: Vibe Mentor/);
-      assert.match(sessionFrame.additionalContext, /STE-80: ON/);
-      assert.match(sessionFrame.additionalContext, /Always include `diagram`/);
+      assert.match(sessionFrame.additionalContext, /Quiet-by-Default Rhythm/i);
+      assert.match(sessionFrame.additionalContext, /moment:\s*"milestone"/);
       assert.match(sessionFrame.additionalContext, /new-provider\/gemini-3\.8-flash/);
+      assert.doesNotMatch(sessionFrame.additionalContext, /Persona:/i);
+      assert.doesNotMatch(sessionFrame.additionalContext, /STE-80|4 cards|proofClaims|uncertaintyAudit|verificationChecklist/i);
 
       const prompt = await runHookRunner("user-prompt", { prompt: "Add the transport suite." }, {
         cwd: workspace.root,
@@ -903,8 +906,10 @@ describe("hook runner stdout isolation", () => {
       assert.equal(persisted.lastUserPrompt, "Add the transport suite.");
       assert.equal(persisted.lastAssistantMessage, "Implemented the transport suite. Tests pass.");
       assert.equal(persisted.turnCount, 1);
-      assert.equal(persisted.currentDebrief.responseType, "implementation");
-      assert.ok(persisted.currentDebrief.diagram.nodes.length >= 2);
+      assert.equal(persisted.rhythm.mode, "quiet");
+      assert.equal(persisted.rhythm.activeSignal, null);
+      assert.equal(persisted.currentDebrief.id, "welcome-debrief");
+      assert.equal(persisted.history.length, 0);
     } finally {
       cleanup();
     }
@@ -1037,7 +1042,7 @@ describe("hook runner stdout isolation", () => {
     }
   });
 
-  it("both /vibe-debrief and /eli5 skills carry optional OQ-5 publish hints while keeping v0.2.0 compatibility", () => {
+  it("both /vibe-debrief and /eli5 skills enforce the Story 13.5 rhythm-gated, jargon-free Calm HUD contract", () => {
     const vdSkillPath = join(REPO_ROOT, "skills", "vibe-debrief", "SKILL.md");
     const eli5SkillPath = join(REPO_ROOT, "skills", "eli5", "SKILL.md");
 
@@ -1047,26 +1052,23 @@ describe("hook runner stdout isolation", () => {
     const vdContent = readFileSync(vdSkillPath, "utf8");
     const eli5Content = readFileSync(eli5SkillPath, "utf8");
 
-    // Both must carry OQ-5 hints
-    assert.match(vdContent, /OQ-5/);
-    assert.match(eli5Content, /OQ-5/);
-
-    // Both must document key OQ-5 fields
-    for (const field of ["verdict", "waitingOnYou", "choices", "xray", "diagramSpec", "concepts", "heuristicConfidence"]) {
-      assert.ok(vdContent.includes(field), `skills/vibe-debrief/SKILL.md must document optional ${field}`);
-      assert.ok(eli5Content.includes(field), `skills/eli5/SKILL.md must document optional ${field}`);
-    }
-
-    // Both must retain core v0.2.0 instructions
+    // Both must retain core publish/memory tool references with rhythm gating
     assert.match(vdContent, /vibe_debrief_publish/);
-    assert.match(vdContent, /proofClaims/);
-    assert.match(vdContent, /uncertaintyAudit/);
-    assert.match(vdContent, /verificationChecklist/);
+    assert.match(vdContent, /moment.*milestone/i);
+    assert.match(vdContent, /cold-start/i);
+    assert.match(vdContent, /user-pull/i);
+    assert.match(vdContent, /scopeSummary/);
+    assert.match(vdContent, /touchedFiles/);
 
     assert.match(eli5Content, /vibe_debrief_publish/);
-    assert.match(eli5Content, /proofClaims/);
-    assert.match(eli5Content, /uncertaintyAudit/);
-    assert.match(eli5Content, /verificationChecklist/);
+    assert.match(eli5Content, /user-pull/i);
+    assert.match(eli5Content, /quiet/i);
+
+    // Neither may carry banned persona or per-turn 4-card publish instructions
+    for (const banned of [/persona/i, /proofClaims/, /uncertaintyAudit/, /verificationChecklist/, /4[\s-]cards?/i, /STE-80/i]) {
+      assert.doesNotMatch(vdContent, banned, `skills/vibe-debrief/SKILL.md must not match ${banned}`);
+      assert.doesNotMatch(eli5Content, banned, `skills/eli5/SKILL.md must not match ${banned}`);
+    }
   });
 
   it("tracks edited files and Bash outcomes on post-tool", async () => {
@@ -1144,6 +1146,23 @@ describe("hook runner stdout isolation", () => {
       assert.equal(afterStop.turnCount, 1);
       assert.equal(afterStop.agentPublishedThisTurn, false);
       assert.equal(afterStop.history.length, 1, "stop must not append a duplicate history entry");
+
+      // Also verify agentPublishedThisTurn survives a milestone-sized stop (3+ files) without overwriting currentDebrief
+      const published2 = await callTool("vibe_debrief_publish", PUBLISH_ARGS, { workspace, home });
+      const published2Id = published2.structuredContent.currentDebrief.id;
+      savePersistedState(workspace.root, {
+        recentTouchedFiles: ["src/a.mjs", "src/b.mjs", "src/c.mjs"]
+      });
+      const stop2 = await runHookRunner(
+        "stop",
+        { last_assistant_message: "Published milestone turn." },
+        { cwd: workspace.root, env: mcpEnv(workspace, home) }
+      );
+      assert.deepEqual(parseHookFrame(stop2, "stop (agent published milestone)"), {});
+      const afterStop2 = readJsonFile(workspace.statePath);
+      assert.equal(afterStop2.currentDebrief.id, published2Id, "milestone stop must not overwrite agent-published debrief");
+      assert.equal(afterStop2.agentPublishedThisTurn, false);
+      assert.equal(afterStop2.rhythm.mode, "milestone");
     } finally {
       cleanup();
     }
@@ -1152,6 +1171,11 @@ describe("hook runner stdout isolation", () => {
   it("falls back to the heuristic debrief when AI synthesis fails", async () => {
     const { workspace, home, cleanup } = createTempFixture();
     workspace.write("scripts/transport.mjs", "export const ok = true;\n");
+    workspace.write("scripts/routes.mjs", "export const routes = [];\n");
+    workspace.write("scripts/store.mjs", "export const store = {};\n");
+    savePersistedState(workspace.root, {
+      recentTouchedFiles: ["scripts/transport.mjs", "scripts/routes.mjs", "scripts/store.mjs"]
+    });
 
     const server = await startChatCompletionServer(({ res }) => {
       res.writeHead(500, { "content-type": "application/json" });
@@ -1177,6 +1201,8 @@ describe("hook runner stdout isolation", () => {
       assert.match(persisted.currentDebrief.tldrHeadline, /^Built:/);
       assert.ok(persisted.currentDebrief.ste100Metrics.score > 0);
       assert.equal(persisted.turnCount, 1);
+      assert.equal(persisted.rhythm.mode, "milestone");
+      assert.equal(persisted.history.length, 1);
     } finally {
       await server.close();
       cleanup();
@@ -1186,6 +1212,11 @@ describe("hook runner stdout isolation", () => {
   it("merges OpenAI-compatible AI synthesis into the stop debrief", async () => {
     const { workspace, home, cleanup } = createTempFixture();
     workspace.write("scripts/transport.mjs", "export const ok = true;\n");
+    workspace.write("scripts/routes.mjs", "export const routes = [];\n");
+    workspace.write("scripts/store.mjs", "export const store = {};\n");
+    savePersistedState(workspace.root, {
+      recentTouchedFiles: ["scripts/transport.mjs", "scripts/routes.mjs", "scripts/store.mjs"]
+    });
 
     const requests = [];
     const server = await startChatCompletionServer(({ res, parsed }) => {
@@ -1246,6 +1277,7 @@ describe("hook runner stdout isolation", () => {
       assert.equal(debrief.proofClaims[0].claim, "AI merge applied.");
       assert.equal(debrief.verificationChecklist[0].id, "chk-ai-1");
       assert.equal(persisted.turnCount, 1);
+      assert.equal(persisted.rhythm.mode, "milestone");
 
       assert.equal(requests.length, 1, "the hook must call the compatible endpoint once");
       assert.equal(requests[0].model, "gemini-test");
@@ -1515,7 +1547,11 @@ describe("Story 9.2 — stdio freshness lifecycle integration (zero-AI)", () => 
     async () => {
       const workspace = createTempGitWorkspace({
         prefix: "vibe-debrief-stop-lock-",
-        files: { "src/engine.mjs": "export const ok = true;\n" }
+        files: {
+          "src/engine.mjs": "export const ok = true;\n",
+          "src/routes.mjs": "export const routes = [];\n",
+          "src/store.mjs": "export const store = {};\n"
+        }
       });
       const home = createTempHome({ prefix: "vibe-debrief-stop-home-" });
 
@@ -1527,7 +1563,7 @@ describe("Story 9.2 — stdio freshness lifecycle integration (zero-AI)", () => 
       try {
         savePersistedState(workspace.root, {
           lastUserPrompt: "Fix engine bug",
-          recentTouchedFiles: ["src/engine.mjs"],
+          recentTouchedFiles: ["src/engine.mjs", "src/routes.mjs", "src/store.mjs"],
           agentPublishedThisTurn: false
         });
 
@@ -1611,6 +1647,882 @@ describe("Story 9.2 — stdio freshness lifecycle integration (zero-AI)", () => 
         assert.equal(state.freshness.surfaces.currentDebrief.reason, "git-unavailable");
         assert.equal(state.freshness.surfaces.currentDebrief.currentLock, null);
         assert.match(getRes.content[0].text, /Cannot verify freshness \(git-unavailable\)/);
+      } finally {
+        workspace.cleanup();
+        home.cleanup();
+      }
+    }
+  );
+});
+
+describe("Story 13.2 — Day-1 Repo Overview over MCP stdio", () => {
+  it(
+    "vibe_debrief_get_state on a brand-new temp git workspace writes zero config files and carries repoOverview + freshness",
+    { skip: needsGit },
+    async () => {
+      const workspace = createTempGitWorkspace({
+        prefix: "vibe-debrief-day1-stdio-git-",
+        files: {
+          "README.md": "# Pulse Kit\n\nA lightweight scheduler for local background jobs.\n",
+          "package.json": JSON.stringify({ name: "pulse-kit", main: "src/index.mjs" }),
+          "src/index.mjs": "export function run() { return 'ok'; }\n"
+        }
+      });
+      const home = createTempHome({ prefix: "vibe-debrief-day1-stdio-home-" });
+
+      try {
+        assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+        const res = await callTool("vibe_debrief_get_state", {}, {
+          workspace,
+          home,
+          env: { VIBE_DEBRIEF_OPENAI_KEY: "", OPENAI_API_KEY: "" }
+        });
+
+        assert.equal(existsSync(join(workspace.root, ".zcode")), false, "get_state must write zero files under .zcode/");
+        const state = res.structuredContent;
+        assert.ok(state && state.repoOverview, "structuredContent must carry repoOverview");
+        assert.equal(state.repoOverview.hasGit, true);
+        assert.equal(state.repoOverview.anchorMode, "git");
+        assert.ok(state.repoOverview.repoName.length > 0);
+        assert.ok(state.repoOverview.branch && state.repoOverview.branch.length > 0);
+        assert.match(state.repoOverview.shortHash, /^[0-9a-f]{7}$/);
+        assert.equal(state.repoOverview.anchorLabel, `${state.repoOverview.branch} · ${state.repoOverview.shortHash}`);
+        assert.equal(state.repoOverview.freshness.status, "live");
+        assert.equal(state.freshness.status, "live");
+        assert.equal(state.resumeRecap, null);
+
+        const sentences = state.repoOverview.summary.split(/(?<=[.!?])\s+/).filter(Boolean);
+        assert.equal(sentences.length, 2);
+      } finally {
+        workspace.cleanup();
+        home.cleanup();
+      }
+    }
+  );
+
+  it("vibe_debrief_get_state on a git-less temp workspace returns mtime-fallback card data with zero config writes", async () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-day1-stdio-nogit-",
+      files: {
+        "README.md": "# Notes App\n\nPlain local markdown organizer.\n",
+        "src/app.js": "export const ready = true;\n",
+        "src/store.js": "export const items = [];\n"
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-day1-stdio-nogit-home-" });
+
+    try {
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+      const res = await callTool("vibe_debrief_get_state", {}, {
+        workspace,
+        home,
+        env: { VIBE_DEBRIEF_OPENAI_KEY: "", OPENAI_API_KEY: "" }
+      });
+
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false, "git-less get_state must write zero files under .zcode/");
+      const state = res.structuredContent;
+      assert.ok(state && state.repoOverview);
+      assert.equal(state.repoOverview.hasGit, false);
+      assert.equal(state.repoOverview.anchorMode, "mtime");
+      assert.equal(state.repoOverview.branch, null);
+      assert.equal(state.repoOverview.shortHash, null);
+      assert.equal(state.repoOverview.fileCount, 3);
+      assert.ok(typeof state.repoOverview.latestModifiedAt === "string");
+      assert.ok(typeof state.repoOverview.latestFile === "string");
+      assert.match(state.repoOverview.anchorLabel, /Local folder/i);
+      assert.equal(state.repoOverview.freshness.status, "live");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+});
+
+describe("Story 13.3 — Quiet-by-default rhythm detection over hooks + MCP stdio", () => {
+  const zeroAiEnv = {
+    VIBE_DEBRIEF_OPENAI_KEY: "",
+    OPENAI_API_KEY: ""
+  };
+
+  it("1-file routine turn produces quiet state with no milestone flag and no chat-text echo in get_state", async () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-rhythm-routine-",
+      files: { "src/a.mjs": "export const a = 1;\n" }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-rhythm-routine-home-" });
+
+    try {
+      const up = await runHookRunner("user-prompt", {
+        cwd: workspace.root,
+        prompt: "SECRET_PROMPT_ROUTINE Update a.mjs"
+      }, { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) });
+      assert.deepEqual(parseHookFrame(up, "user-prompt"), {});
+
+      const pt = await runHookRunner("post-tool", {
+        cwd: workspace.root,
+        tool_name: "Edit",
+        tool_input: { file_path: join(workspace.root, "src/a.mjs") }
+      }, { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) });
+      assert.deepEqual(parseHookFrame(pt, "post-tool"), {});
+
+      const stop = await runHookRunner("stop", {
+        cwd: workspace.root,
+        last_assistant_message: "SECRET_ASSISTANT_ECHO_SHOULD_NOT_LEAK"
+      }, { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) });
+      assert.deepEqual(parseHookFrame(stop, "stop"), {});
+
+      const getRes = await callTool("vibe_debrief_get_state", {}, { workspace, home, env: zeroAiEnv });
+      const state = getRes.structuredContent;
+      assert.equal(state.rhythm.mode, "quiet");
+      assert.equal(state.rhythm.activeSignal, null);
+      assert.equal(state.resumeRecap, null);
+      assert.equal("lastAssistantMessage" in state, false);
+      assert.equal("lastUserPrompt" in state, false);
+      assert.doesNotMatch(JSON.stringify(state.rhythm), /SECRET_ASSISTANT_ECHO_SHOULD_NOT_LEAK|SECRET_PROMPT_ROUTINE/);
+
+      // Epic 16 invariant: persisted state on disk still retains lastAssistantMessage
+      const persisted = JSON.parse(readFileSync(workspace.statePath, "utf8"));
+      assert.equal(persisted.lastAssistantMessage, "SECRET_ASSISTANT_ECHO_SHOULD_NOT_LEAK");
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+
+  it("N-file turn window (>= 3 distinct files) produces exactly one milestone signal, cleared on inspect", async () => {
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-rhythm-milestone-",
+      files: {
+        "src/auth/login.mjs": "export const login = () => true;\n",
+        "src/auth/verify.mjs": "export const verify = () => true;\n",
+        "src/routes/session.mjs": "export const session = () => true;\n"
+      }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-rhythm-milestone-home-" });
+
+    try {
+      parseHookFrame(
+        await runHookRunner("user-prompt", { cwd: workspace.root, prompt: "Add auth flow" }, {
+          cwd: workspace.root,
+          env: mcpEnv(workspace, home, zeroAiEnv)
+        }),
+        "user-prompt"
+      );
+
+      for (const rel of ["src/auth/login.mjs", "src/auth/verify.mjs", "src/routes/session.mjs"]) {
+        parseHookFrame(
+          await runHookRunner("post-tool", {
+            cwd: workspace.root,
+            tool_name: "Edit",
+            tool_input: { file_path: join(workspace.root, rel) }
+          }, { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) }),
+          "post-tool"
+        );
+      }
+
+      parseHookFrame(
+        await runHookRunner("stop", {
+          cwd: workspace.root,
+          last_assistant_message: "MILESTONE_CHAT_REPLY_SECRET"
+        }, { cwd: workspace.root, env: mcpEnv(workspace, home, zeroAiEnv) }),
+        "stop"
+      );
+
+      // Read 1: milestone signal is present
+      const read1 = await callTool("vibe_debrief_get_state", {}, { workspace, home, env: zeroAiEnv });
+      const s1 = read1.structuredContent;
+      assert.equal(s1.rhythm.mode, "milestone");
+      assert.equal(s1.rhythm.activeSignal.kind, "milestone");
+      assert.equal(s1.rhythm.activeSignal.fileCount, 3);
+      assert.deepEqual(s1.rhythm.activeSignal.touchedFiles, [
+        "src/auth/login.mjs",
+        "src/auth/verify.mjs",
+        "src/routes/session.mjs"
+      ]);
+      assert.doesNotMatch(JSON.stringify(s1.rhythm), /MILESTONE_CHAT_REPLY_SECRET/);
+
+      // Inspect & acknowledge
+      const inspectRes = await callTool(
+        "vibe_debrief_get_state",
+        { acknowledgeSignal: true },
+        { workspace, home, env: zeroAiEnv }
+      );
+      assert.equal(inspectRes.structuredContent.rhythm.mode, "quiet");
+      assert.equal(inspectRes.structuredContent.rhythm.activeSignal, null);
+
+      // Read 2: stays quiet
+      const read2 = await callTool("vibe_debrief_get_state", {}, { workspace, home, env: zeroAiEnv });
+      assert.equal(read2.structuredContent.rhythm.mode, "quiet");
+      assert.equal(read2.structuredContent.rhythm.activeSignal, null);
+      assert.equal(read2.structuredContent.resumeRecap, null);
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+
+  it(
+    "aged lastSessionAt on a dated-commit repo produces cold-start resumeRecap for gap commits only and clears on inspect",
+    { skip: needsGit },
+    async () => {
+      const workspace = createTempGitWorkspace({
+        prefix: "vibe-debrief-rhythm-coldstart-",
+        files: { "README.md": "# Cold Start Repo\n" }
+      });
+      const home = createTempHome({ prefix: "vibe-debrief-rhythm-coldstart-home-" });
+
+      try {
+        const commitAt = (rel, content, subject, isoDate) => {
+          workspace.write(rel, content);
+          assert.equal(workspace.git(["add", "-A"]).status, 0);
+          assert.equal(
+            workspace.git(["commit", "-qm", subject], {
+              GIT_AUTHOR_DATE: isoDate,
+              GIT_COMMITTER_DATE: isoDate
+            }).status,
+            0
+          );
+        };
+
+        commitAt("old.txt", "1\n", "Pre-session commit C1", "2026-11-10T10:00:00.000Z");
+        const agedLastSession = "2026-11-12T12:00:00.000Z";
+        commitAt("gap1.txt", "1\n", "Gap commit C2", "2026-11-13T14:00:00.000Z");
+        commitAt("gap2.txt", "2\n", "Gap commit C3", "2026-11-14T16:00:00.000Z");
+
+        savePersistedState(workspace.root, { lastSessionAt: agedLastSession });
+
+        const ssRes = await runHookRunner("session-start", { cwd: workspace.root }, {
+          cwd: workspace.root,
+          env: mcpEnv(workspace, home, zeroAiEnv)
+        });
+        const ssFrame = parseHookFrame(ssRes, "session-start");
+        assert.equal(typeof ssFrame.additionalContext, "string");
+
+        const read1 = await callTool("vibe_debrief_get_state", {}, { workspace, home, env: zeroAiEnv });
+        const s1 = read1.structuredContent;
+        assert.equal(s1.rhythm.mode, "cold-start");
+        assert.equal(s1.rhythm.activeSignal.kind, "cold-start");
+        assert.ok(s1.resumeRecap);
+        assert.equal(s1.resumeRecap.commitCount, 2);
+        assert.deepEqual(
+          s1.resumeRecap.commits.map((c) => c.subject),
+          ["Gap commit C3", "Gap commit C2"]
+        );
+
+        // Inspect & acknowledge
+        const ackRes = await callTool(
+          "vibe_debrief_get_state",
+          { acknowledgeSignal: true },
+          { workspace, home, env: zeroAiEnv }
+        );
+        assert.equal(ackRes.structuredContent.rhythm.mode, "quiet");
+        assert.equal(ackRes.structuredContent.rhythm.activeSignal, null);
+        assert.equal(ackRes.structuredContent.resumeRecap, null);
+
+        // Second read stays quiet
+        const read2 = await callTool("vibe_debrief_get_state", {}, { workspace, home, env: zeroAiEnv });
+        assert.equal(read2.structuredContent.rhythm.mode, "quiet");
+        assert.equal(read2.structuredContent.rhythm.activeSignal, null);
+        assert.equal(read2.structuredContent.resumeRecap, null);
+      } finally {
+        workspace.cleanup();
+        home.cleanup();
+      }
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Story 13.5 — Agent-facing publish->panel contract over MCP stdio
+// ---------------------------------------------------------------------------
+
+describe("Story 13.5 — Agent-facing publish->panel contract over MCP stdio", () => {
+  it("preserves the 10-tool AD-6 surface in tools/list and adds optional rhythm fields to vibe_debrief_publish", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+    try {
+      const result = await runMcpServer({
+        messages: [
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: PROTOCOL_VERSION, capabilities: {} }
+          },
+          { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }
+        ],
+        cwd: workspace.root,
+        env: mcpEnv(workspace, home)
+      });
+      const frames = parseMcpFrames(result, "Story 13.5 tools/list");
+      const tools = frames[1].result.tools;
+      assert.deepEqual(
+        tools.map((t) => t.name).sort(),
+        EXPECTED_TOOL_NAMES,
+        "AD-6 requires all 10 tools to remain enumerated"
+      );
+      const publish = tools.find((t) => t.name === "vibe_debrief_publish");
+      assert.deepEqual(publish.inputSchema.required, ["responseType", "tldrHeadline"]);
+      for (const prop of ["moment", "milestone", "scopeSummary", "touchedFiles"]) {
+        assert.ok(
+          prop in publish.inputSchema.properties,
+          `vibe_debrief_publish must declare optional ${prop}`
+        );
+      }
+      assert.deepEqual(publish.inputSchema.properties.moment.enum, [
+        "routine",
+        "milestone",
+        "cold-start",
+        "user-pull"
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("routine-turn vibe_debrief_publish (default or explicit) produces zero proactive surface even with legacy fields", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+    try {
+      const defaultPublish = await callTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Fixed a small helper typo.",
+          persona: "indie-founder",
+          proofClaims: [{ claim: "Tests pass", evidence: "node --test", status: "verified" }]
+        },
+        { workspace, home }
+      );
+      assert.equal(defaultPublish.structuredContent.rhythm.mode, "quiet");
+      assert.equal(defaultPublish.structuredContent.rhythm.activeSignal, null);
+      assert.equal(defaultPublish.structuredContent.resumeRecap, null);
+      assert.ok(defaultPublish.structuredContent.publishContract);
+
+      const persisted = readJsonFile(workspace.statePath);
+      assert.equal(persisted.agentPublishedThisTurn, true);
+      assert.equal(persisted.rhythm.mode, "quiet");
+      assert.equal(persisted.rhythm.activeSignal, null);
+
+      const explicitRoutine = await callTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "bug",
+          tldrHeadline: "Trimmed whitespace in parser.",
+          moment: "routine",
+          milestone: false
+        },
+        { workspace, home }
+      );
+      assert.equal(explicitRoutine.structuredContent.rhythm.mode, "quiet");
+      assert.equal(explicitRoutine.structuredContent.rhythm.activeSignal, null);
+      assert.equal(explicitRoutine.structuredContent.resumeRecap, null);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("milestone-flagged vibe_debrief_publish produces at most one signal, filters escaping paths, survives same-turn stop, and clears on acknowledge", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+    workspace.write("src/auth/login.mjs", "export const login = () => true;\n");
+    workspace.write("src/auth/session.mjs", "export const session = () => true;\n");
+    workspace.write("src/auth/guard.mjs", "export const guard = () => true;\n");
+
+    try {
+      const first = await callTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Wired auth middleware across three modules.",
+          moment: "milestone",
+          scopeSummary: "3 files updated in auth",
+          touchedFiles: [
+            "src/auth/login.mjs",
+            { path: "src/auth/session.mjs" },
+            { file: "src/auth/guard.mjs" },
+            "../outside-secret.mjs",
+            ".zcode/vibe-debrief-state.json"
+          ]
+        },
+        { workspace, home }
+      );
+      const s1 = first.structuredContent;
+      assert.equal(s1.rhythm.mode, "milestone");
+      assert.equal(s1.rhythm.activeSignal.kind, "milestone");
+      assert.equal(s1.rhythm.activeSignal.scopeSummary, "3 files updated in auth");
+      assert.equal(s1.rhythm.activeSignal.fileCount, 3);
+      assert.deepEqual(s1.rhythm.activeSignal.touchedFiles, [
+        "src/auth/login.mjs",
+        "src/auth/session.mjs",
+        "src/auth/guard.mjs"
+      ]);
+      assert.equal(s1.resumeRecap, null);
+
+      // Second milestone publish in the same turn overwrites the single slot (never stacks)
+      const second = await callTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Updated auth middleware and guard.",
+          milestone: true,
+          touchedFiles: ["src/auth/login.mjs", "src/auth/session.mjs", "src/auth/guard.mjs"]
+        },
+        { workspace, home }
+      );
+      const s2 = second.structuredContent;
+      assert.equal(s2.rhythm.mode, "milestone");
+      assert.equal(s2.rhythm.activeSignal.kind, "milestone");
+      assert.equal(s2.rhythm.activeSignal.scopeSummary, "3 files updated in auth");
+      const signalId = s2.rhythm.activeSignal.id;
+
+      // Same-turn stop hook preserves the single milestone signal without duplicating or clearing it
+      const stopRes = await runHookRunner(
+        "stop",
+        { cwd: workspace.root, last_assistant_message: "Auth middleware ready." },
+        { cwd: workspace.root, env: mcpEnv(workspace, home) }
+      );
+      assert.deepEqual(parseHookFrame(stopRes, "stop after milestone publish"), {});
+
+      const afterStop = await callTool("vibe_debrief_get_state", {}, { workspace, home });
+      assert.equal(afterStop.structuredContent.rhythm.mode, "milestone");
+      assert.equal(afterStop.structuredContent.rhythm.activeSignal.id, signalId);
+
+      // Acknowledge clears signal cleanly; second read stays quiet
+      const ack = await callTool(
+        "vibe_debrief_get_state",
+        { acknowledgeSignal: true, signalId },
+        { workspace, home }
+      );
+      assert.equal(ack.structuredContent.rhythm.mode, "quiet");
+      assert.equal(ack.structuredContent.rhythm.activeSignal, null);
+
+      const afterAck = await callTool("vibe_debrief_get_state", {}, { workspace, home });
+      assert.equal(afterAck.structuredContent.rhythm.mode, "quiet");
+      assert.equal(afterAck.structuredContent.rhythm.activeSignal, null);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("handles user-pull quietly and cold-start with a single non-duplicating signal", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+    try {
+      const userPull = await callTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Explained how the freshness lock works.",
+          moment: "user-pull"
+        },
+        { workspace, home }
+      );
+      assert.equal(userPull.structuredContent.rhythm.mode, "quiet");
+      assert.equal(userPull.structuredContent.rhythm.activeSignal, null);
+
+      const coldStart = await callTool(
+        "vibe_debrief_publish",
+        {
+          responseType: "implementation",
+          tldrHeadline: "Welcome back — 2 commits landed while you were away.",
+          moment: "cold-start"
+        },
+        { workspace, home }
+      );
+      assert.equal(coldStart.structuredContent.rhythm.mode, "cold-start");
+      assert.equal(coldStart.structuredContent.rhythm.activeSignal.kind, "cold-start");
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("Story 13.6 — Stop-hook synthesis gated behind milestone/cold-start rhythm", () => {
+  it("keeps routine stop quiet with no currentDebrief synthesis and zero AI HTTP requests", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+    workspace.write("src/helper.mjs", "export const v = 1;\n");
+
+    let aiRequests = 0;
+    const server = await startChatCompletionServer(({ res }) => {
+      aiRequests += 1;
+      respondWithChatJson(res, { responseType: "implementation", tldrHeadline: "Should never run." });
+    });
+
+    try {
+      const env = mcpEnv(workspace, home, {
+        VIBE_DEBRIEF_OPENAI_KEY: "test-key",
+        VIBE_DEBRIEF_OPENAI_BASE_URL: server.url,
+        VIBE_DEBRIEF_MODEL: "gemini-test"
+      });
+
+      const promptRes = await runHookRunner("user-prompt", { prompt: "Tidy helper." }, { cwd: workspace.root, env });
+      assert.deepEqual(parseHookFrame(promptRes, "user-prompt"), {});
+
+      const postRes = await runHookRunner(
+        "post-tool",
+        { tool_name: "Edit", tool_input: { file_path: join(workspace.root, "src/helper.mjs") } },
+        { cwd: workspace.root, env }
+      );
+      assert.deepEqual(parseHookFrame(postRes, "post-tool"), {});
+
+      const stopRes = await runHookRunner(
+        "stop",
+        { last_assistant_message: "Tidied the helper export." },
+        { cwd: workspace.root, env }
+      );
+      assert.deepEqual(parseHookFrame(stopRes, "stop (routine)"), {});
+
+      const persisted = readJsonFile(workspace.statePath);
+      assert.equal(persisted.turnCount, 1);
+      assert.equal(persisted.lastAssistantMessage, "Tidied the helper export.");
+      assert.equal(persisted.rhythm.mode, "quiet");
+      assert.equal(persisted.rhythm.activeSignal, null);
+      assert.equal(persisted.currentDebrief.id, "welcome-debrief");
+      assert.equal(persisted.history.length, 0);
+      assert.equal(aiRequests, 0, "routine stop must make zero AI synthesis requests");
+    } finally {
+      await server.close();
+      cleanup();
+    }
+  });
+
+  it("produces exactly one synthesis on a milestone stop (3+ distinct files via post-tool -> stop)", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+    workspace.write("src/auth/login.mjs", "export const login = () => true;\n");
+    workspace.write("src/auth/session.mjs", "export const session = () => true;\n");
+    workspace.write("src/auth/guard.mjs", "export const guard = () => true;\n");
+
+    try {
+      const env = mcpEnv(workspace, home);
+      await runHookRunner("user-prompt", { prompt: "Update auth flow." }, { cwd: workspace.root, env });
+      for (const file of ["src/auth/login.mjs", "src/auth/session.mjs", "src/auth/guard.mjs"]) {
+        await runHookRunner(
+          "post-tool",
+          { tool_name: "Edit", tool_input: { file_path: join(workspace.root, file) } },
+          { cwd: workspace.root, env }
+        );
+      }
+
+      const stopRes = await runHookRunner(
+        "stop",
+        { last_assistant_message: "Updated login, session, and guard." },
+        { cwd: workspace.root, env }
+      );
+      assert.deepEqual(parseHookFrame(stopRes, "stop (milestone)"), {});
+
+      const persisted = readJsonFile(workspace.statePath);
+      assert.equal(persisted.turnCount, 1);
+      assert.equal(persisted.rhythm.mode, "milestone");
+      assert.equal(persisted.rhythm.activeSignal.kind, "milestone");
+      assert.match(persisted.rhythm.activeSignal.scopeSummary, /3 files updated/);
+      assert.match(persisted.currentDebrief.id, /^debrief-/);
+      assert.equal(persisted.history.length, 1);
+      assert.equal(persisted.resumeRecap, null);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("produces one synthesis and cold-start resumeRecap on an aged session stop, then clears on next routine stop", { skip: needsGit }, async () => {
+    const workspace = createTempGitWorkspace({
+      prefix: "vibe-debrief-stop-cold-start-",
+      files: { "src/app.mjs": "export const v = 1;\n" }
+    });
+    const home = createTempHome({ prefix: "vibe-debrief-stop-cold-home-" });
+
+    try {
+      const env = mcpEnv(workspace, home);
+      // Create a dated gap commit after 2026-11-29T00:00:00Z
+      workspace.write("src/feature.mjs", "export const feature = 1;\n");
+      const { spawnSync } = await import("node:child_process");
+      const commitIso = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_DATE: commitIso,
+        GIT_COMMITTER_DATE: commitIso
+      };
+      spawnSync("git", ["add", "src/feature.mjs"], { cwd: workspace.root, env: gitEnv });
+      spawnSync("git", ["commit", "-q", "-m", "Add feature while away"], { cwd: workspace.root, env: gitEnv });
+
+      // Seed aged lastSessionAt (48h+ ago relative to current clock)
+      const agedIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      savePersistedState(workspace.root, {
+        lastSessionAt: agedIso,
+        recentTouchedFiles: []
+      });
+
+      const stop1 = await runHookRunner(
+        "stop",
+        { last_assistant_message: "Checked repo status." },
+        { cwd: workspace.root, env }
+      );
+      assert.deepEqual(parseHookFrame(stop1, "stop (cold-start)"), {});
+
+      const afterCold = readJsonFile(workspace.statePath);
+      assert.equal(afterCold.rhythm.mode, "cold-start");
+      assert.equal(afterCold.rhythm.activeSignal.kind, "cold-start");
+      assert.ok(afterCold.resumeRecap);
+      assert.ok(afterCold.resumeRecap.commits.some((c) => c.subject === "Add feature while away"));
+      assert.match(afterCold.currentDebrief.id, /^debrief-/);
+      assert.equal(afterCold.history.length, 1);
+
+      // Subsequent routine stop clears resumeRecap and stays quiet without synthesizing
+      await runHookRunner("user-prompt", { prompt: "Small tweak." }, { cwd: workspace.root, env });
+      await runHookRunner(
+        "post-tool",
+        { tool_name: "Edit", tool_input: { file_path: join(workspace.root, "src/app.mjs") } },
+        { cwd: workspace.root, env }
+      );
+      const stop2 = await runHookRunner(
+        "stop",
+        { last_assistant_message: "Tweaked app." },
+        { cwd: workspace.root, env }
+      );
+      assert.deepEqual(parseHookFrame(stop2, "stop (post-cold routine)"), {});
+
+      const afterRoutine = readJsonFile(workspace.statePath);
+      assert.equal(afterRoutine.rhythm.mode, "quiet");
+      assert.equal(afterRoutine.rhythm.activeSignal, null);
+      assert.equal(afterRoutine.resumeRecap, null);
+      assert.equal(afterRoutine.history.length, 1);
+      assert.equal(afterRoutine.currentDebrief.id, afterCold.currentDebrief.id);
+    } finally {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  });
+
+  it("preserves agentPublishedThisTurn debrief on routine stop with zero AI requests", async () => {
+    const { workspace, home, cleanup } = createTempFixture();
+
+    let aiRequests = 0;
+    const server = await startChatCompletionServer(({ res }) => {
+      aiRequests += 1;
+      respondWithChatJson(res, { responseType: "implementation", tldrHeadline: "Should never run." });
+    });
+
+    try {
+      const env = mcpEnv(workspace, home, {
+        VIBE_DEBRIEF_OPENAI_KEY: "test-key",
+        VIBE_DEBRIEF_OPENAI_BASE_URL: server.url,
+        VIBE_DEBRIEF_MODEL: "gemini-test"
+      });
+      const published = await callTool("vibe_debrief_publish", PUBLISH_ARGS, { workspace, home });
+      const publishedId = published.structuredContent.currentDebrief.id;
+
+      const stopRes = await runHookRunner(
+        "stop",
+        { last_assistant_message: "Published turn complete." },
+        { cwd: workspace.root, env }
+      );
+      assert.deepEqual(parseHookFrame(stopRes, "stop (agentPublished)"), {});
+
+      const persisted = readJsonFile(workspace.statePath);
+      assert.equal(persisted.currentDebrief.id, publishedId);
+      assert.equal(persisted.agentPublishedThisTurn, false);
+      assert.equal(persisted.rhythm.mode, "quiet");
+      assert.equal(persisted.history.length, 1);
+      assert.equal(aiRequests, 0);
+    } finally {
+      await server.close();
+      cleanup();
+    }
+  });
+});
+
+
+
+
+describe("Story 14.1 — Live Change Inspector payload over MCP stdio", () => {
+  const BACKOFF_SRC = [
+    "export function computeDelay(attempt) {",
+    "  return Math.min(1000, attempt * 100);",
+    "}",
+    "",
+    "export async function retryWithBackoff(task, attempts) {",
+    "  for (let i = 0; i < attempts; i++) {",
+    "    try {",
+    "      return await task();",
+    "    } catch (error) {",
+    "      await sleep(computeDelay(i));",
+    "    }",
+    "  }",
+    "  throw new Error('retryWithBackoff exhausted attempts');",
+    "}",
+    "",
+    "function sleep(ms) {",
+    "  return new Promise((resolve) => setTimeout(resolve, ms));",
+    "}",
+    ""
+  ].join("\n");
+  const RETRY_QUEUE_SRC = [
+    "import { retryWithBackoff } from \"./backoff.mjs\";",
+    "",
+    "export class RetryQueue {",
+    "  constructor(maxAttempts) {",
+    "    this.maxAttempts = maxAttempts;",
+    "  }",
+    "",
+    "  enqueue(run) {",
+    "    return retryWithBackoff(run, this.maxAttempts);",
+    "  }",
+    "}",
+    ""
+  ].join("\n");
+  const RETRY_QUEUE_TEST_SRC = [
+    "import assert from \"node:assert/strict\";",
+    "import { RetryQueue } from \"../src/retryQueue.mjs\";",
+    "",
+    "it(\"drains the queue\", () => {",
+    "  const queue = new RetryQueue(2);",
+    "  assert.ok(queue.enqueue(async () => 1));",
+    "});",
+    ""
+  ].join("\n");
+  const CACHE_SRC = [
+    "export const cache = new Map();",
+    "",
+    "export function cacheGet(key) {",
+    "  return cache.get(key);",
+    "}",
+    ""
+  ].join("\n");
+  const COMMIT_SUBJECT = "Add retry queue with backoff and tests";
+
+  function writeLinkedFixture(workspace) {
+    workspace.write("src/backoff.mjs", BACKOFF_SRC);
+    workspace.write("src/retryQueue.mjs", RETRY_QUEUE_SRC);
+    workspace.write("tests/retryQueue.test.mjs", RETRY_QUEUE_TEST_SRC);
+  }
+
+  it(
+    "vibe_debrief_get_state on a multi-file clean tree returns the head-commit inspector with all anchors resolving, zero AI, and zero .zcode writes",
+    { skip: needsGit },
+    async () => {
+      const workspace = createTempGitWorkspace({
+        prefix: "vibe-debrief-ci-stdio-head-",
+        files: { "README.md": "# Retry Studio\n\nInspector fixture repo.\n" }
+      });
+      const home = createTempHome({ prefix: "vibe-debrief-ci-stdio-head-home-" });
+
+      try {
+        writeLinkedFixture(workspace);
+        assert.equal(workspace.git(["add", "-A"]).status, 0);
+        assert.equal(workspace.git(["commit", "-qm", COMMIT_SUBJECT]).status, 0);
+        assert.equal(existsSync(join(workspace.root, ".zcode")), false);
+
+        const res = await callTool("vibe_debrief_get_state", {}, {
+          workspace,
+          home,
+          env: { VIBE_DEBRIEF_OPENAI_KEY: "", OPENAI_API_KEY: "" }
+        });
+
+        const inspector = res.structuredContent?.changeInspector;
+        assert.ok(inspector, "structuredContent must carry changeInspector");
+        assert.equal(inspector.schemaVersion, 1);
+        assert.equal(inspector.mode, "head-commit", "clean tree falls back to the HEAD commit");
+        assert.equal(inspector.aiUsed, false);
+
+        const head = workspace.git(["rev-parse", "HEAD"]).stdout.trim();
+        assert.equal(inspector.commit.shortHash, head.slice(0, 7));
+        assert.equal(inspector.commit.subject, COMMIT_SUBJECT);
+        assert.equal(inspector.badge.kind, "head-commit");
+        assert.equal(inspector.badge.shortHash, head.slice(0, 7));
+        assert.equal(inspector.badge.commitMessage, COMMIT_SUBJECT);
+
+        assert.deepEqual(
+          [
+            inspector.notches.plainWhy?.label,
+            inspector.notches.concreteFlow?.label,
+            inspector.notches.exactCode?.label
+          ],
+          ["Plain Why", "Concrete Flow", "Exact Code"],
+          "notch labels use the exact jargon-free wording"
+        );
+        assert.ok(inspector.notches.plainWhy.bullets.length >= 1);
+        assert.ok(
+          inspector.notches.concreteFlow.nodes.length > 0 &&
+            inspector.notches.concreteFlow.nodes.length <= 6,
+          "sidebar node cap holds"
+        );
+        const steps = inspector.notches.concreteFlow.edges.map((e) => e.stepNumber);
+        assert.deepEqual(steps, steps.map((_, i) => i + 1), "edges number 1..N");
+        assert.ok(inspector.notches.exactCode.files.length >= 3);
+        for (const file of inspector.notches.exactCode.files) {
+          assert.ok(file.hunks.length >= 1, `focused hunks for ${file.filePath}`);
+        }
+
+        assert.equal(inspector.freshness.status, "live");
+        assert.deepEqual(
+          lintChangeInspectorCopy(inspector),
+          [],
+          "the fluff lint must pass on all notch copy"
+        );
+        const anchorCount = assertChangeInspectorAnchorsResolve(
+          workspace.root,
+          inspector,
+          "stdio head-commit inspector"
+        );
+        assert.ok(anchorCount >= 3);
+
+        assert.equal(
+          existsSync(join(workspace.root, ".zcode")),
+          false,
+          "get_state must write zero files under .zcode/"
+        );
+      } finally {
+        workspace.cleanup();
+        home.cleanup();
+      }
+    }
+  );
+
+  it(
+    "vibe_debrief_get_state on a dirty working tree returns working-tree mode with resolving anchors, zero AI, and zero .zcode writes",
+    { skip: needsGit },
+    async () => {
+      const workspace = createTempGitWorkspace({
+        prefix: "vibe-debrief-ci-stdio-dirty-",
+        files: { "README.md": "# Retry Studio\n\nInspector fixture repo.\n" }
+      });
+      const home = createTempHome({ prefix: "vibe-debrief-ci-stdio-dirty-home-" });
+
+      try {
+        writeLinkedFixture(workspace);
+        workspace.git(["add", "-A"]);
+        workspace.git(["commit", "-qm", COMMIT_SUBJECT]);
+        workspace.write("src/backoff.mjs", BACKOFF_SRC.replace("attempt * 100", "attempt * 250"));
+        workspace.write("src/cache.mjs", CACHE_SRC);
+
+        const res = await callTool("vibe_debrief_get_state", {}, {
+          workspace,
+          home,
+          env: { VIBE_DEBRIEF_OPENAI_KEY: "", OPENAI_API_KEY: "" }
+        });
+
+        const inspector = res.structuredContent?.changeInspector;
+        assert.ok(inspector, "structuredContent must carry changeInspector");
+        assert.equal(inspector.mode, "working-tree");
+        assert.equal(inspector.aiUsed, false);
+        assert.equal(inspector.badge.kind, "working-tree");
+        assert.equal(inspector.commit, null);
+        assert.equal(JSON.stringify(inspector).includes(".zcode"), false);
+        assert.equal(JSON.stringify(inspector).includes("state.json"), false);
+
+        const cacheEntry = inspector.notches.exactCode.files.find(
+          (f) => f.filePath === "src/cache.mjs"
+        );
+        assert.ok(cacheEntry, "untracked file is part of the change set");
+        assert.ok(cacheEntry.hunks.length >= 1, "untracked file gets a synthesized focused hunk");
+
+        assert.deepEqual(
+          lintChangeInspectorCopy(inspector),
+          [],
+          "the fluff lint must pass on working-tree copy"
+        );
+        assertChangeInspectorAnchorsResolve(workspace.root, inspector, "stdio working-tree inspector");
+        assert.equal(
+          existsSync(join(workspace.root, ".zcode")),
+          false,
+          "dirty get_state must write zero files under .zcode/"
+        );
       } finally {
         workspace.cleanup();
         home.cleanup();

@@ -70,116 +70,72 @@ function stripXrayTags(html) {
   return String(html ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-describe("Story 4.1 & 6.1 — Panel ARIA landmarks, live regions & static markup", () => {
-  it("declares landmark role='banner' on top-bar hud-header", () => {
+describe("Story 4.1 & 13.1 — Calm HUD ARIA landmarks, live regions & static markup", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+
+  it("declares landmark role='banner' on 44px sticky calm-header and main focal region", () => {
     assert.match(
       PANEL_HTML,
-      /<header[^>]*class="[^"]*top-bar[^"]*hud-header[^"]*"[^>]*role="banner"/,
+      /<header[^>]*class="[^"]*calm-header[^"]*"[^>]*role="banner"/,
       "Header must declare role='banner' landmark"
     );
+    assert.match(styleText, /\.calm-header\s*\{[^}]*position:\s*sticky/);
+    assert.match(styleText, /--header-height:\s*44px/);
+    assert.match(styleText, /\.calm-header\s*\{[^}]*height:\s*var\(--header-height\)/);
+    assert.match(PANEL_HTML, /<main[^>]*class="[^"]*calm-main[^"]*"[^>]*id="calmMain"/);
+    assert.match(PANEL_HTML, /<section[^>]*class="[^"]*calm-focal-stage[^"]*"[^>]*id="calmFocalStage"/);
   });
 
-  it("declares role='tablist' with descriptive aria-label on 3-segment view-switcher", () => {
+  it("guards 320px narrow viewports with zero horizontal scroll and overflow-wrap: anywhere", () => {
+    assert.match(styleText, /overflow-x:\s*hidden/);
+    assert.match(styleText, /overflow-wrap:\s*anywhere/);
+    assert.match(styleText, /text-overflow:\s*ellipsis/);
+    assert.match(styleText, /@media\s*\(max-width:\s*320px\)/);
+  });
+
+  it("wires #btnGearSettings ARIA attributes to 240px 3-row #settingsPopover dialog", () => {
     assert.match(
       PANEL_HTML,
-      /<nav[^>]*class="[^"]*view-switcher[^"]*"[^>]*id="tabsNav"[^>]*role="tablist"[^>]*aria-label="[^"]+"/i,
-      "tabsNav must declare view-switcher class and role='tablist' with aria-label"
+      /<button[^>]*id="btnGearSettings"[^>]*aria-expanded="false"[^>]*aria-controls="settingsPopover"[^>]*aria-haspopup="dialog"/
     );
+    assert.match(
+      PANEL_HTML,
+      /<div[^>]*class="[^"]*settings-popover[^"]*"[^>]*id="settingsPopover"[^>]*role="dialog"[^>]*aria-hidden="true"/
+    );
+    assert.match(styleText, /\.settings-popover\s*\{[^}]*width:\s*240px/);
+    assert.match(PANEL_HTML, /id="gearThemeSelect"/);
+    assert.match(PANEL_HTML, /id="gearLanguageSelect"/);
+    assert.match(PANEL_HTML, /id="gearExportHtmlBtn"/);
   });
 
-  it("declares role='tab', aria-selected, aria-controls, and roving tabindex on all 3 view-switcher tabs", () => {
-    const tabExpectations = [
-      { id: "tabBtnHud", tab: "hud", selected: "true", tabindex: "0", controls: "tab-hud" },
-      { id: "tabBtnVisual", tab: "visual", selected: "false", tabindex: "-1", controls: "tab-visual" },
-      { id: "tabBtnMemory", tab: "memory", selected: "false", tabindex: "-1", controls: "tab-memory" }
-    ];
+  it("declares status-toast live region with DESIGN.md ok/warn/risk border tokens", () => {
+    assert.match(
+      PANEL_HTML,
+      /<div[^>]*class="[^"]*status-toast[^"]*"[^>]*id="toastBanner"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/
+    );
+    assert.match(styleText, /\.status-toast\s*\{[^}]*background:\s*var\(--bg-card\)/);
+    assert.match(styleText, /\.status-toast\.toast-ok\s*\{[^}]*border-color:\s*var\(--fresh-stroke\)/);
+    assert.match(styleText, /\.status-toast\.toast-warn\s*\{[^}]*border-color:\s*var\(--stale-stroke\)/);
+    assert.match(styleText, /\.status-toast\.toast-risk\s*\{[^}]*border-color:\s*var\(--risk-border\)/);
+  });
 
-    for (const exp of tabExpectations) {
-      const regex = new RegExp(
-        `<button[^>]*id="${exp.id}"[^>]*role="tab"[^>]*aria-selected="${exp.selected}"[^>]*aria-controls="${exp.controls}"[^>]*tabindex="${exp.tabindex}"[^>]*data-tab="${exp.tab}"`,
-        "i"
-      );
-      assert.match(PANEL_HTML, regex, `Tab button ${exp.id} must declare complete tab semantics`);
+  it("includes @media (prefers-reduced-motion: reduce) CSS guard", () => {
+    assert.match(styleText, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  });
+
+  it("removes all legacy PRD Won't-Do 4-card, persona, STE-80, and 3-tab Cockpit elements", () => {
+    for (const removedId of [
+      "bugStoryboardSection",
+      "implStoryboardSection",
+      "activePersonaPill",
+      "gearPersonaSelect",
+      "gearSteToggleBtn",
+      "tabsNav",
+      "btnDistill",
+      "btnXrayToggle"
+    ]) {
+      assert.equal(PANEL_HTML.includes(`id="${removedId}"`), false, `Legacy #${removedId} must be removed`);
     }
-  });
-
-  it("declares role='tabpanel', tabindex='0', and aria-labelledby on all 3 tab sections", () => {
-    const panelExpectations = [
-      { id: "tab-hud", labelledby: "tabBtnHud" },
-      { id: "tab-visual", labelledby: "tabBtnVisual" },
-      { id: "tab-memory", labelledby: "tabBtnMemory" }
-    ];
-
-    for (const exp of panelExpectations) {
-      const regex = new RegExp(
-        `<section[^>]*id="${exp.id}"[^>]*role="tabpanel"[^>]*aria-labelledby="${exp.labelledby}"[^>]*tabindex="0"`,
-        "i"
-      );
-      assert.match(PANEL_HTML, regex, `Section ${exp.id} must declare role='tabpanel' and aria-labelledby`);
-    }
-  });
-
-  it("declares polite live regions with role='status' and aria-live='polite' on toast, waiting badge, and inspector", () => {
-    assert.match(
-      PANEL_HTML,
-      /<div[^>]*id="toastBanner"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/,
-      "toastBanner must declare role='status', aria-live='polite', aria-atomic='true'"
-    );
-
-    assert.match(
-      PANEL_HTML,
-      /<span[^>]*id="waitingBadge"[^>]*role="status"[^>]*aria-live="polite"/,
-      "waitingBadge must declare role='status' and aria-live='polite'"
-    );
-
-    assert.match(
-      PANEL_HTML,
-      /<div[^>]*id="nodeInspectorBar"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/,
-      "nodeInspectorBar must declare role='status', aria-live='polite', aria-atomic='true'"
-    );
-  });
-
-  it("declares aria-pressed on toggle controls, dialog aria on gear-popover, and aria-expanded on triggers", () => {
-    assert.match(
-      PANEL_HTML,
-      /<button[^>]*id="btnXrayToggle"[^>]*data-mode="plain"[^>]*role="button"[^>]*aria-pressed="false"/,
-      "btnXrayToggle must declare role='button' and aria-pressed"
-    );
-    assert.match(
-      PANEL_HTML,
-      /<button[^>]*id="btnGearSettings"[^>]*aria-expanded="false"[^>]*aria-controls="gearPopover"[^>]*aria-haspopup="dialog"/,
-      "btnGearSettings must declare aria-expanded, aria-controls, and aria-haspopup='dialog'"
-    );
-    assert.match(
-      PANEL_HTML,
-      /<div[^>]*id="gearPopover"[^>]*role="dialog"[^>]*aria-label="Cockpit HUD Settings"[^>]*aria-hidden="true"/,
-      "gearPopover must declare role='dialog' and aria-hidden"
-    );
-    assert.match(
-      PANEL_HTML,
-      /<button[^>]*id="gearSteToggleBtn"[^>]*role="button"[^>]*aria-pressed="true"/,
-      "gearSteToggleBtn must declare role='button' and aria-pressed"
-    );
-    assert.match(
-      PANEL_HTML,
-      /<button[^>]*id="btnExplainerPlay"[^>]*role="button"[^>]*aria-pressed="false"/,
-      "btnExplainerPlay must declare role='button' and aria-pressed"
-    );
-    assert.match(
-      PANEL_HTML,
-      /<button[^>]*id="btnExplainerVoice"[^>]*role="button"[^>]*aria-pressed="false"/,
-      "btnExplainerVoice must declare role='button' and aria-pressed"
-    );
-    assert.match(
-      PANEL_HTML,
-      /<button[^>]*id="btnToggleCustomLesson"[^>]*aria-expanded="false"[^>]*aria-controls="customLessonForm"/,
-      "btnToggleCustomLesson must declare aria-expanded and aria-controls"
-    );
-    assert.match(
-      PANEL_HTML,
-      /<div[^>]*id="customLessonForm"[^>]*role="region"[^>]*aria-label="Add Lesson to ZCode Memory"/,
-      "customLessonForm must declare role='region' and aria-label"
-    );
   });
 });
 
@@ -222,8 +178,10 @@ describe("Story 4.1 — Focus rings & >= 3:1 contrast floor", () => {
 function createPanelDomEnvironment({
   reducedMotion = false,
   failToolCalls = false,
+  failAcknowledge = false,
   initTheme = "dark",
-  initialPersistedState = null
+  initialPersistedState = null,
+  clipboardMode = "ok"
 } = {}) {
   const elements = new Map();
   // Ids simulated as unresolvable (a real browser's setButtonBusy destroys
@@ -236,6 +194,7 @@ function createPanelDomEnvironment({
   const outboundMessages = [];
   const toolCalls = [];
   const canvasDrawOps = [];
+  const copiedTexts = [];
 
   let persistedSettings = {
     themePreference: initialPersistedState?.themePreference || "auto",
@@ -244,6 +203,157 @@ function createPanelDomEnvironment({
     ste100Enabled: initialPersistedState?.ste100Enabled !== undefined ? initialPersistedState.ste100Enabled : true,
     preferredModel: initialPersistedState?.preferredModel || "auto-cheapest"
   };
+  let mockTurnCount = initialPersistedState?.turnCount || 0;
+  let mockRhythmState = initialPersistedState?.rhythm || {
+    mode: "quiet",
+    activeSignal: null,
+    lastInspectedSignalId: null,
+    lastInspectedAt: null
+  };
+  let mockResumeRecap = initialPersistedState?.resumeRecap || null;
+  let mockChangeInspector =
+    initialPersistedState && "changeInspector" in initialPersistedState
+      ? initialPersistedState.changeInspector
+      : {
+          schemaVersion: 1,
+          mode: "working-tree",
+          derivedAt: "2026-12-01T00:00:00.000Z",
+          aiUsed: false,
+          branch: "main",
+          commit: null,
+          badge: { kind: "working-tree", label: "Working tree · 2 files", shortHash: null, commitMessage: null },
+          stats: { fileCount: 2, added: 6, deleted: 1 },
+          freshness: buildFreshnessStatusFixture(),
+          defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+          notches: {
+            plainWhy: {
+              label: "Plain Why",
+              headline: "2 files change around src/backoff.mjs.",
+              bullets: [
+                {
+                  id: "b1",
+                  kind: "change",
+                  label: "backoff.mjs",
+                  text: "src/backoff.mjs updates computeDelay (+4 -1 lines).",
+                  anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" },
+                  relatedFiles: ["src/backoff.mjs"],
+                  relatedNodeIds: ["n1"]
+                },
+                {
+                  id: "b2",
+                  kind: "change",
+                  label: "retryQueue.mjs",
+                  text: "src/retryQueue.mjs updates RetryQueue (+2 -0 lines).",
+                  anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3", symbol: "RetryQueue" },
+                  relatedFiles: ["src/retryQueue.mjs"],
+                  relatedNodeIds: ["n2"]
+                }
+              ]
+            },
+            concreteFlow: {
+              label: "Concrete Flow",
+              maxSidebarNodes: 6,
+              totalFilesChanged: 2,
+              overflowCount: 0,
+              nodes: [
+                {
+                  id: "n1",
+                  index: 1,
+                  label: "backoff.mjs",
+                  sublabel: "src",
+                  filePath: "src/backoff.mjs",
+                  symbol: "computeDelay",
+                  anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }
+                },
+                {
+                  id: "n2",
+                  index: 2,
+                  label: "retryQueue.mjs",
+                  sublabel: "src",
+                  filePath: "src/retryQueue.mjs",
+                  symbol: "RetryQueue",
+                  anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3", symbol: "RetryQueue" }
+                }
+              ],
+              edges: [
+                {
+                  id: "e1",
+                  stepNumber: 1,
+                  from: "n2",
+                  to: "n1",
+                  verb: "imports",
+                  kind: "import",
+                  anchor: { filePath: "src/retryQueue.mjs", line: 1, ref: "src/retryQueue.mjs:1", symbol: "computeDelay" }
+                }
+              ],
+              expandedNodes: ["src/backoff.mjs", "src/retryQueue.mjs"]
+            },
+            exactCode: {
+              label: "Exact Code",
+              files: [
+                {
+                  filePath: "src/backoff.mjs",
+                  origPath: null,
+                  nodeId: "n1",
+                  status: "modified",
+                  isBinary: false,
+                  existsOnDisk: true,
+                  added: 2,
+                  deleted: 1,
+                  anchor: { filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2", symbol: "computeDelay" },
+                  hunks: [
+                    {
+                      header: "@@ -1,3 +1,4 @@",
+                      oldStart: 1,
+                      oldCount: 3,
+                      newStart: 1,
+                      newCount: 4,
+                      context: "export function computeDelay(attempt)",
+                      firstChangedLine: 2,
+                      anchor: { filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2" },
+                      truncated: false,
+                      lines: [
+                        { type: "context", oldLine: 1, newLine: 1, text: "export function computeDelay(attempt) {" },
+                        { type: "del", oldLine: 2, newLine: null, text: "  return attempt * 100;" },
+                        { type: "add", oldLine: null, newLine: 2, text: "  const capped = Math.min(attempt, 6);" },
+                        { type: "add", oldLine: null, newLine: 3, text: "  return capped * 200;" }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  filePath: "src/retryQueue.mjs",
+                  origPath: null,
+                  nodeId: "n2",
+                  status: "modified",
+                  isBinary: false,
+                  existsOnDisk: true,
+                  added: 1,
+                  deleted: 0,
+                  anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3", symbol: "RetryQueue" },
+                  hunks: [
+                    {
+                      header: "@@ -1,3 +1,4 @@",
+                      oldStart: 1,
+                      oldCount: 3,
+                      newStart: 1,
+                      newCount: 4,
+                      context: "export class RetryQueue",
+                      firstChangedLine: 3,
+                      anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3" },
+                      truncated: false,
+                      lines: [
+                        { type: "context", oldLine: 1, newLine: 1, text: "import { computeDelay } from './backoff.mjs';" },
+                        { type: "add", oldLine: null, newLine: 3, text: "  enqueue(job) { return computeDelay(job.attempts); }" }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          anchors: []
+        };
 
   function makeClassList(initial = []) {
     const set = new Set(initial);
@@ -270,7 +380,7 @@ function createPanelDomEnvironment({
 
   function parseRenderedChildren(html) {
     const children = [];
-    const tagRe = /<(g|div|button|span)\s+([^>]*class="[^"]*(?:diagram-node-group|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|concept-pill|stage1-drawer|popout-btn|stage1-close|pulse-dot|pulse-icon|pulse-label)[^"]*"[^>]*)>/gi;
+    const tagRe = /<(g|div|button|span)\s+([^>]*class="[^"]*(?:diagram-node-group|flow-node|flow-edge|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|concept-pill|stage1-drawer|popout-btn|stage1-close|pulse-dot|pulse-icon|pulse-label|file-line-link|code-proof-file|code-proof-hunk|code-proof-line)[^"]*"[^>]*)>/gi;
     for (const m of html.matchAll(tagRe)) {
       // Extract the id attribute if present so the element gets registered in the global map
       const idMatch = m[2].match(/\bid="([^"]+)"/);
@@ -430,6 +540,10 @@ function createPanelDomEnvironment({
     language: persistedSettings.language,
     preferredModel: persistedSettings.preferredModel,
     themePreference: persistedSettings.themePreference,
+    turnCount: mockTurnCount,
+    rhythm: mockRhythmState,
+    resumeRecap: mockResumeRecap,
+    changeInspector: mockChangeInspector,
     personas: [
       { id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor", tagline: "Plain clarity" },
       { id: "visual-mapper", name: "Visual Mapper", badge: "🗺️ Visual Mapper", tagline: "Diagrams first" }
@@ -470,7 +584,21 @@ function createPanelDomEnvironment({
       return rafCalls;
     },
     cancelAnimationFrame: () => {},
-    navigator: { clipboard: { writeText: async () => {} } },
+    navigator:
+      clipboardMode === "unavailable"
+        ? {}
+        : {
+            clipboard: {
+              writeText:
+                clipboardMode === "reject"
+                  ? async () => {
+                      throw new Error("Clipboard denied");
+                    }
+                  : async (text) => {
+                      copiedTexts.push(text);
+                    }
+            }
+          },
     document: {
       documentElement,
       body,
@@ -562,6 +690,27 @@ function createPanelDomEnvironment({
                 })
               );
             } else if (msg.params?.name === "vibe_debrief_get_state") {
+              const args = msg.params.arguments || {};
+              if (args.acknowledgeSignal === true && failAcknowledge) {
+                queueMicrotask(() =>
+                  dispatchWindowMessage({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    error: { code: -32000, message: "Acknowledge RPC failed" }
+                  })
+                );
+                return;
+              }
+              if (args.acknowledgeSignal === true) {
+                mockRhythmState = {
+                  ...mockRhythmState,
+                  mode: "quiet",
+                  activeSignal: null,
+                  lastInspectedSignalId: args.signalId || mockRhythmState?.activeSignal?.id || null,
+                  lastInspectedAt: "2026-12-01T12:00:00.000Z"
+                };
+                mockResumeRecap = null;
+              }
               queueMicrotask(() =>
                 dispatchWindowMessage({
                   jsonrpc: "2.0",
@@ -609,6 +758,7 @@ function createPanelDomEnvironment({
     documentElement,
     body,
     canvasDrawOps,
+    copiedTexts,
     outboundMessages,
     toolCalls,
     getPersistedSettings: () => ({ ...persistedSettings }),
@@ -621,6 +771,18 @@ function createPanelDomEnvironment({
     dispatchWindowEvent: (event) => sandbox.window.dispatchEvent(event),
     dispatchWindowMessage,
     pushState(structuredContent) {
+      if (structuredContent && typeof structuredContent.turnCount === "number") {
+        mockTurnCount = structuredContent.turnCount;
+      }
+      if (structuredContent && structuredContent.rhythm) {
+        mockRhythmState = structuredContent.rhythm;
+      }
+      if (structuredContent && "resumeRecap" in structuredContent) {
+        mockResumeRecap = structuredContent.resumeRecap;
+      }
+      if (structuredContent && "changeInspector" in structuredContent) {
+        mockChangeInspector = structuredContent.changeInspector;
+      }
       dispatchWindowMessage({
         jsonrpc: "2.0",
         method: "ui/notifications/tool-result",
@@ -633,2726 +795,153 @@ function createPanelDomEnvironment({
   };
 }
 
-describe("Story 4.1 — Interactive ARIA state updates & keyboard navigation", () => {
-  it("updates aria-selected, roving tabindex, and panel visibility when switchTab is invoked", () => {
-    const { elements } = createPanelDomEnvironment();
-
-    const hudBtn = elements.get("tabBtnHud");
-    const memoryBtn = elements.get("tabBtnMemory");
-    const hudPanel = elements.get("tab-hud");
-    const memoryPanel = elements.get("tab-memory");
-
-    assert.equal(hudBtn.getAttribute("aria-selected"), "true");
-    assert.equal(hudBtn.getAttribute("tabindex"), "0");
-    assert.equal(memoryBtn.getAttribute("aria-selected"), "false");
-    assert.equal(memoryBtn.getAttribute("tabindex"), "-1");
-
-    const clickListeners = memoryBtn.listeners.get("click") || [];
-    assert.ok(clickListeners.length > 0, "Memory & History tab must have click listener");
-    clickListeners[0]();
-
-    assert.equal(hudBtn.getAttribute("aria-selected"), "false");
-    assert.equal(hudBtn.getAttribute("tabindex"), "-1");
-    assert.equal(memoryBtn.getAttribute("aria-selected"), "true");
-    assert.equal(memoryBtn.getAttribute("tabindex"), "0");
-    assert.equal(memoryPanel.style.display, "block");
-    assert.equal(hudPanel.style.display, "none");
-  });
-
-  it("navigates 3-segment view-switcher tabs with ArrowRight, ArrowLeft, Home, and End (wrapping around)", () => {
-    const { elements } = createPanelDomEnvironment();
-
-    const tabsNav = elements.get("tabsNav");
-    const keydownListeners = tabsNav.listeners.get("keydown") || [];
-    assert.ok(keydownListeners.length > 0, "tabsNav must have keydown listener");
-    const onKeydown = keydownListeners[0];
-
-    const hudBtn = elements.get("tabBtnHud");
-    const visualBtn = elements.get("tabBtnVisual");
-    const memoryBtn = elements.get("tabBtnMemory");
-
-    hudBtn.focus();
-    let defaultPrevented = false;
-    onKeydown({
-      key: "ArrowRight",
-      preventDefault: () => {
-        defaultPrevented = true;
-      }
-    });
-
-    assert.ok(defaultPrevented, "ArrowRight must preventDefault");
-    assert.equal(visualBtn.getAttribute("aria-selected"), "true");
-    assert.equal(visualBtn.getAttribute("tabindex"), "0");
-    assert.equal(hudBtn.getAttribute("aria-selected"), "false");
-
-    onKeydown({ key: "ArrowRight", preventDefault: () => {} });
-    assert.equal(memoryBtn.getAttribute("aria-selected"), "true");
-
-    onKeydown({ key: "ArrowRight", preventDefault: () => {} });
-    assert.equal(hudBtn.getAttribute("aria-selected"), "true");
-
-    onKeydown({ key: "ArrowLeft", preventDefault: () => {} });
-    assert.equal(memoryBtn.getAttribute("aria-selected"), "true");
-
-    onKeydown({ key: "Home", preventDefault: () => {} });
-    assert.equal(hudBtn.getAttribute("aria-selected"), "true");
-
-    onKeydown({ key: "End", preventDefault: () => {} });
-    assert.equal(memoryBtn.getAttribute("aria-selected"), "true");
-  });
-
-  it("updates aria-pressed on xray-toggle and gear STE-80 toggle", () => {
-    const { elements } = createPanelDomEnvironment();
-
-    const xrayBtn = elements.get("btnXrayToggle");
-    const steBtn = elements.get("gearSteToggleBtn");
-
-    assert.equal(xrayBtn.getAttribute("aria-pressed"), "false");
-    assert.equal(xrayBtn.getAttribute("data-mode"), "plain");
-
-    xrayBtn.dispatchEvent({ type: "click" });
-    assert.equal(xrayBtn.getAttribute("aria-pressed"), "true");
-    assert.equal(xrayBtn.getAttribute("data-mode"), "tech");
-
-    xrayBtn.dispatchEvent({ type: "click" });
-    assert.equal(xrayBtn.getAttribute("aria-pressed"), "false");
-    assert.equal(xrayBtn.getAttribute("data-mode"), "plain");
-
-    assert.ok(steBtn.hasAttribute("aria-pressed"));
-  });
-
-  it("dismisses inline custom lesson form and restores focus on Escape key", () => {
-    const { elements, getActiveElement, dispatchWindowEvent } = createPanelDomEnvironment();
-
-    const toggleBtn = elements.get("btnToggleCustomLesson");
-    const form = elements.get("customLessonForm");
-    const titleInput = elements.get("customLessonTitle");
-
-    form.style.display = "none";
-    assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
-
-    const toggleClick = toggleBtn.listeners.get("click") || [];
-    assert.ok(toggleClick.length > 0, "Toggle button must have click listener");
-    toggleClick[0]();
-
-    assert.equal(form.style.display, "block");
-    assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
-    assert.equal(getActiveElement(), titleInput, "Focus should move to first form input on open");
-
-    const formKeydown = form.listeners.get("keydown") || [];
-    assert.ok(formKeydown.length > 0, "Form element must have keydown listener");
-
-    let defaultPrevented = false;
-    formKeydown[0]({
-      key: "Escape",
-      preventDefault: () => {
-        defaultPrevented = true;
-      }
-    });
-
-    assert.ok(defaultPrevented, "Escape must preventDefault");
-    assert.equal(form.style.display, "none", "Form must close on Escape");
-    assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
-    assert.equal(getActiveElement(), toggleBtn, "Focus must return to toggle button on dismiss");
-
-    toggleClick[0]();
-    assert.equal(form.style.display, "block");
-
-    dispatchWindowEvent({
-      type: "keydown",
-      key: "Escape",
-      preventDefault: () => {}
-    });
-
-    assert.equal(form.style.display, "none", "Window-level Escape must also dismiss form");
-    assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
-    assert.equal(getActiveElement(), toggleBtn);
-  });
-
-  it("toggles aria-pressed on explainer play and voice controls", () => {
-    const { elements } = createPanelDomEnvironment();
-
-    const playBtn = elements.get("btnExplainerPlay");
-    const voiceBtn = elements.get("btnExplainerVoice");
-
-    assert.equal(playBtn.getAttribute("aria-pressed"), "false");
-    assert.equal(voiceBtn.getAttribute("aria-pressed"), "false");
-
-    const playClick = playBtn.listeners.get("click") || [];
-    assert.ok(playClick.length > 0, "Play button must have click listener");
-    playClick[0]();
-    assert.equal(playBtn.getAttribute("aria-pressed"), "true");
-
-    playClick[0]();
-    assert.equal(playBtn.getAttribute("aria-pressed"), "false");
-
-    const voiceClick = voiceBtn.listeners.get("click") || [];
-    assert.ok(voiceClick.length > 0, "Voice button must have click listener");
-    voiceClick[0]();
-    assert.equal(voiceBtn.getAttribute("aria-pressed"), "true");
-
-    voiceClick[0]();
-    assert.equal(voiceBtn.getAttribute("aria-pressed"), "false");
-  });
-
-  it("navigates explainer scene pills with ArrowRight, ArrowLeft, Home, and End", () => {
-    const { elements, dispatchWindowMessage } = createPanelDomEnvironment();
-
-    dispatchWindowMessage({
-      jsonrpc: "2.0",
-      method: "ui/notifications/tool-result",
-      params: {
-        structuredContent: {
-          projectName: "demo-a11y-app",
-          activePersona: "vibe-mentor",
-          personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-          ste100Enabled: true,
-          confirmedLessons: [],
-          history: [],
-          currentDebrief: {
-            responseType: "implementation",
-            complexity: { level: "complex" },
-            tldrHeadline: "Complex scene flow.",
-            diagram: { nodes: [], edges: [] },
-            explainerScenes: [
-              { title: "Scene 1: Setup", narration: "First step." },
-              { title: "Scene 2: Execute", narration: "Second step." },
-              { title: "Scene 3: Complete", narration: "Third step." }
-            ]
-          }
-        }
-      }
-    });
-
-    const pillsContainer = elements.get("explainerScenePills");
-    const keydownListeners = pillsContainer.listeners.get("keydown") || [];
-    assert.ok(keydownListeners.length > 0, "explainerScenePills must have keydown listener");
-    const onKeydown = keydownListeners[0];
-
-    const pills = [
-      makeScenePill("Scene 1", 0, true),
-      makeScenePill("Scene 2", 1, false),
-      makeScenePill("Scene 3", 2, false)
-    ];
-
-    function makeScenePill(title, idx, isActive) {
-      const p = elements.get(`scene-pill-${idx}`) || {
-        classList: {
-          contains: (cls) => (cls === "active" ? p._active : cls === "scene-pill"),
-          add: () => {},
-          remove: () => {}
-        },
-        _active: isActive,
-        focus: () => {},
-        addEventListener: () => {},
-        getAttribute: (attr) => (attr === "data-sidx" ? String(idx) : null)
-      };
-      p._active = isActive;
-      return p;
-    }
-
-    pillsContainer.querySelectorAll = (sel) => (sel === ".scene-pill" ? pills : []);
-
-    let prevented = false;
-    onKeydown({
-      key: "ArrowRight",
-      preventDefault: () => {
-        prevented = true;
-      }
-    });
-    assert.ok(prevented);
-  });
-
-  it("updates polite live regions on toast display and node inspector updates", async () => {
+describe("Story 13.1 — Calm HUD popover, focus return, toast, Language & inert Export", () => {
+  it("toggles #settingsPopover aria-expanded/aria-hidden, closes on outside click, and returns focus on Escape", async () => {
     const env = createPanelDomEnvironment();
     await env.flush();
 
-    const toastBanner = env.elements.get("toastBanner");
-    const toastText = env.elements.get("toastText");
-    const inspector = env.elements.get("nodeInspectorBar");
-
-    assert.equal(toastBanner.getAttribute("role"), "status");
-    assert.equal(toastBanner.getAttribute("aria-live"), "polite");
-    assert.equal(inspector.getAttribute("role"), "status");
-    assert.equal(inspector.getAttribute("aria-live"), "polite");
-
-    const exportBtn = env.elements.get("gearExportHtmlBtn");
-    await exportBtn.listeners.get("click")[0]();
-
-    assert.ok(toastBanner.classList.contains("visible"), "Toast banner should be visible after HTML export");
-    assert.ok(toastBanner.classList.contains("toast-ok"), "Successful export should use toast-ok variant");
-    assert.match(toastText.textContent, /Saved vibe-debrief-test\.html/i, "Toast text should announce export in live region");
-  });
-});
-
-describe("Story 4.2 & UX Ergonomics — Keyboard SVG nodes, history replay, reduced motion & contrast", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
-  const lightVars = resolveCssAliases({
-    ...darkVars,
-    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
-  });
-
-  it("ensures .btn-primary satisfies WCAG AA >= 4.5:1 contrast and interactive controls carry aria-labels", () => {
-    const primaryBgDark = darkVars["--accent"];
-    const primaryFgDark = darkVars["--text-on-accent"];
-    const primaryBgLight = lightVars["--accent"];
-    const primaryFgLight = lightVars["--text-on-accent"];
-
-    assert.match(styleText, /\.btn-primary\s*\{[^}]*background:\s*var\(--accent\)[^}]*color:\s*var\(--text-on-accent\)/s);
-    assert.ok(contrastRatio(primaryFgDark, primaryBgDark) >= 4.5, "Dark .btn-primary must meet >= 4.5:1");
-    assert.ok(contrastRatio(primaryFgLight, primaryBgLight) >= 4.5, "Light .btn-primary must meet >= 4.5:1");
-
-    for (const id of [
-      "btnDistill",
-      "btnXrayToggle",
-      "btnGearSettings",
-      "gearThemeSelect",
-      "gearLanguageSelect",
-      "gearPersonaSelect",
-      "gearSteToggleBtn",
-      "gearModelSelect",
-      "gearExportHtmlBtn",
-      "btnExplainerPrev",
-      "btnExplainerNext",
-      "customLessonTitle",
-      "customLessonSummary"
-    ]) {
-      const re = new RegExp(`id="${id}"[^>]*aria-label="[^"]+"`, "i");
-      assert.match(PANEL_HTML, re, `Control #${id} must declare descriptive aria-label`);
-    }
-  });
-
-  it("declares @media (prefers-reduced-motion: reduce) in CSS and avoids rAF pulse loops when enabled", () => {
-    assert.match(styleText, /@media\s*\(prefers-reduced-motion:\s*reduce\)/i);
-
-    const env = createPanelDomEnvironment({ reducedMotion: true });
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        responseType: "implementation",
-        complexity: { level: "complex", reason: "Multi-layer" },
-        tldrHeadline: "Reduced motion check.",
-        diagram: {
-          nodes: [
-            { id: "n1", label: "Step 1", risk: "low" },
-            { id: "n2", label: "Step 2", risk: "high" }
-          ],
-          edges: [{ from: "n1", to: "n2", stepNumber: 1 }]
-        },
-        explainerScenes: [{ title: "Scene 1", narration: "Static frame.", highlightNodeIds: ["n1"] }]
-      }
-    });
-
-    const playBtn = env.elements.get("btnExplainerPlay");
-    playBtn.dispatchEvent({ type: "click" });
-    assert.equal(env.getRafCalls(), 0, "Reduced motion must not schedule continuous rAF pulse loop");
-    assert.equal(
-      env.canvasDrawOps.some((op) => op.op === "arc"),
-      false,
-      "Reduced motion must not draw moving pulse dots"
-    );
-    assert.ok(
-      env.canvasDrawOps.some((op) => op.op === "fillText" && op.text.includes("Scene 1")),
-      "Reduced motion must still render the static highlighted scene frame"
-    );
-  });
-
-  it("supports Enter/Space keyboard inspection and toggle-off on SVG diagram nodes with escaped aria-labels", () => {
-    const env = createPanelDomEnvironment();
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        responseType: "bug",
-        tldrHeadline: "Node keyboard check.",
-        diagram: {
-          title: "Flow",
-          nodes: [
-            { id: "n1", label: 'Auth "Guard" <script>', role: "Security", risk: "high", file: "src/auth.mjs" },
-            { id: "n2", label: "Store", role: "State", risk: "low", file: "src/store.mjs" }
-          ],
-          edges: [{ from: "n1", to: "n2", stepNumber: 1 }]
-        }
-      }
-    });
-
-    const svg = env.elements.get("diagramSvg");
-    const inspector = env.elements.get("nodeInspectorBar");
-    let nodes = svg.querySelectorAll(".diagram-node-group");
-    assert.equal(nodes.length, 2);
-    assert.equal(nodes[0].getAttribute("tabindex"), "0");
-    assert.equal(nodes[0].getAttribute("role"), "button");
-    assert.equal(nodes[0].getAttribute("aria-pressed"), "false");
-    assert.match(nodes[0].getAttribute("aria-label"), /Auth "Guard" <script>/);
-    assert.equal(svg.innerHTML.includes("<script>"), false, "Hostile aria-label characters must be escaped in SVG markup");
-
-    nodes[0].dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-    assert.ok(inspector.classList.contains("has-selection"));
-    assert.match(inspector.innerHTML, /Security/);
-    assert.match(inspector.innerHTML, /src\/auth\.mjs/);
-
-    nodes = svg.querySelectorAll(".diagram-node-group");
-    assert.equal(nodes[0].getAttribute("aria-pressed"), "true");
-
-    nodes[0].dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
-    assert.equal(inspector.classList.contains("has-selection"), false);
-    nodes = svg.querySelectorAll(".diagram-node-group");
-    assert.equal(nodes[0].getAttribute("aria-pressed"), "false");
-  });
-
-  it("supports keyboard loading of history snapshots and 1-click Return to Latest restoration", () => {
-    const env = createPanelDomEnvironment();
-    const liveDebrief = {
-      id: "turn-live",
-      responseType: "implementation",
-      createdAt: "2026-11-23T12:00:00.000Z",
-      tldrHeadline: "Latest live turn.",
-      diagram: { nodes: [], edges: [] }
-    };
-    const pastDebrief = {
-      id: "turn-past",
-      responseType: "bug",
-      createdAt: "2026-11-23T11:30:00.000Z",
-      tldrHeadline: "Previous bug turn.",
-      diagram: { nodes: [], edges: [] }
-    };
-
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [pastDebrief],
-      currentDebrief: liveDebrief
-    });
-
-    const historyContainer = env.elements.get("historyListContainer");
-    const items = historyContainer.querySelectorAll(".history-item");
-    assert.equal(items.length, 1);
-    assert.equal(items[0].getAttribute("tabindex"), "0");
-    assert.equal(items[0].getAttribute("role"), "button");
-    assert.match(items[0].getAttribute("aria-label"), /Previous bug turn/);
-
-    items[0].dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-    const snapshotBanner = env.elements.get("historySnapshotBanner");
-    assert.equal(snapshotBanner.style.display, "flex");
-    assert.equal(
-      readXrayRepresentation(env.elements.get("tldrHeadline").innerHTML, "plain"),
-      "Previous bug turn."
-    );
-    assert.equal(env.getActiveElement(), env.elements.get("btnReturnLatest"));
-
-    env.elements.get("btnReturnLatest").dispatchEvent({ type: "click" });
-    assert.equal(snapshotBanner.style.display, "none");
-    assert.equal(
-      readXrayRepresentation(env.elements.get("tldrHeadline").innerHTML, "plain"),
-      "Latest live turn."
-    );
-    assert.equal(env.getActiveElement(), env.elements.get("tabBtnHud"));
-  });
-
-  it("opens Visual tab on Enter/Space from complexityPill and surfaces RPC errors + missing field focus", async () => {
-    const env = createPanelDomEnvironment({ failToolCalls: true });
-    await env.flush();
-
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "turn-complex-1",
-        responseType: "implementation",
-        complexity: { level: "complex", reason: "Multi-layer" },
-        tldrHeadline: "Complex workflow.",
-        diagram: { nodes: [], edges: [] },
-        explainerScenes: [{ title: "Scene 1", narration: "Step one." }]
-      }
-    });
-
-    const compPill = env.elements.get("complexityPill");
-    assert.equal(compPill.getAttribute("role"), "button");
-    assert.equal(compPill.getAttribute("tabindex"), "0");
-    compPill.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-    assert.equal(env.elements.get("tab-visual").style.display, "block");
-
-    env.elements.get("btnToggleCustomLesson").dispatchEvent({ type: "click" });
-    env.elements.get("customLessonTitle").value = "";
-    env.elements.get("btnSaveCustomLesson").dispatchEvent({ type: "click" });
-    assert.equal(env.getActiveElement(), env.elements.get("customLessonTitle"));
-    assert.match(env.elements.get("toastText").textContent, /title/i);
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-warn"));
-
-    const steBtn = env.elements.get("gearSteToggleBtn");
-    steBtn.dispatchEvent({ type: "click" });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(steBtn.disabled, false);
-    assert.equal(steBtn.hasAttribute("aria-busy"), false);
-    assert.match(env.elements.get("toastText").textContent, /Could not toggle STE-80/i);
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-risk"));
-  });
-
-  it("resets stale nodeInspectorBar & file chips across turns and honors Field Desk Light button/banner contrast", () => {
-    assert.match(styleText, /body\.theme-light \.btn-success[\s\S]*color:\s*var\(--text-primary\)/);
-    assert.match(styleText, /body\.theme-light \.status-banner[\s\S]*color:\s*var\(--text-primary\)/);
-    assert.match(styleText, /\.toast-banner\.toast-warn/);
-    assert.match(styleText, /\.toast-banner\.toast-risk/);
-
-    const env = createPanelDomEnvironment();
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "turn-1",
-        responseType: "implementation",
-        tldrHeadline: "Turn 1",
-        touchedFiles: [{ path: "src/a.mjs", shortName: "a.mjs", role: "Logic", risk: "medium", icon: "📄" }],
-        diagram: {
-          title: "Flow 1",
-          nodes: [{ id: "n1", label: "Node A", role: "Logic", risk: "medium", file: "src/a.mjs" }],
-          edges: []
-        }
-      }
-    });
-
-    const svg = env.elements.get("diagramSvg");
-    const inspector = env.elements.get("nodeInspectorBar");
-    svg.querySelectorAll(".diagram-node-group")[0].dispatchEvent({ type: "click" });
-    assert.ok(inspector.classList.contains("has-selection"));
-    assert.match(inspector.innerHTML, /Node A/);
-
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "turn-2",
-        responseType: "implementation",
-        tldrHeadline: "Turn 2",
-        touchedFiles: [],
-        diagram: { title: "Flow 2", nodes: [], edges: [] }
-      }
-    });
-
-    assert.equal(inspector.classList.contains("has-selection"), false);
-    assert.equal(inspector.innerHTML.includes("Node A"), false);
-    assert.equal(env.elements.get("touchedFilesStrip").innerHTML, "");
-
-    env.elements.get("btnToggleCustomLesson").dispatchEvent({ type: "click" });
-    let stopped = false;
-    env.elements.get("customLessonForm").dispatchEvent({
-      type: "keydown",
-      key: "Escape",
-      preventDefault() {},
-      stopPropagation() {
-        stopped = true;
-      }
-    });
-    assert.equal(stopped, true);
-    assert.equal(env.elements.get("customLessonForm").style.display, "none");
-  });
-
-  it("enforces Field Desk Light semantic wash contrast, unmatched file-chip toggle, and Visual empty-tour prompt", () => {
-    for (const selector of [
-      "body\\.theme-light \\.view-tab\\.active",
-      "body\\.theme-light \\.pill-impl",
-      "body\\.theme-light \\.pill-success",
-      "body\\.theme-light \\.xray-toggle\\[data-mode=\"tech\"\\]",
-      "body\\.theme-light \\.distill-btn"
-    ]) {
-      assert.match(styleText, new RegExp(`${selector}[\\s\\S]*color:\\s*var\\(--text-primary\\)`));
-    }
-
-    const env = createPanelDomEnvironment();
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "turn-complex",
-        responseType: "implementation",
-        tldrHeadline: "Complex turn",
-        realWorldAnalogy: "",
-        complexity: { level: "complex", reason: "Multi-layer" },
-        touchedFiles: [
-          { path: "src/node.mjs", shortName: "node.mjs", role: "Logic", risk: "medium", icon: "📄" },
-          { path: "docs/notes.md", shortName: "notes.md", role: "Docs", risk: "low", icon: "📝" }
-        ],
-        diagram: {
-          title: "Flow",
-          nodes: [{ id: "n1", label: "Node A", role: "Logic", risk: "medium", file: "src/node.mjs" }],
-          edges: []
-        },
-        explainerScenes: [{ title: "Scene 1", narration: "Walkthrough step." }]
-      }
-    });
-
-    assert.equal(env.elements.get("analogyBox").style.display, "none");
-
-    const svg = env.elements.get("diagramSvg");
-    const strip = env.elements.get("touchedFilesStrip");
-    const inspector = env.elements.get("nodeInspectorBar");
-    svg.querySelectorAll(".diagram-node-group")[0].dispatchEvent({ type: "click" });
-    assert.equal(svg.querySelectorAll(".diagram-node-group")[0].getAttribute("aria-pressed"), "true");
-
-    strip.querySelectorAll(".file-badge")[1].dispatchEvent({ type: "click" });
-    assert.equal(svg.querySelectorAll(".diagram-node-group")[0].getAttribute("aria-pressed"), "false");
-    assert.equal(strip.querySelectorAll(".file-badge")[1].getAttribute("aria-pressed"), "true");
-    assert.match(inspector.innerHTML, /docs\/notes\.md/);
-
-    strip.querySelectorAll(".file-badge")[1].dispatchEvent({ type: "click" });
-    assert.equal(strip.querySelectorAll(".file-badge")[1].getAttribute("aria-pressed"), "false");
-    assert.equal(inspector.classList.contains("has-selection"), false);
-
-    // Open Visual tab on complex turn, then push a simple turn -> Visual stays open showing empty-tour prompt
-    env.elements.get("tabBtnVisual").dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("tab-visual").style.display, "block");
-    assert.equal(env.elements.get("explainerStageWrap").style.display, "block");
-
-    env.pushState({
-      projectName: "ux-test",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "turn-simple",
-        responseType: "implementation",
-        tldrHeadline: "Simple turn",
-        realWorldAnalogy: "A clear sign.",
-        complexity: { level: "simple", reason: "Single step" },
-        touchedFiles: [],
-        diagram: { title: "Simple", nodes: [], edges: [] },
-        explainerScenes: []
-      }
-    });
-
-    assert.equal(env.elements.get("tab-visual").style.display, "block");
-    assert.equal(env.elements.get("explainerStageWrap").style.display, "none");
-    assert.equal(env.elements.get("visualEmptyPrompt").style.display, "flex");
-    assert.equal(env.elements.get("analogyBox").style.display, "block");
-  });
-});
-
-describe("Story 6.1 — 1-strip Cockpit HUD header, gear-popover, 10s Radar & transient state", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-
-  it("renders a 1-strip hud-header without stacked mode/persona rows and declares 320px wrap guard", () => {
-    assert.equal(PANEL_HTML.includes("mode-switcher-row"), false, "Stacked mode-switcher-row must be removed");
-    assert.equal(PANEL_HTML.includes("persona-row"), false, "Stacked persona-row must be removed");
-    assert.match(styleText, /@media\s*\(max-width:\s*340px\)/);
-    assert.match(styleText, /\.gear-popover\s*\{[^}]*width:\s*235px/s);
-    assert.match(PANEL_HTML, /version:\s*"0\.4\.0"/);
-  });
-
-  it("opens/closes gear-popover via button, outside click, and Escape with focus restoration", () => {
-    const env = createPanelDomEnvironment();
     const gearBtn = env.elements.get("btnGearSettings");
-    const popover = env.elements.get("gearPopover");
-
+    const popover = env.elements.get("settingsPopover");
     assert.equal(gearBtn.getAttribute("aria-expanded"), "false");
     assert.equal(popover.getAttribute("aria-hidden"), "true");
+    assert.equal(popover.classList.contains("open"), false);
 
     gearBtn.dispatchEvent({ type: "click" });
-    assert.ok(popover.classList.contains("open"));
     assert.equal(gearBtn.getAttribute("aria-expanded"), "true");
     assert.equal(popover.getAttribute("aria-hidden"), "false");
+    assert.equal(popover.classList.contains("open"), true);
 
-    // Outside document click closes popover
-    env.dispatchDocumentEvent({ type: "click", target: env.body });
-    assert.equal(popover.classList.contains("open"), false);
+    // Outside click closes without stealing focus
+    env.dispatchDocumentEvent({ type: "click", target: env.elements.get("calmMain") });
     assert.equal(gearBtn.getAttribute("aria-expanded"), "false");
+    assert.equal(popover.getAttribute("aria-hidden"), "true");
+    assert.equal(popover.classList.contains("open"), false);
+    assert.notEqual(env.getActiveElement(), gearBtn);
 
-    // Re-open then press Escape inside popover -> closes and restores focus to gearBtn
+    // Re-open and press Escape inside popover -> returns focus to gearBtn
     gearBtn.dispatchEvent({ type: "click" });
-    assert.ok(popover.classList.contains("open"));
-    let stopped = false;
+    let prevented = false;
     popover.dispatchEvent({
       type: "keydown",
       key: "Escape",
-      preventDefault() {},
-      stopPropagation() {
-        stopped = true;
+      preventDefault() {
+        prevented = true;
       }
     });
-    assert.equal(stopped, true);
-    assert.equal(popover.classList.contains("open"), false);
+    assert.equal(prevented, true);
+    assert.equal(gearBtn.getAttribute("aria-expanded"), "false");
     assert.equal(popover.getAttribute("aria-hidden"), "true");
     assert.equal(env.getActiveElement(), gearBtn);
   });
 
-  it("persists all 5 gear-popover settings across panel reload via vibe_debrief_set_persona", async () => {
-    const env1 = createPanelDomEnvironment({ initTheme: "dark" });
+  it("renders truncated repo/branch pill in calm-header and hides when empty", async () => {
+    const env = createPanelDomEnvironment();
+    await env.flush();
+
+    const pill = env.elements.get("panelRepoPill");
+    const longName = "very-long-workspace-repo-name-for-narrow-320px-sidebar-testing";
+    env.pushState({ projectName: longName, gitBranch: "feat/calm-hud-shell-13-1" });
+    assert.equal(pill.style.display, "inline-block");
+    assert.equal(pill.textContent, `${longName} · feat/calm-hud-shell-13-1`);
+    assert.equal(pill.getAttribute("title"), `${longName} · feat/calm-hud-shell-13-1`);
+
+    env.pushState({ projectName: "", gitBranch: "" });
+    assert.equal(pill.style.display, "none");
+    assert.equal(pill.textContent, "");
+  });
+
+  it("announces status-toast variants (ok, risk) with polite live region", async () => {
+    const env = createPanelDomEnvironment();
+    await env.flush();
+
+    const banner = env.elements.get("toastBanner");
+    const txt = env.elements.get("toastText");
+    const langSel = env.elements.get("gearLanguageSelect");
+    langSel.value = "fr";
+    langSel.dispatchEvent({ type: "change" });
+    await env.flush();
+
+    assert.equal(banner.classList.contains("toast-ok"), true);
+    assert.equal(banner.classList.contains("toast-risk"), false);
+    assert.equal(txt.textContent, "Language set to FR.");
+  });
+
+  it("persists Language selection via vibe_debrief_set_persona and round-trips on reopen with English static chrome", async () => {
+    const env1 = createPanelDomEnvironment({ initialPersistedState: { language: "en" } });
     await env1.flush();
 
-    const themeSel = env1.elements.get("gearThemeSelect");
-    themeSel.value = "light";
-    await themeSel.listeners.get("change")[0]({ target: themeSel });
+    const langSel1 = env1.elements.get("gearLanguageSelect");
+    assert.equal(langSel1.value, "en");
+    langSel1.value = "fr";
+    langSel1.dispatchEvent({ type: "change" });
+    await env1.flush();
 
-    const langSel = env1.elements.get("gearLanguageSelect");
-    langSel.value = "fr";
-    await langSel.listeners.get("change")[0]({ target: langSel });
+    const calls = env1.toolCalls.filter((c) => c.name === "vibe_debrief_set_persona");
+    assert.equal(calls.length, 1);
+    assert.deepEqual({ ...calls[0].arguments }, { language: "fr" });
+    assert.equal(env1.getPersistedSettings().language, "fr");
 
-    const personaSel = env1.elements.get("gearPersonaSelect");
-    personaSel.value = "visual-mapper";
-    await personaSel.listeners.get("change")[0]({ target: personaSel });
-
-    const steBtn = env1.elements.get("gearSteToggleBtn");
-    await steBtn.listeners.get("click")[0]();
-
-    const modelSel = env1.elements.get("gearModelSelect");
-    modelSel.value = "openai/gpt-5-nano";
-    await modelSel.listeners.get("change")[0]({ target: modelSel });
-
-    const saved = env1.getPersistedSettings();
-    assert.deepEqual(saved, {
-      themePreference: "light",
-      language: "fr",
-      activePersona: "visual-mapper",
-      ste100Enabled: false,
-      preferredModel: "openai/gpt-5-nano"
-    });
-
-    // Simulate reload with persisted state while host reports dark theme -> light preference wins
-    const env2 = createPanelDomEnvironment({
-      initTheme: "dark",
-      initialPersistedState: saved
-    });
+    // Reopen panel with persisted language: "fr"
+    const env2 = createPanelDomEnvironment({ initialPersistedState: { language: "fr" } });
     await env2.flush();
-
-    assert.equal(env2.body.classList.contains("theme-light"), true);
-    assert.equal(env2.documentElement.getAttribute("data-theme"), "light");
-    assert.equal(env2.elements.get("gearThemeSelect").value, "light");
     assert.equal(env2.elements.get("gearLanguageSelect").value, "fr");
-    assert.equal(env2.elements.get("gearPersonaSelect").value, "visual-mapper");
-    assert.equal(env2.elements.get("gearSteToggleBtn").getAttribute("aria-pressed"), "false");
-    assert.equal(env2.elements.get("gearModelSelect").value, "openai/gpt-5-nano");
+    assert.equal(env2.elements.get("panelTitle").textContent || "VibeCompass", "VibeCompass");
+    assert.match(env2.elements.get("btnExpandCanvas").textContent || PANEL_HTML, /Expand Canvas/);
+
+    // Custom persisted language code renders cleanly without STE-80 suffix
+    env2.pushState({ projectName: "demo", language: "ja" });
+    assert.equal(env2.elements.get("gearLanguageSelect").value, "ja");
+    assert.equal(env2.elements.get("gearLanguageSelect").innerHTML.includes("STE-80"), false);
   });
 
-  it("renders 10s radar-card (verdict, <=14-word headline, verification counts) and dispatches Distill via ui/message", async () => {
+  it("rolls back Language and Theme selects and shows risk toast when RPC fails", async () => {
     const env = createPanelDomEnvironment({
-      initialPersistedState: {
-        preferredModel: "openai/gpt-5-nano",
-        currentDebrief: {
-          id: "debrief-radar-1",
-          responseType: "bug",
-          verdict: "Solved",
-          tldrHeadline: "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen.",
-          proofClaims: [
-            { claim: "Unit tests pass", evidence: "node --test", status: "verified" },
-            { claim: "Smoke check pending", evidence: "Not run", status: "unverified" }
-          ],
-          verificationChecklist: [
-            { id: "c1", text: "Check logs", source: "CLI", risk: "low", checked: false }
-          ],
-          waitingOnYou: {
-            state: "action",
-            label: "Verify / Run",
-            prompt: "Run smoke test now."
-          },
-          diagram: { nodes: [], edges: [] }
-        }
-      }
+      failToolCalls: true,
+      initialPersistedState: { language: "en", themePreference: "auto" }
     });
     await env.flush();
 
-    assert.equal(env.elements.get("radarVerdictPill").textContent, "Solved");
-    // Story 6.3: both pre-bound representations must honor the <= 14-word rule.
-    const headlineHtml = env.elements.get("tldrHeadline").innerHTML;
-    for (const kind of ["plain", "tech"]) {
-      const words = stripXrayTags(readXrayRepresentation(headlineHtml, kind)).split(/\s+/).filter(Boolean);
-      assert.ok(words.length <= 14, `Radar ${kind} headline must be <= 14 words, got ${words.length}`);
-    }
-    assert.equal(env.elements.get("radarVerifyCount").textContent, "1 verified · 1 unverified");
-    assert.equal(env.elements.get("waitingBadgeText").textContent, "Verify / Run");
-    assert.ok(env.elements.get("waitingBadge").classList.contains("action"));
+    const langSel = env.elements.get("gearLanguageSelect");
+    langSel.value = "de";
+    langSel.dispatchEvent({ type: "change" });
+    await env.flush();
+    assert.equal(langSel.value, "en");
+    assert.equal(env.elements.get("toastBanner").classList.contains("toast-risk"), true);
 
-    const distillBtn = env.elements.get("btnDistill");
-    await distillBtn.listeners.get("click")[0]();
-
-    const uiMsg = env.outboundMessages.find((m) => m.method === "ui/message");
-    assert.ok(uiMsg, "Distill must send ui/message RPC");
-    assert.match(uiMsg.params.content[0].text, /\[Vibe Debrief — Deep Refresh\]/);
-    assert.match(uiMsg.params.content[0].text, /openai\/gpt-5-nano/);
+    const themeSel = env.elements.get("gearThemeSelect");
+    themeSel.value = "light";
+    themeSel.dispatchEvent({ type: "change" });
+    await env.flush();
+    assert.equal(themeSel.value, "auto");
+    assert.equal(env.elements.get("toastBanner").classList.contains("toast-risk"), true);
   });
 
-  it("stops canvas playback and speechSynthesis when switching away from Visual, and preserves transient state on same-turn updates", async () => {
+  it("renders Export Offline HTML inert-with-tooltip and issues zero export RPCs on click or Enter/Space", async () => {
     const env = createPanelDomEnvironment();
     await env.flush();
 
-    const complexState = {
-      projectName: "demo-hud-app",
-      activePersona: "vibe-mentor",
-      ste100Enabled: true,
-      language: "en",
-      preferredModel: "auto-cheapest",
-      themePreference: "auto",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "turn-same-1",
-        responseType: "implementation",
-        complexity: { level: "complex", reason: "Multi-layer" },
-        tldrHeadline: "Same turn transient check.",
-        diagram: {
-          nodes: [
-            { id: "n1", label: "Router", role: "API", risk: "medium", file: "src/router.mjs" }
-          ],
-          edges: []
-        },
-        explainerScenes: [{ title: "Scene 1", narration: "Walkthrough." }]
-      }
-    };
-    env.pushState(complexState);
-
-    // Set transient states: X-Ray -> tech, node n1 selected, gearPopover open, switch to Visual and play
-    env.elements.get("btnXrayToggle").dispatchEvent({ type: "click" });
-    env.elements.get("diagramSvg").querySelectorAll(".diagram-node-group")[0].dispatchEvent({ type: "click" });
-    env.elements.get("btnGearSettings").dispatchEvent({ type: "click" });
-    env.elements.get("tabBtnVisual").dispatchEvent({ type: "click" });
-    env.elements.get("btnExplainerPlay").dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("btnExplainerPlay").getAttribute("aria-pressed"), "true");
-
-    // Switching away from Visual stops playback and cancels speechSynthesis
-    const cancelsBefore = env.getSpeechCancels();
-    env.elements.get("tabBtnHud").dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("btnExplainerPlay").getAttribute("aria-pressed"), "false");
-    assert.ok(env.getSpeechCancels() > cancelsBefore, "Leaving Visual must cancel speechSynthesis");
-
-    // Re-push same turn ID -> transient UI state must be preserved
-    env.pushState({ ...complexState, ste100Enabled: false });
-    assert.equal(env.elements.get("btnXrayToggle").getAttribute("data-mode"), "tech");
-    assert.ok(env.elements.get("nodeInspectorBar").classList.contains("has-selection"));
-    assert.ok(env.elements.get("gearPopover").classList.contains("open"));
-    assert.equal(env.elements.get("tab-hud").style.display, "block");
-  });
-});
-
-describe("Story 6.2 — 5-state Waiting On You chips, inline reply & composable microBlocks", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-
-  async function renderDebrief(debriefOverrides) {
-    const env = createPanelDomEnvironment({
-      initialPersistedState: {
-        currentDebrief: {
-          id: "debrief-62",
-          responseType: "implementation",
-          verdict: "Built",
-          tldrHeadline: "Hybrid turn ready.",
-          diagram: { title: "Flow", nodes: [], edges: [] },
-          ...debriefOverrides
-        }
-      }
-    });
-    await env.flush();
-    return env;
-  }
-
-  it("declares waiting chips group, inline reply box, micro-block slots and 34x4px trade-off bars", () => {
-    assert.match(PANEL_HTML, /<div[^>]*class="wait-chips"[^>]*id="waitingChipsRow"[^>]*role="group"/);
-    assert.match(PANEL_HTML, /<div[^>]*class="inline-reply-box"[^>]*id="inlineReplyBox"/);
-    assert.match(PANEL_HTML, /id="inlineReplyInput"/);
-    assert.match(PANEL_HTML, /id="btnSendInlineReply"/);
-    for (const slot of ["microBlockChoices", "microBlockProofAudit", "microBlockDiagram", "microBlockLessons", "microBlockUnclear", "microBlockConcepts"]) {
-      assert.ok(PANEL_HTML.includes(`id="${slot}"`), `Missing micro-block slot ${slot}`);
-    }
-    assert.match(styleText, /\.tbar-track\s*\{[^}]*width:\s*34px[^}]*height:\s*4px/s);
-    assert.match(styleText, /\.choice-key\s*\{[^}]*width:\s*20px[^}]*height:\s*20px/s);
-    assert.equal(/onclick\s*=/.test(PANEL_HTML), false, "No inline onclick handlers (CSP unsafeEval:false)");
-  });
-
-  it("renders all 5 waiting states with correct badge, chips and inline-reply visibility", async () => {
-    const cases = [
-      {
-        state: "choice",
-        waiting: { state: "choice", label: "Pick a Choice", prompt: "Choose an option.", chips: [
-          { id: "choice-A", key: "A", label: "Option A", messagePrompt: "Go A", primary: true },
-          { id: "choice-B", key: "B", label: "Option B", messagePrompt: "Go B", primary: false }
-        ] },
-        badge: "choice", chips: 2, reply: "none"
-      },
-      {
-        state: "action",
-        waiting: { state: "action", label: "Verify / Run", prompt: "Run the test.", chips: [
-          { id: "act-1", key: "1", label: "Run webhook retry test", messagePrompt: "Run the test", primary: true }
-        ] },
-        badge: "action", chips: 1, reply: "none"
-      },
-      {
-        state: "reply",
-        waiting: { state: "reply", label: "Answer Question", prompt: "Clarify?", allowInlineReply: true, chips: [] },
-        badge: "reply", chips: 2, reply: "flex"
-      },
-      {
-        state: "blocked",
-        waiting: { state: "blocked", label: "Blocked", prompt: "Missing token.", chips: [
-          { id: "act-unblock", key: "1", label: "Provide API token", messagePrompt: "Here is the token", primary: true }
-        ] },
-        badge: "blocked", chips: 1, reply: "none"
-      },
-      {
-        state: "none",
-        waiting: { state: "none", label: "All Clear", prompt: "Ready.", chips: [] },
-        badge: "none", chips: 0, reply: "none"
-      }
-    ];
-
-    for (const c of cases) {
-      const env = await renderDebrief({ waitingOnYou: c.waiting });
-      const badge = env.elements.get("waitingBadge");
-      assert.ok(badge.classList.contains(c.badge), `State ${c.state} must apply badge class ${c.badge}`);
-      assert.equal(env.elements.get("waitingBadgeText").textContent, c.waiting.label);
-      const chipsRow = env.elements.get("waitingChipsRow");
-      const chipEls = chipsRow.querySelectorAll(".action-chip");
-      assert.equal(chipEls.length, c.chips, `State ${c.state} must render ${c.chips} chips`);
-      assert.equal(chipsRow.style.display, c.chips ? "flex" : "none");
-      assert.equal(env.elements.get("inlineReplyBox").style.display, c.reply, `State ${c.state} reply box display`);
-    }
-  });
-
-  it("dispatches action chip via ui/message and marks .selected + aria-pressed + toast", async () => {
-    const env = await renderDebrief({
-      waitingOnYou: {
-        state: "action", label: "Verify / Run", prompt: "Run it.",
-        chips: [{ id: "act-run", key: "1", label: "Run webhook retry test", messagePrompt: "Run the webhook retry test now.", primary: true }]
-      }
-    });
-    const chip = env.elements.get("waitingChipsRow").querySelectorAll(".action-chip")[0];
-    chip.dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const uiMsg = env.outboundMessages.find((m) => m.method === "ui/message");
-    assert.ok(uiMsg, "Action chip must dispatch ui/message");
-    assert.equal(uiMsg.params.role, "user");
-    assert.equal(uiMsg.params.content[0].text, "Run the webhook retry test now.");
-    assert.ok(chip.classList.contains("selected"));
-    assert.equal(chip.getAttribute("aria-pressed"), "true");
-    assert.match(env.elements.get("toastText").textContent, /Sent/);
-  });
-
-  it("renders choice-grid with trade-off bars and dispatches choice messagePrompt via ui/message", async () => {
-    const env = await renderDebrief({
-      microBlocks: ["choices", "diagram", "proof-audit", "lessons"],
-      choices: [
-        { id: "choice-A", key: "A", title: "Use SSE stream", plainSubtext: "Server pushes updates.", techSubtext: "EventSource API", messagePrompt: "Let's proceed with Option A: Use SSE stream", tradeOffs: [{ label: "Speed", score: 80 }, { label: "Cost", score: 40 }] },
-        { id: "choice-B", key: "B", title: "Poll hourly", plainSubtext: "Simple cron.", messagePrompt: "Let's proceed with Option B: Poll hourly", tradeOffs: [] }
-      ],
-      waitingOnYou: { state: "choice", label: "Pick a Choice", prompt: "Choose.", chips: [] }
-    });
-    assert.equal(env.elements.get("microBlockChoices").style.display, "flex");
-    const items = env.elements.get("choiceGrid").querySelectorAll(".choice-item");
-    assert.equal(items.length, 2);
-    assert.match(env.elements.get("choiceGrid").innerHTML, /tbar-fill" style="width:80%"/);
-    assert.match(env.elements.get("choiceGrid").innerHTML, /tbar-fill" style="width:40%"/);
-
-    items[0].dispatchEvent({ type: "click" });
-    await env.flush();
-    const uiMsg = env.outboundMessages.find((m) => m.method === "ui/message");
-    assert.ok(uiMsg, "choice-item must dispatch ui/message");
-    assert.equal(uiMsg.params.content[0].text, "Let's proceed with Option A: Use SSE stream");
-    assert.ok(items[0].classList.contains("picked"));
-    assert.equal(items[0].getAttribute("aria-pressed"), "true");
-    assert.equal(env.elements.get("choicePickedPill").textContent, "Selected: A");
-  });
-
-  it("sends inline reply text via ui/message on submit and Enter, then clears the input", async () => {
-    const env = await renderDebrief({
-      waitingOnYou: { state: "reply", label: "Answer Question", prompt: "Clarify?", allowInlineReply: true, chips: [] }
-    });
-    const input = env.elements.get("inlineReplyInput");
-    const sendBtn = env.elements.get("btnSendInlineReply");
-    assert.equal(env.elements.get("inlineReplyBox").style.display, "flex");
-
-    input.value = "Yes, use the cache";
-    sendBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-    let uiMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.ok(uiMsg, "Inline reply submit must dispatch ui/message");
-    assert.equal(uiMsg.params.content[0].text, "Yes, use the cache");
-    assert.equal(input.value, "");
-
-    input.value = "No thanks";
-    input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-    await env.flush();
-    uiMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.equal(uiMsg.params.content[0].text, "No thanks");
-    assert.equal(input.value, "");
-  });
-
-  it("expands/collapses proof-detail from proof-pill with aria-expanded and keyboard focus parity", async () => {
-    const env = await renderDebrief({
-      microBlocks: ["proof-audit"],
-      proofClaims: [
-        { claim: "Tests pass", evidence: "node --test", detail: "assert.equal(retry(), true)", status: "verified" },
-        { claim: "Smoke pending", evidence: "Not run", status: "unverified" }
-      ]
-    });
-    const pills = env.elements.get("proofPillRow").querySelectorAll(".proof-pill");
-    assert.equal(pills.length, 2);
-    assert.ok(pills[0].classList.contains("ok"));
-    assert.ok(pills[1].classList.contains("risk"));
-    assert.equal(pills[0].getAttribute("aria-expanded"), "false");
-    assert.equal(/proof-detail open/.test(env.elements.get("proofDetailList").innerHTML), false);
-
-    pills[0].dispatchEvent({ type: "click" });
-    await env.flush();
-    let updated = env.elements.get("proofPillRow").querySelectorAll(".proof-pill");
-    assert.equal(updated[0].getAttribute("aria-expanded"), "true");
-    assert.match(env.elements.get("proofDetailList").innerHTML, /proof-detail open" id="proofDetail-0"/);
-    assert.match(env.elements.get("proofDetailList").innerHTML, /assert\.equal\(retry\(\), true\)/);
-
-    // Keyboard Enter on second pill opens it and restores focus
-    updated[1].dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-    await env.flush();
-    updated = env.elements.get("proofPillRow").querySelectorAll(".proof-pill");
-    assert.equal(updated[1].getAttribute("aria-expanded"), "true");
-    assert.equal(env.getActiveElement(), updated[1]);
-
-    // Toggle first pill closed again
-    updated[0].dispatchEvent({ type: "click" });
-    await env.flush();
-    updated = env.elements.get("proofPillRow").querySelectorAll(".proof-pill");
-    assert.equal(updated[0].getAttribute("aria-expanded"), "false");
-  });
-
-  it("composes multiple micro-blocks for a hybrid turn without truncating, and honors a minimal block list", async () => {
-    const hybrid = await renderDebrief({
-      microBlocks: ["choices", "diagram", "proof-audit", "lessons"],
-      choices: [{ id: "choice-A", key: "A", title: "Path A", messagePrompt: "Go A", tradeOffs: [] }],
-      proofClaims: [{ claim: "Build passes", evidence: "node --check", status: "verified" }],
-      lessonsLearned: [{ id: "l1", title: "Guard tokens", summary: "Check before use.", confirmed: false }],
-      diagram: { title: "Hybrid", nodes: [{ id: "n1", label: "Router", role: "API", risk: "low" }], edges: [] },
-      waitingOnYou: { state: "choice", label: "Pick a Choice", prompt: "Choose.", chips: [] }
-    });
-    assert.equal(hybrid.elements.get("microBlockChoices").style.display, "flex");
-    assert.equal(hybrid.elements.get("microBlockDiagram").style.display, "block");
-    assert.equal(hybrid.elements.get("microBlockProofAudit").style.display, "flex");
-    assert.equal(hybrid.elements.get("microBlockLessons").style.display, "block");
-    assert.ok(hybrid.elements.get("choiceGrid").querySelectorAll(".choice-item").length >= 1);
-    assert.ok(hybrid.elements.get("proofPillRow").querySelectorAll(".proof-pill").length >= 1);
-    assert.equal(hybrid.elements.get("implStoryboardSection").style.display, "block");
-
-    const minimal = await renderDebrief({
-      microBlocks: ["diagram"],
-      choices: [{ id: "choice-A", key: "A", title: "Path A", messagePrompt: "Go A", tradeOffs: [] }],
-      proofClaims: [{ claim: "Build passes", evidence: "node --check", status: "verified" }],
-      lessonsLearned: [{ id: "l1", title: "Guard tokens", summary: "Check.", confirmed: false }]
-    });
-    assert.equal(minimal.elements.get("microBlockDiagram").style.display, "block");
-    assert.equal(minimal.elements.get("microBlockChoices").style.display, "none");
-    assert.equal(minimal.elements.get("microBlockProofAudit").style.display, "none");
-    assert.equal(minimal.elements.get("microBlockLessons").style.display, "none");
-    assert.equal(minimal.elements.get("implStoryboardSection").style.display, "none");
-  });
-
-  it("promotes an audit-row to a prefilled lesson-form under the proof-audit block", async () => {
-    const env = await renderDebrief({
-      microBlocks: ["proof-audit"],
-      uncertaintyAudit: [{ area: "Atomic writes", reason: "Missing temp-rename.", riskLevel: "high" }]
-    });
-    const promoteBtn = env.elements.get("implOversightBlock").querySelectorAll(".btn-promote-audit")[0];
-    assert.ok(promoteBtn, "audit-row must expose a 💡→Rule promote button");
-    promoteBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.equal(env.elements.get("customLessonTitle").value, "Double-check Atomic writes");
-    assert.equal(env.elements.get("customLessonSummary").value, "Missing temp-rename.");
-    assert.equal(env.elements.get("customLessonForm").style.display, "block");
-  });
-
-  it("escapes dynamic chip and choice labels (no raw HTML injection)", async () => {
-    const env = await renderDebrief({
-      microBlocks: ["choices"],
-      choices: [{ id: "choice-X", key: "X", title: '<img src=x onerror=alert(1)>', plainSubtext: '<script>alert(2)</script>', messagePrompt: "Go X", tradeOffs: [] }],
-      waitingOnYou: { state: "choice", label: "Pick", prompt: "Choose.", chips: [
-        { id: "chip-X", key: "X", label: '<svg onload=alert(3)>', messagePrompt: "Go X", primary: true }
-      ] }
-    });
-    const choiceHtml = env.elements.get("choiceGrid").innerHTML;
-    const chipHtml = env.elements.get("waitingChipsRow").innerHTML;
-    assert.equal(choiceHtml.includes("<img"), false);
-    assert.equal(choiceHtml.includes("<script>"), false);
-    assert.match(choiceHtml, /&lt;img/);
-    assert.equal(chipHtml.includes("<svg"), false);
-    assert.match(chipHtml, /&lt;svg/);
-  });
-});
-
-describe("Story 6.3 — Client-side X-Ray Plain (STE-80) <-> Tech instant toggle", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-
-  const XRAY_PAYLOAD = {
-    plain: { headline: "Guard the retry path." },
-    tech: {
-      headline: "Guard retryWebhook in src/webhook.mjs",
-      symbols: ["retryWebhook"],
-      paths: ["src/webhook.mjs"],
-      commands: ["node --test tests/webhook.test.mjs"],
-      exitCodes: [0],
-      proofLines: ["retryWebhook returns 200 after 3 tries (node --test tests/webhook.test.mjs)"]
-    }
-  };
-
-  async function renderXrayDebrief(debriefOverrides = {}) {
-    const env = createPanelDomEnvironment({
-      initialPersistedState: {
-        currentDebrief: {
-          id: "debrief-63",
-          responseType: "implementation",
-          verdict: "Built",
-          tldrHeadline: "Guard the retry path.",
-          xray: XRAY_PAYLOAD,
-          touchedFiles: [
-            { path: "src/webhook.mjs", shortName: "webhook.mjs", role: "HTTP", risk: "medium", icon: "📄" }
-          ],
-          proofClaims: [
-            {
-              claim: "Retry test passes",
-              evidence: "node --test tests/webhook.test.mjs",
-              detail: "assert.equal(attempts, 3)",
-              status: "verified"
-            }
-          ],
-          choices: [
-            {
-              id: "choice-A",
-              key: "A",
-              title: "Keep the retry loop",
-              plainSubtext: "The agent tries again on failure.",
-              techSubtext: "retryWebhook maxAttempts=3",
-              messagePrompt: "Keep the retry loop",
-              tradeOffs: []
-            }
-          ],
-          waitingOnYou: {
-            state: "action",
-            label: "Verify / Run",
-            prompt: "Run the retry test.",
-            techPrompt: "Run node --test tests/webhook.test.mjs (exit 0)",
-            chips: [
-              {
-                id: "chip-1",
-                key: "1",
-                label: "Run the retry test",
-                techLabel: "node --test tests/webhook.test.mjs",
-                messagePrompt: "Run the retry test now.",
-                primary: true
-              }
-            ]
-          },
-          diagram: { title: "Flow", nodes: [], edges: [] },
-          ...debriefOverrides
-        }
-      }
-    });
-    await env.flush();
-    return env;
-  }
-
-  it("declares the CSS-only swap contract on a CSP-safe dual-coded shell", () => {
-    assert.match(PANEL_HTML, /<div class="app-shell" id="appShell" data-xray-mode="plain">/);
-    assert.match(
-      styleText,
-      /\.xray-dual > \.xray-tech\s*\{[^}]*display:\s*none/s,
-      "Tech representation must be hidden in Plain mode"
-    );
-    assert.match(
-      styleText,
-      /\.app-shell\[data-xray-mode="tech"\] \.xray-dual > \.xray-plain\s*\{[^}]*display:\s*none/s,
-      "Plain representation must be hidden in Tech mode"
-    );
-    assert.match(
-      styleText,
-      /\.app-shell\[data-xray-mode="tech"\] \.xray-dual > \.xray-tech\s*\{[^}]*display:\s*inline/s,
-      "Tech representation must render in Tech mode"
-    );
-    assert.match(styleText, /\.sym\s*\{[^}]*font-family:\s*var\(--font-mono\)[^}]*\}/s);
-    assert.equal(/onclick\s*=/.test(PANEL_HTML), false, "No inline onclick handlers (CSP unsafeEval:false)");
-    assert.equal(
-      /new Function|eval\(/.test(extractInlineScript(PANEL_HTML)),
-      false,
-      "X-Ray helpers must stay CSP-safe (no eval / new Function)"
-    );
-  });
-
-  it("pre-binds Plain and Tech for headline, prompt, chips, choices and proof lines", async () => {
-    const env = await renderXrayDebrief();
-
-    const headlineHtml = env.elements.get("tldrHeadline").innerHTML;
-    assert.equal(readXrayRepresentation(headlineHtml, "plain"), "Guard the retry path.");
-    const headlineTech = readXrayRepresentation(headlineHtml, "tech");
-    assert.match(headlineTech, /<span class="sym">retryWebhook<\/span>/);
-    assert.match(headlineTech, /<span class="sym">src\/webhook\.mjs<\/span>/);
-
-    const promptHtml = env.elements.get("waitingPromptText").innerHTML;
-    assert.equal(readXrayRepresentation(promptHtml, "plain"), "Run the retry test.");
-    assert.match(
-      readXrayRepresentation(promptHtml, "tech"),
-      /<span class="sym">node --test tests\/webhook\.test\.mjs<\/span>/
-    );
-
-    const chipsHtml = env.elements.get("waitingChipsRow").innerHTML;
-    assert.equal(readXrayRepresentation(chipsHtml, "plain"), "Run the retry test");
-    assert.match(
-      readXrayRepresentation(chipsHtml, "tech"),
-      /<span class="sym">node --test tests\/webhook\.test\.mjs<\/span>/
-    );
-
-    const choicesHtml = env.elements.get("choiceGrid").innerHTML;
-    assert.equal(readXrayRepresentation(choicesHtml, "plain"), "Keep the retry loop");
-    const subHtml = choicesHtml.slice(choicesHtml.indexOf('class="xray-dual choice-sub"'));
-    assert.equal(readXrayRepresentation(subHtml, "plain"), "The agent tries again on failure.");
-    assert.match(
-      readXrayRepresentation(subHtml, "tech"),
-      /<span class="sym">retryWebhook<\/span> maxAttempts=3/
-    );
-
-    const pillsHtml = env.elements.get("proofPillRow").innerHTML;
-    assert.equal(readXrayRepresentation(pillsHtml, "plain"), "Retry test passes");
-    assert.match(
-      readXrayRepresentation(pillsHtml, "tech"),
-      /<span class="sym">retryWebhook<\/span> returns 200 after 3 tries/
-    );
-
-    const detailHtml = env.elements.get("proofDetailList").innerHTML;
-    assert.match(readXrayRepresentation(detailHtml, "plain"), /assert\.equal\(attempts, 3\)/);
-    assert.equal(
-      readXrayRepresentation(detailHtml, "plain"),
-      "assert.equal(attempts, 3)",
-      "Plain proof detail must stay free of technical evidence"
-    );
-    assert.match(
-      readXrayRepresentation(detailHtml, "tech"),
-      /assert\.equal\(attempts, 3\) · <span class="sym">node --test tests\/webhook\.test\.mjs<\/span>/
-    );
-  });
-
-  it("escapes raw X-Ray text before wrapping .sym badges (C8)", async () => {
-    const HOSTILE_TEXT = `<img src=x onerror="alert('plain')">`;
-    const HOSTILE_TOKEN = `</span><script>alert('tech')</script>`;
-    const env = await renderXrayDebrief({
-      xray: {
-        plain: { headline: `Plain ${HOSTILE_TEXT}` },
-        tech: {
-          headline: `Tech ${HOSTILE_TOKEN} src/webhook.mjs`,
-          symbols: [HOSTILE_TOKEN],
-          paths: ["src/webhook.mjs"]
-        }
-      },
-      choices: [
-        {
-          id: "choice-X",
-          key: "X",
-          title: `<img src=x onerror="alert('choice')">`,
-          plainSubtext: "",
-          techSubtext: HOSTILE_TOKEN,
-          messagePrompt: "Go X",
-          tradeOffs: []
-        }
-      ],
-      waitingOnYou: {
-        state: "action",
-        label: "Verify / Run",
-        prompt: "Run it.",
-        techPrompt: `Run ${HOSTILE_TEXT}`,
-        chips: [
-          {
-            id: "chip-X",
-            key: "X",
-            label: `<svg onload="alert('chip')">`,
-            techLabel: HOSTILE_TOKEN,
-            messagePrompt: "Go X",
-            primary: true
-          }
-        ]
-      },
-      proofClaims: [
-        {
-          claim: `<img src=x onerror="alert('claim')">`,
-          evidence: `node --test ${HOSTILE_TOKEN}`,
-          detail: HOSTILE_TEXT,
-          status: "verified"
-        }
-      ]
-    });
-
-    const surfaces = {
-      headline: env.elements.get("tldrHeadline").innerHTML,
-      prompt: env.elements.get("waitingPromptText").innerHTML,
-      chips: env.elements.get("waitingChipsRow").innerHTML,
-      choices: env.elements.get("choiceGrid").innerHTML,
-      pills: env.elements.get("proofPillRow").innerHTML,
-      details: env.elements.get("proofDetailList").innerHTML
-    };
-    for (const [name, html] of Object.entries(surfaces)) {
-      assert.equal(/<img\b/i.test(html), false, `${name} leaked a raw <img> tag`);
-      assert.equal(/<svg\b/i.test(html), false, `${name} leaked a raw <svg> tag`);
-      assert.equal(/<script\b/i.test(html), false, `${name} leaked a raw <script> tag`);
-    }
-
-    const headlineHtml = surfaces.headline;
-    assert.match(headlineHtml, /&lt;img src=x onerror=&quot;alert\('plain'\)&quot;&gt;/);
-    assert.match(
-      headlineHtml,
-      /<span class="sym">&lt;\/span&gt;&lt;script&gt;alert\('tech'\)&lt;\/script&gt;<\/span>/,
-      "Hostile token must be escaped inside the .sym badge"
-    );
-    assert.match(headlineHtml, /<span class="sym">src\/webhook\.mjs<\/span>/);
-  });
-
-  it("swaps Plain <-> Tech in < 16ms with zero RPC calls and no re-render", async () => {
-    const env = await renderXrayDebrief();
-    const shell = env.elements.get("appShell");
-    const btn = env.elements.get("btnXrayToggle");
-    const headline = env.elements.get("tldrHeadline");
-    const htmlBefore = headline.innerHTML;
-    const rpcBefore = env.outboundMessages.length;
-    const toolCallsBefore = env.toolCalls.length;
-
-    assert.equal(shell.getAttribute("data-xray-mode"), "plain");
-    assert.equal(btn.getAttribute("data-mode"), "plain");
-
-    // Warm the handler once so the measured swap is the steady-state cost.
-    btn.dispatchEvent({ type: "click" });
-    assert.equal(shell.getAttribute("data-xray-mode"), "tech");
-    btn.dispatchEvent({ type: "click" });
-    assert.equal(shell.getAttribute("data-xray-mode"), "plain");
-
-    const startedAt = process.hrtime.bigint();
-    btn.dispatchEvent({ type: "click" });
-    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
-
-    assert.ok(elapsedMs < 16, `X-Ray swap must stay under 16ms, took ${elapsedMs.toFixed(3)}ms`);
-    assert.equal(shell.getAttribute("data-xray-mode"), "tech");
-    assert.equal(btn.getAttribute("data-mode"), "tech");
-    assert.equal(btn.getAttribute("aria-pressed"), "true");
-    assert.match(btn.textContent, /Tech/);
-    assert.equal(env.outboundMessages.length, rpcBefore, "X-Ray toggle must not send any RPC/LLM request");
-    assert.equal(env.toolCalls.length, toolCallsBefore, "X-Ray toggle must not call any MCP tool");
-    assert.equal(
-      headline.innerHTML,
-      htmlBefore,
-      "Both representations stay pre-bound; the toggle must not re-render"
-    );
-
-    // A same-turn refresh keeps the active mode and re-binds both spans.
-    env.pushState({
-      projectName: "demo-hud-app",
-      activePersona: "vibe-mentor",
-      ste100Enabled: true,
-      language: "en",
-      preferredModel: "auto-cheapest",
-      themePreference: "auto",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "debrief-63",
-        responseType: "implementation",
-        verdict: "Built",
-        tldrHeadline: "Same turn refresh keeps Tech.",
-        diagram: { nodes: [], edges: [] }
-      }
-    });
-    assert.equal(shell.getAttribute("data-xray-mode"), "tech");
-    assert.equal(btn.getAttribute("data-mode"), "tech");
-    const refreshed = env.elements.get("tldrHeadline").innerHTML;
-    assert.match(refreshed, /class="xray-plain"/);
-    assert.match(refreshed, /class="xray-tech"/);
-  });
-});
-
-describe("Story 6.4 — 5-grammar inline SVG stage, kinetic dash-flow & powerup-dock", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-  const scriptText = extractInlineScript(PANEL_HTML);
-
-  it("declares .dash-flow kinetic CSS, reduced-motion override, and 5-button powerup-dock", () => {
-    assert.match(styleText, /\.dash-flow\s*\{[^}]*stroke-dasharray:\s*5\s+4[^}]*animation:\s*flowDash/s);
-    assert.match(styleText, /@keyframes\s+flowDash/s);
-    assert.match(styleText, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.dash-flow\s*\{[^}]*animation:\s*none/s);
-    assert.match(PANEL_HTML, /<div[^>]*class="powerup-dock"[^>]*id="powerupDock"[^>]*role="group"/);
-    for (const id of [
-      "btnPowerupSvg",
-      "btnPowerupExcalidraw",
-      "btnPowerupVisualize",
-      "btnPowerupVectorcraft",
-      "btnPowerupAnimate"
-    ]) {
-      assert.ok(PANEL_HTML.includes(`id="${id}"`), `Missing powerup-dock button #${id}`);
-    }
-    assert.equal(PANEL_HTML.includes("pan-zoom") || PANEL_HTML.includes("zoomIn"), false, "Zero pan/zoom inside sidebar SVG");
-    assert.equal(/onclick\s*=/.test(PANEL_HTML), false, "No inline onclick handlers (CSP unsafeEval:false)");
-    assert.equal(/new Function|eval\(/.test(scriptText), false, "No dynamic eval");
-  });
-
-  it("renders all 5 diagramSpec grammars with viewBox 460, <= 6 nodes, kinetic dash-flow & lane-safe before-after", async () => {
-    const grammars = [
-      {
-        name: "sequence",
-        pill: "Sequence",
-        diagramSpec: {
-          grammar: "sequence",
-          title: "SSE Stream Sequence",
-          nodes: [
-            { id: "n1", label: "HUD", role: "Client", risk: "low", status: "done" },
-            { id: "n2", label: "MCP", role: "Server", risk: "medium", status: "active" },
-            { id: "n3", label: "Hook", role: "Stop", risk: "low", status: "done" },
-            { id: "n4", label: "Engine", role: "Core", risk: "high", status: "warning" },
-            { id: "n5", label: "State", role: "Disk", risk: "low", status: "done" },
-            { id: "n6", label: "Memory", role: "Rule", risk: "low", status: "done" },
-            { id: "n7", label: "Overflow", role: "Extra", risk: "low", status: "done" }
-          ],
-          edges: [
-            { from: "n1", to: "n2", stepNumber: 1, label: "Subscribe", risk: "low" },
-            { from: "n2", to: "n4", stepNumber: 2, label: "Enrich", risk: "high" }
-          ]
-        }
-      },
-      {
-        name: "flow-diff",
-        pill: "FlowDiff",
-        diagramSpec: {
-          grammar: "flow-diff",
-          title: "Retry Guard Diff",
-          nodes: [
-            { id: "n1", label: "Incoming", role: "Trigger", risk: "low", status: "done" },
-            { id: "n2", label: "Guard", role: "Patch", risk: "high", status: "active" },
-            { id: "n3", label: "Test", role: "Verify", risk: "low", status: "done" }
-          ],
-          edges: [
-            { from: "n1", to: "n2", stepNumber: 1, label: "Check", risk: "high" },
-            { from: "n2", to: "n3", stepNumber: 2, label: "Pass", risk: "low" }
-          ]
-        }
-      },
-      {
-        name: "subway-map",
-        pill: "Subway Map",
-        diagramSpec: {
-          grammar: "subway-map",
-          title: "Layered Architecture",
-          groups: [
-            { id: "g-ui", label: "UI Layer", lane: "ui" },
-            { id: "g-core", label: "Core Layer", lane: "core" }
-          ],
-          nodes: [
-            { id: "n1", label: "Panel", role: "UI", lane: "ui", risk: "low", status: "done" },
-            { id: "n2", label: "Server", role: "Transport", lane: "core", risk: "medium", status: "active" },
-            { id: "n3", label: "Engine", role: "Store", lane: "core", risk: "low", status: "done" }
-          ],
-          edges: [
-            { from: "n1", to: "n2", stepNumber: 1, risk: "low" },
-            { from: "n2", to: "n3", stepNumber: 2, risk: "medium" }
-          ]
-        }
-      },
-      {
-        name: "before-after",
-        pill: "Before → After",
-        diagramSpec: {
-          grammar: "before-after",
-          title: "Race Fix Split",
-          nodes: [
-            { id: "b1", label: "Hook Write", lane: "before", risk: "high", status: "warning" },
-            { id: "b2", label: "Clobber", lane: "before", risk: "high", status: "warning" },
-            { id: "a1", label: "Temp File", lane: "after", risk: "low", status: "done" },
-            { id: "a2", label: "Atomic Rename", lane: "after", risk: "low", status: "active" }
-          ],
-          edges: [
-            { from: "b1", to: "b2", stepNumber: 1, risk: "high" },
-            { from: "b2", to: "a1", stepNumber: 2, risk: "high" },
-            { from: "a1", to: "a2", stepNumber: 3, risk: "low" }
-          ]
-        }
-      },
-      {
-        name: "decision-tree",
-        pill: "Decision Tree",
-        choices: [
-          { id: "cA", key: "A", title: "SSE", messagePrompt: "Use SSE", tradeOffs: [] },
-          { id: "cB", key: "B", title: "Poll", messagePrompt: "Use Poll", tradeOffs: [] }
-        ],
-        diagramSpec: {
-          grammar: "subway-map",
-          title: "Pick Transport",
-          nodes: [
-            { id: "r1", label: "Choose Sync", branch: "root", risk: "low", status: "active" },
-            { id: "oA", label: "Option A: SSE", branch: "A", risk: "low", status: "done" },
-            { id: "oB", label: "Option B: Poll", branch: "B", risk: "medium", status: "pending" }
-          ],
-          edges: [
-            { from: "r1", to: "oA", stepNumber: 1, risk: "low" },
-            { from: "r1", to: "oB", stepNumber: 2, risk: "medium" }
-          ]
-        }
-      }
-    ];
-
-    for (const g of grammars) {
-      const env = createPanelDomEnvironment({
-        initialPersistedState: {
-          currentDebrief: {
-            id: `debrief-${g.name}`,
-            responseType: "implementation",
-            tldrHeadline: `Render ${g.name}.`,
-            choices: g.choices || [],
-            diagramSpec: g.diagramSpec,
-            diagram: g.diagramSpec
-          }
-        }
-      });
-      await env.flush();
-
-      const svg = env.elements.get("diagramSvg");
-      const viewBox = svg.getAttribute("viewBox") || "";
-      assert.match(viewBox, /^0 0 460 \d+$/, `${g.name} must use fixed viewBoxWidth 460`);
-      assert.equal(svg.getAttribute("data-grammar"), g.name, `data-grammar must equal ${g.name}`);
-      assert.equal(env.elements.get("diagramGrammarPill").textContent, g.pill);
-      const renderedNodes = svg.querySelectorAll(".diagram-node-group");
-      assert.ok(renderedNodes.length >= 1 && renderedNodes.length <= 6, `${g.name} must cap nodes <= 6 (got ${renderedNodes.length})`);
-      assert.match(svg.innerHTML, /class="dash-flow"/, `${g.name} must render kinetic .dash-flow edges`);
-
-      if (g.name === "before-after") {
-        // Explicit cross-lane edge b2 -> a1 must be dropped: only 2 edges (b1->b2 step 1, a1->a2 step 3) render
-        const edgeLines = svg.innerHTML.match(/class="dash-flow"/g) || [];
-        assert.equal(edgeLines.length, 2, "before-after must never draw a cross-lane bridge between before and after");
-        assert.match(svg.innerHTML, />BEFORE</);
-        assert.match(svg.innerHTML, />AFTER</);
-      }
-    }
-  });
-
-  it("wires X-Ray dual-coding inside nodeInspectorBar & SVG nodes with C8 escaping and keyboard toggle-off", async () => {
-    const HOSTILE = `<img src=x onerror="alert(1)">`;
-    const env = createPanelDomEnvironment({
-      initialPersistedState: {
-        currentDebrief: {
-          id: "debrief-64-xray",
-          responseType: "bug",
-          tldrHeadline: "Inspect X-Ray node.",
-          xray: {
-            plain: { headline: "Inspect X-Ray node." },
-            tech: {
-              headline: "Inspect retryWebhook in src/webhook.mjs",
-              symbols: ["retryWebhook", HOSTILE],
-              paths: ["src/webhook.mjs"]
-            }
-          },
-          diagramSpec: {
-            grammar: "flow-diff",
-            title: "Retry Flow",
-            techTitle: "retryWebhook() FlowDiff",
-            nodes: [
-              {
-                id: "n1",
-                label: "Retry Guard",
-                techLabel: `retryWebhook ${HOSTILE}`,
-                sublabel: "Max 3 tries",
-                role: "API Guard",
-                file: "src/webhook.mjs",
-                risk: "high",
-                status: "active"
-              },
-              {
-                id: "n2",
-                label: "Tests",
-                techLabel: "tests/webhook.test.mjs",
-                role: "Verify",
-                file: "tests/webhook.test.mjs",
-                risk: "low",
-                status: "done"
-              }
-            ],
-            edges: [{ from: "n1", to: "n2", stepNumber: 1, risk: "low" }]
-          }
-        }
-      }
-    });
-    await env.flush();
-
-    const svg = env.elements.get("diagramSvg");
-    const inspector = env.elements.get("nodeInspectorBar");
-    assert.equal(/<img\b/i.test(svg.innerHTML), false, "Hostile techLabel must be escaped in SVG");
-    assert.match(svg.innerHTML, /class="xray-dual"/, "Node with distinct techLabel must embed dual-coded spans");
-
-    // Keyboard Enter selects node 0 and shows dual-coded Plain + Tech (.sym) in nodeInspectorBar
-    svg.querySelectorAll(".diagram-node-group")[0].dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
-    assert.ok(inspector.classList.contains("has-selection"));
-    assert.equal(/<img\b/i.test(inspector.innerHTML), false, "Hostile techLabel must be escaped in inspector");
-    assert.equal(readXrayRepresentation(inspector.innerHTML, "plain"), "Retry Guard");
-    const techInspector = readXrayRepresentation(inspector.innerHTML, "tech");
-    assert.match(techInspector, /<span class="sym">retryWebhook<\/span>/);
-    assert.match(inspector.innerHTML, /src\/webhook\.mjs/);
-
-    // Flip X-Ray -> Tech without re-rendering SVG
-    const svgBefore = svg.innerHTML;
-    env.elements.get("btnXrayToggle").dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("appShell").getAttribute("data-xray-mode"), "tech");
-    assert.equal(svg.innerHTML, svgBefore);
-
-    // Keyboard Space toggles inspection off and keeps focus on the node
-    const node0 = svg.querySelectorAll(".diagram-node-group")[0];
-    node0.dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
-    assert.equal(inspector.classList.contains("has-selection"), false);
-    assert.equal(env.elements.get("appShell").getAttribute("data-xray-mode"), "tech");
-  });
-
-  it("wires powerup-dock triggers ([SVG], [Animate] with complex pulse, and installed/missing external plugins)", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-
-    env.pushState({
-      projectName: "demo-hud-app",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }],
-      ste100Enabled: true,
-      installedVisualPlugins: ["excalidraw"],
-      confirmedLessons: [],
-      history: [],
-      currentDebrief: {
-        id: "turn-powerup-1",
-        responseType: "implementation",
-        complexity: { level: "complex", reason: "Multi-layer flow" },
-        tldrHeadline: "Complex powerup test.",
-        diagramSpec: {
-          grammar: "sequence",
-          title: "Powerup Flow",
-          nodes: [
-            { id: "n1", label: "Step 1", role: "API", risk: "low", status: "done" },
-            { id: "n2", label: "Step 2", role: "Store", risk: "medium", status: "active" }
-          ],
-          edges: [{ from: "n1", to: "n2", stepNumber: 1, risk: "low" }]
-        },
-        explainerScenes: [{ title: "Scene 1", narration: "Walkthrough." }]
-      }
-    });
-
-    const animateBtn = env.elements.get("btnPowerupAnimate");
-    assert.ok(animateBtn.classList.contains("complex-pulse"), "Complex turns must highlight [Animate]");
-
-    // Clicking installed external plugin (excalidraw) sends ui/message with diagramSpec
-    env.elements.get("btnPowerupExcalidraw").dispatchEvent({ type: "click" });
-    await env.flush();
-    const uiMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.ok(uiMsg, "Installed powerup plugin must dispatch ui/message");
-    assert.match(uiMsg.params.content[0].text, /excalidraw/);
-    assert.match(uiMsg.params.content[0].text, /Powerup Flow/);
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-ok"));
-
-    // Clicking missing plugin (vectorcraft) warns cleanly without throwing
-    env.elements.get("btnPowerupVectorcraft").dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-warn"));
-    assert.match(env.elements.get("toastText").textContent, /not installed/i);
-
-    // Clicking [Animate] opens Visual tab and moves focus to Play button
-    animateBtn.dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("tab-visual").style.display, "block");
-    assert.equal(env.getActiveElement(), env.elements.get("btnExplainerPlay"));
-  });
-});
-
-
-describe("Story 6.5 — Anytime Visual curator tour, Minimal Mode strip & unclear-box", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-
-  const PERSONAS = [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor" }];
-
-  function trivialTurn(overrides = {}) {
-    return {
-      id: "turn-minimal-65",
-      responseType: "implementation",
-      verdict: "Built",
-      tldrHeadline: "Fixed one typo in README.",
-      touchedFiles: [{ path: "README.md", shortName: "README.md", role: "Docs", risk: "low", icon: "📝" }],
-      complexity: { level: "simple", score: 1, reason: "Single-concept turn" },
-      waitingOnYou: { state: "none", label: "All Clear", prompt: "Ready for next prompt.", chips: [] },
-      choices: [],
-      explainerScenes: [],
-      proofClaims: [{ claim: "Spellcheck clean", evidence: "manual read", status: "verified" }],
-      ...overrides
-    };
-  }
-
-  function statePayload(debrief, overrides = {}) {
-    return {
-      projectName: "demo-hud-app",
-      activePersona: "vibe-mentor",
-      personas: PERSONAS,
-      ste100Enabled: true,
-      preferredModel: "auto-cheapest",
-      availableModels: [
-        { id: "openai/gpt-5-nano", modelId: "gpt-5-nano" },
-        { id: "new-provider/gemini-4-argon", modelId: "gemini-4-argon" }
-      ],
-      recommendedModel: "openai/gpt-5-nano",
-      lightweightGeminiModels: [{ id: "new-provider/gemini-4-argon", modelId: "gemini-4-argon" }],
-      recommendedGeminiModel: "new-provider/gemini-4-argon",
-      confirmedLessons: [],
-      zcodeMemory: { memoryDir: "~/.zcode/cli/memories", indexContent: "" },
-      history: [],
-      currentDebrief: debrief,
-      ...overrides
-    };
-  }
-
-  it("declares minimal-strip + unclear-box markup, ARIA wiring, and token-only CSS", () => {
-    assert.match(PANEL_HTML, /<div[^>]*class="minimal-strip"[^>]*id="minimalStrip"[^>]*role="status"[^>]*aria-live="polite"/);
-    assert.ok(PANEL_HTML.includes("Minimal Mode · Verified"), "minimal-strip must show the Minimal Mode · Verified badge");
-    assert.match(PANEL_HTML, /<button[^>]*id="btnMinimalExpand"[^>]*aria-expanded="false"[^>]*aria-controls="radarCard"/);
-    assert.match(PANEL_HTML, /<div[^>]*class="micro-block unclear-box"[^>]*id="microBlockUnclear"[^>]*role="status"[^>]*aria-live="polite"/);
-    assert.match(PANEL_HTML, /<pre[^>]*class="raw-quote"[^>]*id="unclearRawQuote"/);
-    assert.match(PANEL_HTML, /<button[^>]*id="btnClarifyFast"[^>]*type="button"/);
-    assert.ok(PANEL_HTML.includes("Clarify (Fast / Cheapest Model)"), "unclear-box must expose the Clarify CTA");
-    assert.match(PANEL_HTML, /<button[^>]*id="btnShowRawReply"[^>]*aria-expanded="false"[^>]*aria-controls="unclearRawReplyBox"/);
-    assert.match(PANEL_HTML, /<pre[^>]*class="raw-reply-box"[^>]*id="unclearRawReplyBox"/);
-
-    // DESIGN.md token contract: minimal-strip (ok-border/ok-soft) & unclear-box (warn tokens)
-    assert.match(styleText, /\.minimal-strip\s*\{[^}]*var\(--ok-border\)/s);
-    assert.match(styleText, /\.minimal-badge\s*\{[^}]*var\(--ok-soft\)[^}]*var\(--ok\)/s);
-    assert.match(styleText, /\.micro-block\.unclear-box\s*\{[^}]*var\(--warn-soft\)[^}]*var\(--warn-border\)/s);
-    assert.match(styleText, /\.btn-warn\s*\{[^}]*var\(--warn\)[^}]*var\(--text-on-warn\)/s);
-    assert.match(styleText, /\.raw-quote[\s\S]*?var\(--bg-elevated\)/);
-    assert.equal(/onclick\s*=/.test(PANEL_HTML), false, "No inline onclick handlers (CSP unsafeEval:false)");
-  });
-
-  it("collapses a trivial high-confidence turn to minimal-strip and restores the full HUD via 1-click Expand", async () => {
-    const env = createPanelDomEnvironment({
-      initialPersistedState: { currentDebrief: trivialTurn() }
-    });
-    await env.flush();
-
-    // Collapsed: strip visible, radar + every micro-block hidden (R5)
-    assert.equal(env.elements.get("minimalStrip").style.display, "flex");
-    assert.equal(env.elements.get("radarCard").style.display, "none");
-    for (const slot of ["microBlockDiagram", "microBlockProofAudit", "microBlockLessons", "microBlockChoices", "microBlockUnclear", "microBlockConcepts"]) {
-      assert.equal(env.elements.get(slot).style.display, "none", `${slot} must hide while collapsed`);
-    }
-    assert.equal(env.elements.get("implStoryboardSection").style.display, "none");
-    assert.equal(env.elements.get("bugStoryboardSection").style.display, "none");
-
-    const expandBtn = env.elements.get("btnMinimalExpand");
-    assert.equal(expandBtn.textContent, "Expand");
-    assert.equal(expandBtn.getAttribute("aria-expanded"), "false");
-
-    // Strip label is dual-coded (Story 6.3 X-Ray contract) with the headline
-    const labelHtml = env.elements.get("minimalStripLabel").innerHTML;
-    assert.match(labelHtml, /class="xray-dual"/);
-    assert.equal(readXrayRepresentation(labelHtml, "plain"), "Fixed one typo in README.");
-
-    // 1-click Expand override reveals the full HUD without a new turn
-    expandBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.equal(env.elements.get("minimalStrip").style.display, "flex");
-    assert.equal(env.elements.get("radarCard").style.display, "");
-    assert.equal(env.elements.get("microBlockDiagram").style.display, "block");
-    assert.equal(env.elements.get("microBlockProofAudit").style.display, "flex");
-    assert.equal(env.elements.get("implStoryboardSection").style.display, "block");
-    assert.equal(expandBtn.textContent, "Collapse");
-    assert.equal(expandBtn.getAttribute("aria-expanded"), "true");
-    assert.equal(env.getActiveElement(), env.elements.get("btnMinimalExpand"), "Focus must stay on the toggle for keyboard users");
-
-    // Collapse back
-    expandBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.equal(env.elements.get("radarCard").style.display, "none");
-    assert.equal(expandBtn.textContent, "Expand");
-  });
-
-  it("auto-triggers the Tiny-Turn gate on raw payloads and refuses collapse on risky, unverified, or low-confidence signals", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-
-    // A. Raw trivial payload (no explicit minimalMode) still collapses
-    env.pushState(statePayload(trivialTurn({ id: "raw-trivial", minimalMode: undefined, touchedFiles: [] })));
-    await env.flush();
-    assert.equal(env.elements.get("minimalStrip").style.display, "flex", "trivial raw turn must collapse");
-    assert.equal(env.elements.get("radarCard").style.display, "none");
-
-    // B. Unverified proof claim blocks the "Verified" badge (C9)
-    env.pushState(statePayload(trivialTurn({
-      id: "raw-unverified",
-      proofClaims: [{ claim: "Tests pass", evidence: "Not run yet", status: "unverified" }]
-    })));
-    await env.flush();
-    assert.equal(env.elements.get("minimalStrip").style.display, "none");
-    assert.equal(env.elements.get("radarCard").style.display, "");
-
-    // C. Complex score blocks collapse
-    env.pushState(statePayload(trivialTurn({
-      id: "raw-complex",
-      complexity: { level: "complex", score: 5, reason: "Multi-layer flow" }
-    })));
-    await env.flush();
-    assert.equal(env.elements.get("minimalStrip").style.display, "none");
-
-    // D. Missing explicit waitingOnYou (unenriched payload) never auto-collapses
-    env.pushState(statePayload(trivialTurn({ id: "raw-no-waiting", waitingOnYou: undefined })));
-    await env.flush();
-    assert.equal(env.elements.get("minimalStrip").style.display, "none");
-
-    // E. Two touched files exceed the 0-1 file gate
-    env.pushState(statePayload(trivialTurn({
-      id: "raw-two-files",
-      touchedFiles: [
-        { path: "src/a.mjs", shortName: "a.mjs", role: "Logic", risk: "low" },
-        { path: "src/b.mjs", shortName: "b.mjs", role: "Logic", risk: "low" }
-      ]
-    })));
-    await env.flush();
-    assert.equal(env.elements.get("minimalStrip").style.display, "none");
-
-    // F. R6 beats an explicit minimalMode:true — low confidence never collapses
-    env.pushState(statePayload(trivialTurn({
-      id: "raw-lowconf-minimal",
-      minimalMode: true,
-      heuristicConfidence: 0.4,
-      rawQuote: "Something ambiguous happened."
-    })));
-    await env.flush();
-    assert.equal(env.elements.get("minimalStrip").style.display, "none", "confidence < 0.55 must force minimalMode off (R6)");
-    assert.equal(env.elements.get("microBlockUnclear").style.display, "flex", "low confidence must surface the unclear-box");
-  });
-
-  it("keeps Visual unlocked on non-minimal turns: anytime empty prompt, Generate Quick Tour playback, and honest minimal copy", async () => {
-    const simpleNonMinimal = {
-      id: "turn-simple-nonminimal",
-      responseType: "implementation",
-      tldrHeadline: "Refactored two config helpers.",
-      touchedFiles: [
-        { path: "src/a.mjs", shortName: "a.mjs", role: "Logic", risk: "low" },
-        { path: "src/b.mjs", shortName: "b.mjs", role: "Logic", risk: "low" }
-      ],
-      complexity: { level: "simple", score: 2, reason: "Focused 2-file change" },
-      waitingOnYou: { state: "none", label: "All Clear", prompt: "Ready.", chips: [] },
-      choices: [],
-      explainerScenes: [],
-      proofClaims: [{ claim: "node --check clean", evidence: "node --check", status: "verified" }]
-    };
-
-    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: simpleNonMinimal } });
-    await env.flush();
-
-    // Non-minimal: no strip, radar visible, Visual tab never locked (R5)
-    assert.equal(env.elements.get("minimalStrip").style.display, "none");
-    assert.equal(env.elements.get("radarCard").style.display, "");
-    assert.equal(env.elements.get("tabBtnVisual").disabled, false);
-    assert.equal(env.elements.get("btnPowerupAnimate").disabled, false);
-
-    env.elements.get("tabBtnVisual").dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("tab-visual").style.display, "block");
-    assert.equal(env.elements.get("visualEmptyPrompt").style.display, "flex");
-    assert.equal(env.elements.get("explainerStageWrap").style.display, "none");
-    assert.match(env.elements.get("visualEmptyTitle").textContent, /No tour generated yet/, "non-minimal empty state must not claim Minimal turn");
-
-    // Anytime unlock: Generate Quick Tour synthesizes scenes and enables playback
-    env.elements.get("btnGenerateQuickTour").dispatchEvent({ type: "click" });
-    await env.flush();
-    const tourCall = env.toolCalls.find((c) => c.name === "vibe_debrief_generate_explainer");
-    assert.ok(tourCall, "Generate Quick Tour must call vibe_debrief_generate_explainer");
-    assert.equal(env.elements.get("visualEmptyPrompt").style.display, "none");
-    assert.equal(env.elements.get("explainerStageWrap").style.display, "block");
-    const pills = env.elements.get("explainerScenePills").querySelectorAll(".scene-pill");
-    assert.equal(pills.length, 2, "generated tour must render both scene pills");
-
-    // Playback works (Play -> Pause state sync, then stop to keep timers quiet)
-    const playBtn = env.elements.get("btnExplainerPlay");
-    playBtn.dispatchEvent({ type: "click" });
-    assert.equal(playBtn.getAttribute("aria-pressed"), "true");
-    assert.equal(playBtn.textContent, "⏸ Pause");
-    playBtn.dispatchEvent({ type: "click" });
-    assert.equal(playBtn.getAttribute("aria-pressed"), "false");
-    assert.equal(playBtn.textContent, "▶ Play");
-
-    // Minimal turn copy: Visual stays accessible and says "Minimal turn"
-    const minimalEnv = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: trivialTurn() } });
-    await minimalEnv.flush();
-    assert.equal(minimalEnv.elements.get("minimalStrip").style.display, "flex");
-    minimalEnv.elements.get("tabBtnVisual").dispatchEvent({ type: "click" });
-    assert.equal(minimalEnv.elements.get("tab-visual").style.display, "block", "Visual is never locked, even on minimal turns");
-    assert.match(minimalEnv.elements.get("visualEmptyTitle").textContent, /Minimal turn — no tour generated/);
-    assert.equal(minimalEnv.elements.get("btnGenerateQuickTour").disabled, false);
-  });
-
-  it("renders unclear-box on low-confidence Stop turns: raw quote <= 280 chars as text, Show Raw Reply toggle, no fabricated claims", async () => {
-    const HOSTILE = `<img src=x onerror="alert(1)">`;
-    const longQuote = `${HOSTILE} ${"rambling word ".repeat(40)}`;
-    assert.ok(longQuote.length > 280, "fixture quote must exceed the 280-char cap");
-
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(statePayload(trivialTurn({
-      id: "turn-unclear-65",
-      tldrHeadline: "Unclear multi-paragraph answer.",
-      minimalMode: true,
-      heuristicConfidence: 0.42,
-      rawQuote: longQuote,
-      proofClaims: []
-    }), {
-      lastUserPrompt: "Explain the deploy script.",
-      lastAssistantMessage: "RAW REPLY BODY — multi-paragraph unstructured answer that the heuristic parser could not map."
-    }));
-    await env.flush();
-
-    // unclear-box shown INSTEAD of minimal-strip (R6)
-    assert.equal(env.elements.get("microBlockUnclear").style.display, "flex");
-    assert.equal(env.elements.get("minimalStrip").style.display, "none");
-    assert.equal(env.elements.get("radarCard").style.display, "");
-    assert.equal(env.elements.get("unclearConfidencePill").textContent, "Confidence 42%");
-
-    // Raw quote: clamped to 280 chars and written as text (never markup)
-    const quoteEl = env.elements.get("unclearRawQuote");
-    assert.equal(quoteEl.style.display, "block");
-    assert.equal(quoteEl.textContent.length, 280, "rawQuote must be capped at 280 chars");
-    assert.ok(quoteEl.textContent.startsWith(HOSTILE), "hostile text must survive verbatim as text");
-    assert.equal(quoteEl.innerHTML, "", "quote must be set via textContent, never innerHTML (C8/C1)");
-
-    // Show Raw Reply toggle (client-side only, zero RPC)
-    const rawBox = env.elements.get("unclearRawReplyBox");
-    const rawBtn = env.elements.get("btnShowRawReply");
-    assert.equal(rawBox.style.display, "none");
-    assert.equal(rawBtn.textContent, "Show Raw Reply");
-    assert.equal(rawBtn.getAttribute("aria-expanded"), "false");
-    const rpcBefore = env.outboundMessages.length;
-
-    rawBtn.dispatchEvent({ type: "click" });
-    assert.equal(rawBox.style.display, "block");
-    assert.equal(rawBox.textContent, "RAW REPLY BODY — multi-paragraph unstructured answer that the heuristic parser could not map.");
-    assert.equal(rawBox.innerHTML, "", "raw reply must be set via textContent");
-    assert.equal(rawBtn.textContent, "Hide Raw Reply");
-    assert.equal(rawBtn.getAttribute("aria-expanded"), "true");
-    assert.equal(env.outboundMessages.length, rpcBefore, "Show Raw Reply must not trigger any RPC");
-
-    rawBtn.dispatchEvent({ type: "click" });
-    assert.equal(rawBox.style.display, "none");
-    assert.equal(rawBtn.getAttribute("aria-expanded"), "false");
-  });
-
-  it("dispatches [Vibe Debrief — Clarify] via ui/message with the dynamically resolved cheapest model", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(statePayload(trivialTurn({
-      id: "turn-clarify-65",
-      tldrHeadline: "Unclear multi-paragraph answer.",
-      heuristicConfidence: 0.42,
-      rawQuote: "The output might be fine but the parser stalled midway.",
-      proofClaims: []
-    }), {
-      lastUserPrompt: "Explain the deploy script.",
-      lastAssistantMessage: "RAW REPLY BODY that needs clarification."
-    }));
-    await env.flush();
-    assert.equal(env.elements.get("microBlockUnclear").style.display, "flex");
-
-    const clarifyBtn = env.elements.get("btnClarifyFast");
-    clarifyBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const uiMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.ok(uiMsg, "Clarify must dispatch a ui/message");
-    assert.equal(uiMsg.params.role, "user");
-    const text = uiMsg.params.content[0].text;
-    assert.match(text, /^\[Vibe Debrief — Clarify\]/);
-    assert.match(text, /vibe_debrief_publish/, "Clarify must instruct the model to republish an honest debrief");
-    assert.match(text, /heuristic confidence 42%/);
-    assert.ok(text.includes("openai/gpt-5-nano"), "must resolve the cheapest enabled model dynamically");
-    assert.equal(text.includes("gemini-4-argon"), false, "must never hardcode a single fallback model");
-    assert.ok(text.includes("The output might be fine"), "delegated prompt must carry the raw quote");
-    assert.ok(text.includes("RAW REPLY BODY"), "delegated prompt must carry the last AI response");
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-ok"));
-    assert.equal(clarifyBtn.disabled, false, "busy state must clear after dispatch");
-  });
-
-  it("surfaces the unclear-box for raw payloads via the microBlocks fallback (rawQuote without explicit microBlocks)", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(statePayload({
-      id: "turn-fallback-unclear",
-      responseType: "implementation",
-      tldrHeadline: "Answered with a quotable caveat.",
-      rawQuote: "Quoted caveat from the reply.",
-      touchedFiles: [],
-      waitingOnYou: { state: "none", label: "All Clear", prompt: "Ready.", chips: [] },
-      proofClaims: [{ claim: "Reviewed", evidence: "self-check", status: "verified" }]
-    }));
-    await env.flush();
-
-    // rawQuote alone (confidence defaults high) must still surface the unclear-box,
-    // mirroring engine normalizeMicroBlocks; and the turn must not collapse.
-    assert.equal(env.elements.get("microBlockUnclear").style.display, "flex");
-    assert.equal(env.elements.get("minimalStrip").style.display, "none");
-    assert.equal(env.elements.get("unclearRawQuote").textContent, "Quoted caveat from the reply.");
-    assert.equal(env.elements.get("unclearConfidencePill").textContent, "Unclear");
-  });
-});
-
-describe("Story 7.1 — Concept pills & <100ms Stage 1 inline micro-drawer tracer", () => {
-  const sampleConcepts = [
-    {
-      slug: "sse-stream",
-      label: "SSE Stream",
-      techSymbol: "EventSource",
-      targetPlugin: "visualize",
-      stage1: {
-        definition: "Server pushes live text chunks over one HTTP connection.",
-        analogy: "Like a radio broadcast you tune into once.",
-        microVisualSpec: { type: "loop-3node", nodes: ["Client", "Stream", "Chunk"] }
-      }
-    },
-    {
-      slug: "token-bucket",
-      label: "Token Bucket",
-      techSymbol: "rateLimiter.consume()",
-      targetPlugin: "excalidraw",
-      stage1: {
-        definition: "A fixed-size bucket refills tokens at a steady rate.",
-        analogy: "Like arcade coins that refill one per second.",
-        microVisualSpec: { type: "pipeline-3node", nodes: ["Request", "Bucket", "Allow"] }
-      }
-    },
-    {
-      slug: "css-xray-swap",
-      label: "CSS X-Ray Swap",
-      techSymbol: "data-xray-mode",
-      targetPlugin: "vectorcraft",
-      stage1: {
-        definition: "Toggle Plain and Tech spans in CSS without re-rendering.",
-        analogy: "Like flipping transparent overlays on one map.",
-        microVisualSpec: { type: "split-compare", nodes: ["Plain", "Tech", "Zero RPC"] }
-      }
-    }
-  ];
-
-  const stateWithConcepts = (concepts = sampleConcepts, overrides = {}) => ({
-    activePersona: "vibe-mentor",
-    language: "en",
-    currentDebrief: {
-      id: "turn-concepts-71",
-      responseType: "implementation",
-      tldrHeadline: "Added streaming rate limiter with X-Ray toggle.",
-      touchedFiles: [{ path: "scripts/stream.mjs", shortName: "stream.mjs", role: "Logic", risk: "low" }],
-      complexity: { level: "simple", score: 2, reason: "Focused turn" },
-      waitingOnYou: { state: "none", label: "All Clear", prompt: "Ready.", chips: [] },
-      proofClaims: [{ claim: "Tests pass", evidence: "node --test", status: "verified" }],
-      microBlocks: ["diagram", "proof-audit", "concepts"],
-      concepts,
-      ...overrides
-    }
-  });
-
-  it("caps concept-pills at <= 6, opens stage1-drawer in < 100ms with zero RPCs, and renders all 3 micro-visual types", async () => {
-    const eightConcepts = Array.from({ length: 8 }, (_, idx) => ({
-      slug: `concept-${idx + 1}`,
-      label: `Concept ${idx + 1}`,
-      techSymbol: `sym_${idx + 1}()`,
-      targetPlugin: idx % 2 === 0 ? "visualize" : "excalidraw",
-      stage1: {
-        definition: `Short definition ${idx + 1}.`,
-        analogy: `Analogy ${idx + 1}.`,
-        microVisualSpec: {
-          type: idx === 0 ? "loop-3node" : idx === 1 ? "pipeline-3node" : "split-compare",
-          nodes: ["Step A", "Step B", "Step C"]
-        }
-      }
-    }));
-
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(stateWithConcepts(eightConcepts));
-    await env.flush();
-
-    const block = env.elements.get("microBlockConcepts");
-    assert.equal(block.style.display, "flex");
-    const pills = block.querySelectorAll(".concept-pill");
-    assert.equal(pills.length, 6, "concept-pills must be capped at <= 6");
-    assert.equal(pills[0].getAttribute("aria-pressed"), "false");
-    assert.equal(pills[0].getAttribute("aria-expanded"), "false");
-    assert.equal(block.innerHTML.includes('id="stage1Drawer"'), false);
-
-    const rpcBefore = env.outboundMessages.length + env.toolCalls.length;
-    const t0 = performance.now();
-    pills[0].dispatchEvent({ type: "click" });
-    const elapsedMs = performance.now() - t0;
-
-    assert.ok(elapsedMs < 100, `stage1-drawer must open in < 100ms (took ${elapsedMs.toFixed(2)}ms)`);
-    assert.equal(env.outboundMessages.length + env.toolCalls.length, rpcBefore, "opening stage1-drawer must emit zero RPCs");
-
-    assert.ok(block.innerHTML.includes('id="stage1Drawer"'), "stage1-drawer must render inline");
-    assert.ok(block.innerHTML.includes("Interactive Gen UI"), "must render target-tag label");
-    assert.ok(block.innerHTML.includes("Short definition 1."), "must render STE-80 definition");
-    assert.ok(block.innerHTML.includes("Analogy 1."), "must render analogy box");
-    assert.ok(block.innerHTML.includes("Deep Dive &amp; Pop Out ↗"), "must render Stage 2 CTA");
-
-    assert.ok(block.innerHTML.includes('id="stage1MicroSvg"'), "must render 104px micro-visual SVG");
-    assert.ok(block.innerHTML.includes('height="104"'));
-    assert.ok(block.innerHTML.includes('data-micro-type="loop-3node"'));
-
-    // Switch to pipeline-3node and split-compare
-    block.querySelectorAll(".concept-pill")[1].dispatchEvent({ type: "click" });
-    assert.ok(block.innerHTML.includes('data-micro-type="pipeline-3node"'));
-    block.querySelectorAll(".concept-pill")[2].dispatchEvent({ type: "click" });
-    assert.ok(block.innerHTML.includes('data-micro-type="split-compare"'));
-    assert.equal(env.outboundMessages.length + env.toolCalls.length, rpcBefore, "switching concept-pills must emit zero RPCs");
-  });
-
-  it("collapses stage1-drawer on re-click, close button, and Escape with focus restoration, and preserves activeConceptSlug across same-turn updates", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(stateWithConcepts());
-    await env.flush();
-
-    const block = env.elements.get("microBlockConcepts");
-    const firstPill = block.querySelectorAll(".concept-pill")[0];
-    firstPill.dispatchEvent({ type: "click" });
-    assert.ok(block.innerHTML.includes('id="stage1Drawer"'));
-    assert.equal(block.querySelectorAll(".concept-pill")[0].getAttribute("aria-expanded"), "true");
-
-    // Same-turn re-render preserves activeConceptSlug
-    env.pushState(stateWithConcepts());
-    await env.flush();
-    assert.ok(block.innerHTML.includes('id="stage1Drawer"'), "same-turn re-render must preserve open stage1-drawer");
-
-    // Re-click active pill collapses cleanly and keeps keyboard focus on the pill
-    block.querySelectorAll(".concept-pill")[0].dispatchEvent({ type: "click" });
-    assert.equal(block.innerHTML.includes('id="stage1Drawer"'), false, "re-clicking active pill must collapse stage1-drawer");
-    assert.equal(
-      env.getActiveElement()?.getAttribute("data-concept-slug"),
-      "sse-stream",
-      "toggling a concept-pill must preserve focus on the toggled pill"
-    );
-
-    // Open again and press Escape -> collapses and restores focus to active concept-pill
-    block.querySelectorAll(".concept-pill")[1].dispatchEvent({ type: "click" });
-    assert.ok(block.innerHTML.includes('id="stage1Drawer"'));
-    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
-    assert.equal(block.innerHTML.includes('id="stage1Drawer"'), false, "Escape must collapse stage1-drawer");
-    assert.equal(
-      env.getActiveElement()?.getAttribute("data-concept-slug"),
-      "token-bucket",
-      "Escape must restore focus to the invoking concept-pill"
-    );
-
-    // New turn resets activeConceptSlug
-    block.querySelectorAll(".concept-pill")[0].dispatchEvent({ type: "click" });
-    assert.ok(block.innerHTML.includes('id="stage1Drawer"'));
-    env.pushState(stateWithConcepts(sampleConcepts, { id: "turn-concepts-71-next" }));
-    await env.flush();
-    assert.equal(block.innerHTML.includes('id="stage1Drawer"'), false, "new turn must reset activeConceptSlug");
-  });
-
-  it("reveals techSymbol in X-Ray Tech mode and escapes hostile concept strings", async () => {
-    const hostileConcepts = [
-      {
-        slug: "xss-concept",
-        label: "<img src=x onerror=alert(1)>",
-        techSymbol: "<script>alert(2)</script>",
-        targetPlugin: "visualize",
-        stage1: {
-          definition: "Plain <b>def</b>.",
-          analogy: "Analogy <i>safe</i>.",
-          microVisualSpec: { type: "pipeline-3node", nodes: ["<A>", "<B>", "<C>"] }
-        }
-      }
-    ];
-
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(stateWithConcepts(hostileConcepts));
-    await env.flush();
-
-    const block = env.elements.get("microBlockConcepts");
-    block.querySelectorAll(".concept-pill")[0].dispatchEvent({ type: "click" });
-
-    assert.ok(block.innerHTML.includes('id="stage1Drawer"'));
-    assert.equal(block.innerHTML.includes("<img src=x"), false, "label must be escaped");
-    assert.equal(block.innerHTML.includes("<script>alert(2)"), false, "techSymbol must be escaped");
-    assert.ok(block.innerHTML.includes("&lt;script&gt;alert(2)&lt;/script&gt;"), "escaped techSymbol must appear in X-Ray tech span");
-
-    env.elements.get("btnXrayToggle").dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("appShell").getAttribute("data-xray-mode"), "tech");
-  });
-});
-
-describe("Story 7.2 — Stage 2 Pop-Out routing for installed external visual plugins", () => {
-  const sampleConcepts72 = [
-    {
-      slug: "sse-stream",
-      label: "SSE Stream",
-      techSymbol: "EventSource",
-      targetPlugin: "visualize",
-      stage1: {
-        definition: "Server pushes live text chunks over one HTTP connection.",
-        analogy: "Like a radio broadcast you tune into once.",
-        microVisualSpec: { type: "loop-3node", nodes: ["Client", "Stream", "Chunk"] }
-      },
-      stage2: {
-        howItWorks: "Client opens EventSource, server keeps connection open, writes SSE frames.",
-        keyTradeOff: "Simplicity vs bidirectional. SSE is simpler than WebSockets but one-directional.",
-        inYourCodebase: "Look for EventSource constructor calls in frontend code."
-      },
-      stage2Prompt: "Diagram the SSE request lifecycle and frame dispatch."
-    },
-    {
-      slug: "token-bucket",
-      label: "Token Bucket",
-      techSymbol: "rateLimiter.consume()",
-      targetPlugin: "excalidraw",
-      stage1: {
-        definition: "A fixed-size bucket refills tokens at a steady rate.",
-        analogy: "Like arcade coins that refill one per second.",
-        microVisualSpec: { type: "pipeline-3node", nodes: ["Request", "Bucket", "Allow"] }
-      },
-      stage2: {
-        howItWorks: "Tokens refill at configurable rate up to max capacity; each request consumes one.",
-        keyTradeOff: "Burst tolerance vs steady rate. Large bucket allows bursts but reduces rate control.",
-        inYourCodebase: "Search for leaky bucket or TokenBucket class in util/rate-limiter."
-      },
-      stage2Prompt: "Create an interactive simulation of token bucket refill and consumption."
-    }
-  ];
-
-  function stateWithConcepts72(overrides = {}, topOverrides = {}) {
-    return {
-      activePersona: "vibe-mentor",
-      language: "en",
-      installedVisualPlugins: ["visualize", "excalidraw"],
-      ...topOverrides,
-      currentDebrief: {
-        id: "turn-concepts-72",
-        responseType: "implementation",
-        tldrHeadline: "Built SSE rate limiter with token bucket.",
-        diagramSpec: {
-          grammar: "sequence",
-          title: "SSE Rate Limit Flow",
-          nodes: [
-            { id: "n1", label: "Client", role: "API", risk: "low", status: "done" },
-            { id: "n2", label: "SSE Server", role: "Core", risk: "medium", status: "active" },
-            { id: "n3", label: "Bucket", role: "Guard", risk: "medium", status: "active" }
-          ],
-          edges: [
-            { from: "n1", to: "n2", stepNumber: 1, label: "Connect", risk: "low" },
-            { from: "n2", to: "n3", stepNumber: 2, label: "Consume", risk: "medium" }
-          ]
-        },
-        microBlocks: ["diagram", "concepts"],
-        concepts: sampleConcepts72,
-        ...overrides
-      }
-    };
-  }
-
-  it("Deep Dive & Pop Out click emits ui/message with stage2 summary and stage2Prompt when plugin is installed", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(stateWithConcepts72());
-    await env.flush();
-
-    const block = env.elements.get("microBlockConcepts");
-    assert.equal(block.style.display, "flex");
-
-    // Click the first concept-pill to open stage1-drawer
-    const pills = block.querySelectorAll(".concept-pill");
-    assert.ok(pills.length >= 2);
-    pills[0].dispatchEvent({ type: "click" });
-    await env.flush();
-
-    assert.ok(block.innerHTML.includes('id="stage1Drawer"'), "stage1-drawer must open");
-
-    // Click Deep Dive & Pop Out button
-    const popoutBtn = env.elements.get("btnOpenStage2");
-    assert.ok(popoutBtn, "btnOpenStage2 must exist in stage1-drawer");
-    assert.equal(popoutBtn.getAttribute("data-concept-slug"), "sse-stream");
-    assert.equal(popoutBtn.getAttribute("data-target-plugin"), "visualize");
-
-    popoutBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-
-    // Verify ui/message was dispatched
-    const uiMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.ok(uiMsg, "Deep Dive & Pop Out must dispatch ui/message");
-    const msgText = uiMsg.params.content[0].text;
-    assert.match(msgText, /visualize/);
-    assert.match(msgText, /stage2/);
-    assert.match(msgText, /howItWorks/);
-    assert.match(msgText, /keyTradeOff/);
-    assert.match(msgText, /inYourCodebase/);
-    assert.match(msgText, /stage2Prompt/);
-    assert.match(msgText, /SSE Stream/);
-
-    // Verify hud-toast confirmation
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-ok"), "hud-toast must show ok confirmation");
-    assert.match(env.elements.get("toastText").textContent, /Sent to/);
-  });
-
-  it("resolves concept stage2 data correctly when routing from stage1-drawer vs null for powerup-dock", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(stateWithConcepts72());
-    await env.flush();
-
-    const block = env.elements.get("microBlockConcepts");
-
-    // Test: concept-specific routing (from stage1-drawer)
-    const pills = block.querySelectorAll(".concept-pill");
-    pills[1].dispatchEvent({ type: "click" }); // token-bucket -> targetPlugin: excalidraw
-    await env.flush();
-
-    const popoutBtn = env.elements.get("btnOpenStage2");
-    popoutBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const conceptMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.match(conceptMsg.params.content[0].text, /excalidraw/);
-    assert.match(conceptMsg.params.content[0].text, /Token Bucket/);
-    // Must contain enriched stage2 from the concept
-    assert.match(conceptMsg.params.content[0].text, /Burst tolerance/);
-
-    // Test: powerup-dock click (conceptSlug: null — diagram-only routing)
-    env.outboundMessages.length = 0;
-    env.elements.get("btnPowerupExcalidraw").dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const dockMsg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.ok(dockMsg, "powerup-dock click must dispatch ui/message");
-    assert.match(dockMsg.params.content[0].text, /excalidraw/);
-    assert.match(dockMsg.params.content[0].text, /SSE Rate Limit Flow/);
-    // Powerup-dock click should NOT include stage2 from concepts (conceptSlug is null)
-  });
-
-  it("shows warning toast when Deep Dive & Pop Out targets an uninstalled plugin", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(stateWithConcepts72({}, { installedVisualPlugins: [] }));
-    await env.flush();
-
-    const block = env.elements.get("microBlockConcepts");
-    block.querySelectorAll(".concept-pill")[0].dispatchEvent({ type: "click" });
-    await env.flush();
-
-    // Verify no ui/message was dispatched before clicking popout
-    const msgCountBefore = env.outboundMessages.filter((m) => m.method === "ui/message").length;
-
-    const popoutBtn = env.elements.get("btnOpenStage2");
-    popoutBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-
-    // Must show warn toast, not ok toast
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-warn"), "uninstalled plugin must show warn toast");
-    assert.match(env.elements.get("toastText").textContent, /not installed/i);
-
-    // Must NOT dispatch ui/message (plugin is not installed)
-    const msgsAfter = env.outboundMessages.filter((m) => m.method === "ui/message");
-    assert.equal(msgsAfter.length, msgCountBefore, "uninstalled plugin must not dispatch ui/message");
-  });
-
-  it("ui/message payload includes structured JSON with diagramSpec, stage2, and conceptSlug for installed plugins", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(stateWithConcepts72());
-    await env.flush();
-
-    const block = env.elements.get("microBlockConcepts");
-    block.querySelectorAll(".concept-pill")[0].dispatchEvent({ type: "click" });
-    await env.flush();
-
-    env.elements.get("btnOpenStage2").dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const msg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    const text = msg.params.content[0].text;
-
-    // Extract the JSON payload from the message
-    const jsonMatch = text.match(/\{[\s\S]*"source":\s*"vibe-debrief-stage2-popout"[\s\S]*\}/);
-    assert.ok(jsonMatch, "must contain structured JSON payload with source marker");
-    const payload = JSON.parse(jsonMatch[0]);
-
-    assert.equal(payload.source, "vibe-debrief-stage2-popout");
-    assert.equal(payload.targetPlugin, "visualize");
-    assert.equal(payload.conceptSlug, "sse-stream");
-    assert.ok(payload.diagramSpec, "must include diagramSpec");
-    assert.ok(payload.diagramSpec.nodes.length <= 6);
-    assert.ok(payload.stage2, "must include stage2 data");
-    assert.equal(payload.stage2.howItWorks, sampleConcepts72[0].stage2.howItWorks);
-    assert.equal(payload.stage2.keyTradeOff, sampleConcepts72[0].stage2.keyTradeOff);
-    assert.equal(payload.stage2.inYourCodebase, sampleConcepts72[0].stage2.inYourCodebase);
-    assert.equal(payload.stage2Prompt, sampleConcepts72[0].stage2Prompt);
-  });
-});
-
-describe("Story 7.3 — mandatory Stage 2 HTML fallback & persistent missing-banner", () => {
-  const concepts73 = [
-    {
-      slug: "sse-stream",
-      label: "SSE Stream",
-      techSymbol: "EventSource",
-      targetPlugin: "visualize",
-      stage1: {
-        definition: "Server pushes live text chunks over one HTTP connection.",
-        analogy: "Like a radio broadcast you tune into once.",
-        microVisualSpec: { type: "loop-3node", nodes: ["Client", "Stream", "Chunk"] }
-      },
-      stage2: {
-        howItWorks: "Client opens EventSource and the server writes SSE frames.",
-        keyTradeOff: "SSE is simpler than WebSockets but one-directional.",
-        inYourCodebase: "Look for EventSource constructor calls."
-      },
-      stage2Prompt: "Diagram the SSE request lifecycle."
-    }
-  ];
-
-  function state73(debriefOverrides = {}, topOverrides = {}) {
-    return {
-      activePersona: "vibe-mentor",
-      language: "en",
-      installedVisualPlugins: [],
-      ...topOverrides,
-      currentDebrief: {
-        id: "turn-concepts-73",
-        responseType: "implementation",
-        tldrHeadline: "Built SSE rate limiter.",
-        diagramSpec: {
-          grammar: "sequence",
-          title: "SSE Flow",
-          nodes: [
-            { id: "n1", label: "Client", role: "API", risk: "low", status: "done" },
-            { id: "n2", label: "SSE Server", role: "Core", risk: "medium", status: "active" }
-          ],
-          edges: [{ from: "n1", to: "n2", stepNumber: 1, label: "Connect", risk: "low" }]
-        },
-        microBlocks: ["diagram", "concepts"],
-        concepts: concepts73,
-        ...debriefOverrides
-      }
-    };
-  }
-
-  async function openMissingFallbackViaDrawer(env) {
-    env.pushState(state73());
-    await env.flush();
-    const block = env.elements.get("microBlockConcepts");
-    block.querySelectorAll(".concept-pill")[0].dispatchEvent({ type: "click" });
-    await env.flush();
-    env.elements.get("btnOpenStage2").dispatchEvent({ type: "click" });
-    await env.flush();
-  }
-
-  it("Deep Dive & Pop Out on an uninstalled plugin calls export_html with { conceptSlug, targetPlugin } and shows the missing-banner", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    await openMissingFallbackViaDrawer(env);
-
-    const exportCall = env.toolCalls.find((c) => c.name === "vibe_debrief_export_html");
-    assert.ok(exportCall, "missing plugin must trigger vibe_debrief_export_html");
-    assert.equal(exportCall.arguments.conceptSlug, "sse-stream");
-    assert.equal(exportCall.arguments.targetPlugin, "visualize");
-
-    const banner = env.elements.get("missingPluginBanner");
-    assert.equal(banner.style.display, "flex", "missing-banner must be visible");
-    assert.ok(banner.classList.contains("visible"));
-    assert.match(env.elements.get("missingBannerText").textContent, /not installed/);
-    assert.match(env.elements.get("missingBannerText").textContent, /fallback ready/);
-
-    const link = env.elements.get("missingArtifactLink");
-    assert.equal(link.style.display, "inline");
-    assert.equal(link.getAttribute("href"), "/tmp/vibe-debrief-test.html");
-    assert.equal(link.textContent, "vibe-debrief-test.html");
-
-    const installBtn = env.elements.get("btnInstallMissingPlugin");
-    assert.equal(installBtn.textContent, "Install visualize");
-    assert.equal(installBtn.getAttribute("aria-label"), "Install visualize plugin");
-
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-warn"));
-    assert.match(env.elements.get("toastText").textContent, /not installed/i);
-  });
-
-  it("missing-banner + artifact link + Install CTA survive accompanying tool-result pushes (AD-10)", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    await openMissingFallbackViaDrawer(env);
-
-    // The export tool-result push re-renders the SAME debrief (same id).
-    env.pushState(state73());
-    await env.flush();
-    env.pushState(state73({ tldrHeadline: "Built SSE rate limiter (updated)." }));
-    await env.flush();
-
-    const banner = env.elements.get("missingPluginBanner");
-    assert.equal(banner.style.display, "flex", "missing-banner must survive same-turn tool-result pushes");
-    assert.ok(banner.classList.contains("visible"));
-    assert.equal(env.elements.get("missingArtifactLink").getAttribute("href"), "/tmp/vibe-debrief-test.html");
-    assert.equal(env.elements.get("btnInstallMissingPlugin").textContent, "Install visualize");
-    assert.match(env.elements.get("missingBannerText").textContent, /fallback ready/);
-  });
-
-  it("a new debrief id resets the missing-banner (turn-scoped transient state)", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    await openMissingFallbackViaDrawer(env);
-    assert.equal(env.elements.get("missingPluginBanner").style.display, "flex");
-
-    env.pushState(state73({ id: "turn-next-73" }));
-    await env.flush();
-
-    assert.equal(env.elements.get("missingPluginBanner").style.display, "none");
-    assert.equal(env.elements.get("missingPluginBanner").classList.contains("visible"), false);
-  });
-
-  it("Install CTA dispatches a 1-click ui/message install request", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    await openMissingFallbackViaDrawer(env);
-
-    env.elements.get("btnInstallMissingPlugin").dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const msg = env.outboundMessages.filter((m) => m.method === "ui/message").pop();
-    assert.ok(msg, "Install CTA must dispatch ui/message");
-    assert.match(msg.params.content[0].text, /Install Plugin/);
-    assert.match(msg.params.content[0].text, /visualize/);
-    assert.ok(env.elements.get("toastBanner").classList.contains("toast-ok"));
-    assert.match(env.elements.get("toastText").textContent, /Install request sent/);
-  });
-
-  it("dismiss button and Escape hide the missing-banner", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    await openMissingFallbackViaDrawer(env);
-
-    env.elements.get("btnDismissMissingBanner").dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.equal(env.elements.get("missingPluginBanner").style.display, "none");
-
-    // Re-trigger via powerup-dock (conceptSlug null). The stage1-drawer is still
-    // open, so the first Escape closes the drawer (priority chain) and the
-    // second Escape dismisses the missing-banner.
-    env.elements.get("btnPowerupVisualize").dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.equal(env.elements.get("missingPluginBanner").style.display, "flex");
-
-    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
-    await env.flush();
-    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
-    await env.flush();
-    assert.equal(env.elements.get("missingPluginBanner").style.display, "none");
-  });
-
-  it("powerup-dock click on an uninstalled plugin exports with conceptSlug null", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState(state73());
-    await env.flush();
-
-    env.elements.get("btnPowerupExcalidraw").dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const exportCall = env.toolCalls.find((c) => c.name === "vibe_debrief_export_html");
-    assert.ok(exportCall);
-    assert.equal(exportCall.arguments.conceptSlug, null);
-    assert.equal(exportCall.arguments.targetPlugin, "excalidraw");
-    assert.equal(env.elements.get("btnInstallMissingPlugin").textContent, "Install excalidraw");
-    assert.equal(env.elements.get("missingPluginBanner").style.display, "flex");
-  });
-
-  it("missing-banner declares role='status' and aria-live='polite' in static markup", () => {
-    assert.match(
-      PANEL_HTML,
-      /<div[^>]*class="missing-banner"[^>]*id="missingPluginBanner"[^>]*role="status"[^>]*aria-live="polite"/
-    );
-  });
-
-  it("applies Field Desk Light semantic wash ink overrides to minimal-badge, unclear-title, missing-artifact-link, and lesson-form-title", () => {
-    for (const selector of [".minimal-badge", ".unclear-title", ".missing-artifact-link", ".lesson-form-title"]) {
-      assert.match(
-        PANEL_HTML,
-        new RegExp(`body\\.theme-light\\s+\\${selector}[\\s\\S]*?color:\\s*var\\(--text-primary\\)`),
-        `Field Desk Light must override ${selector} to var(--text-primary) for >= 4.5:1 contrast`
-      );
-    }
-  });
-});
-
-describe("320px-460px Live Desktop Rendering Guards", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-
-  it("gives Memory & History proportional space and narrow <=390px auto/minmax sizing so tab labels never clip at 320px", () => {
-    assert.match(styleText, /\.view-switcher\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*0\.78fr\)\s+minmax\(0,\s*0\.82fr\)\s+minmax\(0,\s*1\.4fr\)/s);
-    assert.match(styleText, /@media\s*\(max-width:\s*390px\)\s*\{[\s\S]*?\.view-switcher\s*\{[^}]*grid-template-columns:\s*auto\s+auto\s+minmax\(0,\s*1fr\)/);
-    assert.match(PANEL_HTML, /id="tabBtnMemory"[^>]*><span class="view-tab-label">Memory &amp; History \(<span id="memoryCountBadge">0<\/span>\)<\/span><\/button>/);
-  });
-
-  it("right-aligns wrapped header controls and drops gear-popover below the 2-row header at <=340px", () => {
-    assert.match(styleText, /@media\s*\(max-width:\s*340px\)\s*\{[\s\S]*?\.hud-controls\s*\{[^}]*margin-left:\s*auto/);
-    const baseGearIdx = styleText.indexOf(".gear-popover {");
-    assert.ok(baseGearIdx !== -1, "Expected base .gear-popover rule");
-    const afterBaseGear = styleText.slice(baseGearIdx);
-    assert.match(
-      afterBaseGear,
-      /@media\s*\(max-width:\s*340px\)\s*\{\s*\.gear-popover\s*\{[^}]*top:\s*72px/,
-      "Wrapped gear-popover top override must appear after base .gear-popover rule"
-    );
-  });
-
-  it("wraps long memory directory paths and keeps lesson slug pills single-line inside lesson-title-row", () => {
-    assert.match(PANEL_HTML, /id="memoryDirPathLabel"[^>]*overflow-wrap:\s*anywhere/);
-    assert.match(styleText, /\.lesson-title-row\s*\{[^}]*flex-wrap:\s*wrap/s);
-    assert.match(styleText, /\.lesson-title-row\s+\.pill\s*\{[^}]*white-space:\s*nowrap/s);
-  });
-});
-
-describe("UX Views, Flows & Ergonomics Parity (v0.4.0)", () => {
-  const styleText = extractStyleContent(PANEL_HTML);
-
-  it("applies Field Desk Light semantic wash ink overrides to concept-pill.active, target-tag, pill-bug, pill-persona, and interactive hovers", () => {
-    for (const selector of [
-      ".concept-pill.active",
-      ".target-tag",
-      ".pill-bug",
-      ".pill-persona",
-      ".action-chip:hover:not(:disabled)",
-      ".pop-chip:hover:not(:disabled)",
-      ".concept-pill:hover"
-    ]) {
-      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      assert.match(
-        styleText,
-        new RegExp(`body\\.theme-light\\s+${escaped}[\\s\\S]*?color:\\s*var\\(--text-primary\\)`),
-        `Field Desk Light must override ${selector} to var(--text-primary)`
-      );
-    }
-  });
-
-  it("enforces 320px wrapping and left-aligned wrapping labels on chips, proof pills, file badges, stage1 titles, and node inspector", () => {
-    assert.match(styleText, /\.node-inspector\s*\{[^}]*flex-wrap:\s*wrap[^}]*overflow-wrap:\s*anywhere/s);
-    assert.match(styleText, /\.file-badge\s*\{[^}]*max-width:\s*100%[^}]*overflow-wrap:\s*anywhere[^}]*text-align:\s*left/s);
-    assert.match(styleText, /\.stage1-title\s*\{[^}]*overflow-wrap:\s*anywhere/s);
-    for (const cls of [".action-chip", ".proof-pill", ".concept-pill"]) {
-      const escaped = cls.replace(".", "\\.");
-      assert.match(
-        styleText,
-        new RegExp(`${escaped}\\s*\\{[^}]*max-width:\\s*100%[^}]*text-align:\\s*left`, "s"),
-        `${cls} must wrap left-aligned within 100% container width`
-      );
-    }
-  });
-
-  it("focuses Generate Quick Tour when [Animate] opens Visual on an empty-scene turn, and Play when scenes exist", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-
-    env.pushState({
-      activePersona: "vibe-mentor",
-      currentDebrief: {
-        id: "empty-scenes-turn",
-        responseType: "implementation",
-        tldrHeadline: "Simple edit.",
-        diagram: { nodes: [{ id: "n1", label: "File", role: "Core", risk: "low" }], edges: [] },
-        explainerScenes: []
-      }
-    });
-    await env.flush();
-
-    env.elements.get("btnPowerupAnimate").dispatchEvent({ type: "click" });
-    assert.equal(env.elements.get("tab-visual").style.display, "block");
-    assert.equal(env.getActiveElement(), env.elements.get("btnGenerateQuickTour"));
-
-    env.pushState({
-      activePersona: "vibe-mentor",
-      currentDebrief: {
-        id: "complex-scenes-turn",
-        responseType: "implementation",
-        tldrHeadline: "Complex edit.",
-        complexity: { level: "complex", score: 5, reason: "Multi-layer" },
-        diagram: { nodes: [{ id: "n1", label: "File", role: "Core", risk: "low" }], edges: [] },
-        explainerScenes: [{ title: "Scene 1", narration: "Walkthrough.", highlightNodeIds: ["n1"] }]
-      }
-    });
-    await env.flush();
-
-    env.elements.get("btnPowerupAnimate").dispatchEvent({ type: "click" });
-    assert.equal(env.getActiveElement(), env.elements.get("btnExplainerPlay"));
-  });
-
-  it("closes gearPopover and restores focus to btnGearSettings after Export HTML so the confirmation toast is visible", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-
-    env.elements.get("btnGearSettings").dispatchEvent({ type: "click" });
-    assert.ok(env.elements.get("gearPopover").classList.contains("open"));
-
-    await env.elements.get("gearExportHtmlBtn").listeners.get("click")[0]();
-    assert.equal(env.elements.get("gearPopover").classList.contains("open"), false);
-    assert.equal(env.getActiveElement(), env.elements.get("btnGearSettings"));
-    assert.ok(env.elements.get("toastBanner").classList.contains("visible"));
-  });
-
-  it("restores focus to tabBtnHud when Escape dismisses a focused missing-banner control", async () => {
-    const env = createPanelDomEnvironment();
-    await env.flush();
-    env.pushState({
-      activePersona: "vibe-mentor",
-      installedVisualPlugins: [],
-      currentDebrief: {
-        id: "missing-focus-turn",
-        responseType: "implementation",
-        tldrHeadline: "Fallback focus test.",
-        diagram: { nodes: [{ id: "n1", label: "A", role: "Core", risk: "low" }], edges: [] }
-      }
-    });
-    await env.flush();
-
-    env.elements.get("btnPowerupExcalidraw").dispatchEvent({ type: "click" });
-    await env.flush();
-
-    const banner = env.elements.get("missingPluginBanner");
-    const dismissBtn = env.elements.get("btnDismissMissingBanner");
-    banner.contains = (el) => el === banner || el === dismissBtn;
-    dismissBtn.focus();
-
-    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
-    await env.flush();
-    assert.equal(banner.style.display, "none");
-    assert.equal(env.getActiveElement(), env.elements.get("tabBtnHud"));
-
-    // Clicking the × dismiss button also hides the banner and restores focus to tabBtnHud
-    env.elements.get("btnPowerupExcalidraw").dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.equal(banner.style.display, "flex");
-    dismissBtn.focus();
-    dismissBtn.dispatchEvent({ type: "click" });
-    await env.flush();
-    assert.equal(banner.style.display, "none");
-    assert.equal(env.getActiveElement(), env.elements.get("tabBtnHud"));
+    const exportBtn = env.elements.get("gearExportHtmlBtn");
+    assert.equal(exportBtn.getAttribute("aria-disabled"), "true");
+    assert.equal(exportBtn.getAttribute("data-inert"), "true");
+    assert.match(exportBtn.getAttribute("title"), /Epic 17 Story 2/);
+
+    const callsBefore = env.toolCalls.length;
+    exportBtn.dispatchEvent({ type: "click" });
+    exportBtn.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    exportBtn.dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
+    await env.flush();
+
+    const exportCalls = env.toolCalls
+      .slice(callsBefore)
+      .filter((c) => c.name === "vibe_debrief_export_html");
+    assert.equal(exportCalls.length, 0);
   });
 });
 
 describe("Story 9.3 — freshness-pulse ARIA, wordless encoding & click re-derive", () => {
   const styleText = extractStyleContent(PANEL_HTML);
   const scriptText = extractInlineScript(PANEL_HTML);
-  const pulseRendererSource = extractFunctionSource(scriptText, "renderFreshnessPulse");
+  const pulseRendererSource = extractFunctionSource(scriptText, "renderFreshnessPulseInto");
   // Banned VibeCompass jargon (epic-calm-hud-day1 owns the legacy-shell
   // rename; this scan covers only the new pulse markup and rendered copy).
   const BANNED_JARGON = /\b(STE-80|Rungs|Diff|Decoder|Debrief)\b/i;
@@ -3586,7 +1175,7 @@ describe("Story 9.3 — freshness-pulse ARIA, wordless encoding & click re-deriv
     assert.equal(pill.classList.contains("is-live"), false, "pulse must never claim live without a signal");
   });
 
-  it("reflects the freshness of the viewed history snapshot and re-derives latest on click", async () => {
+  it("reflects the freshness of a pushed state update and re-derives latest on click", async () => {
     const liveDebrief = buildDebriefFixture({ freshness: liveFreshness() });
     const staleSnapshot = buildDebriefFixture({
       id: "turn-past",
@@ -3594,24 +1183,17 @@ describe("Story 9.3 — freshness-pulse ARIA, wordless encoding & click re-deriv
       tldrHeadline: "Past snapshot turn.",
       freshness: staleFreshness({ changed: ["src/old.mjs"], unchanged: [] })
     });
-    const env = createPanelDomEnvironment();
-    env.pushState({
-      projectName: "demo-hud-app",
-      activePersona: "vibe-mentor",
-      personas: [{ id: "vibe-mentor", name: "Vibe Mentor", badge: "Vibe Mentor" }],
-      ste100Enabled: true,
-      confirmedLessons: [],
-      history: [staleSnapshot],
-      currentDebrief: liveDebrief
-    });
+    const env = createPanelDomEnvironment({ initialPersistedState: { currentDebrief: liveDebrief } });
+    await env.flush();
 
     const pill = env.elements.get("freshnessPulse");
     assert.equal(pill.classList.contains("is-live"), true);
 
-    const items = env.elements.get("historyListContainer").querySelectorAll(".history-item");
-    assert.equal(items.length, 1);
-    items[0].dispatchEvent({ type: "click" });
-    assert.equal(pill.classList.contains("is-stale"), true, "snapshot freshness must drive the pulse");
+    env.pushState({
+      projectName: "demo-hud-app",
+      currentDebrief: staleSnapshot
+    });
+    assert.equal(pill.classList.contains("is-stale"), true, "pushed freshness must drive the pulse");
     assert.equal(env.elements.get("pulseLabel").textContent, "Edited on disk");
     assert.match(pill.getAttribute("aria-label"), /src\/old\.mjs/);
   });
@@ -3720,3 +1302,1523 @@ describe("Story 9.3 — freshness-pulse ARIA, wordless encoding & click re-deriv
     assert.deepEqual({ ...env.toolCalls.at(-1).arguments }, { refresh: true });
   });
 });
+
+describe("Story 13.2 — Day-1 Repo Overview, exact 3 plain actions & conditional recap slot", () => {
+  it("static contract asserts exact 3 action labels in stack order, overview-title typography, embedded pulse, and hidden recap slot", () => {
+    const css = extractStyleContent(PANEL_HTML);
+    assert.match(css, /\.overview-title\s*\{[^}]*font-size:\s*16px;[^}]*font-weight:\s*700;/);
+    assert.match(css, /\.primary-action-stack\s*\{[^}]*flex-direction:\s*column;/);
+    assert.match(css, /button:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--accent\)/);
+
+    const cardIdx = PANEL_HTML.indexOf('id="repoOverviewCard"');
+    const pulseIdx = PANEL_HTML.indexOf('id="freshnessPulseStatus"');
+    const recapIdx = PANEL_HTML.indexOf('id="resumeRecapSlot"');
+    const cardEndIdx = PANEL_HTML.indexOf("</article>", cardIdx);
+    assert.ok(cardIdx !== -1 && pulseIdx > cardIdx && pulseIdx < cardEndIdx, "#freshnessPulseStatus must live inside #repoOverviewCard");
+    assert.ok(recapIdx > cardIdx && recapIdx < cardEndIdx, "#resumeRecapSlot must live inside #repoOverviewCard");
+    assert.match(PANEL_HTML, /id="resumeRecapSlot"[^>]*hidden/);
+
+    const stackStart = PANEL_HTML.indexOf('id="primaryActionStack"');
+    const stackEnd = PANEL_HTML.indexOf("</nav>", stackStart);
+    const stackMarkup = PANEL_HTML.slice(stackStart, stackEnd);
+    const titles = [...stackMarkup.matchAll(/<span class="primary-action-title">([^<]+)<\/span>/g)].map((m) =>
+      m[1].trim()
+    );
+    assert.deepEqual(titles, [
+      "Explain what just changed",
+      "Learn the concepts used here",
+      "Explain this"
+    ]);
+    const subtitles = [...stackMarkup.matchAll(/<span class="primary-action-subtitle">([^<]+)<\/span>/g)].map((m) =>
+      m[1].trim()
+    );
+    assert.equal(subtitles.length, 3, "Each primary action must include a one-line subtitle");
+    assert.match(stackMarkup, /class="primary-action-btn is-lead"[^>]*id="actionExplainChanges"/);
+  });
+
+  it("opens change-inspector on lead action and focal-view stubs on secondary actions via click, Enter, and Space with focus return on Back or Escape", async () => {
+    const env = createPanelDomEnvironment();
+    await env.flush();
+
+    const overviewView = env.elements.get("day1OverviewView");
+    const inspectorView = env.elements.get("changeInspectorView");
+    const inspectorBackBtn = env.elements.get("btnInspectorBack");
+    const stubView = env.elements.get("focalStubView");
+    const stubTitle = env.elements.get("focalStubTitle");
+    const backBtn = env.elements.get("btnFocalStubBack");
+    const btn1 = env.elements.get("actionExplainChanges");
+    const btn2 = env.elements.get("actionLearnConcepts");
+    const btn3 = env.elements.get("actionExplainThis");
+
+    // 1. Click first action -> opens live change-inspector & focuses its Back button
+    btn1.dispatchEvent({ type: "click" });
+    assert.equal(overviewView.style.display, "none");
+    assert.equal(stubView.style.display, "none");
+    assert.equal(inspectorView.style.display, "flex");
+    assert.equal(env.getActiveElement(), inspectorBackBtn);
+
+    // Click Back -> restores overview & focuses triggering button
+    inspectorBackBtn.dispatchEvent({ type: "click" });
+    assert.equal(inspectorView.style.display, "none");
+    assert.equal(overviewView.style.display, "flex");
+    assert.equal(env.getActiveElement(), btn1);
+
+    // 2. Enter on second action -> preventDefault + opens stub
+    let prevented = 0;
+    const trackPrevent = () => {
+      prevented += 1;
+    };
+    btn2.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: trackPrevent });
+    assert.equal(prevented, 1);
+    assert.equal(stubTitle.textContent, "Learn the concepts used here");
+    assert.equal(env.getActiveElement(), backBtn);
+
+    // Escape closes stub and restores focus to btn2
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault: trackPrevent });
+    assert.equal(prevented, 2);
+    assert.equal(stubView.style.display, "none");
+    assert.equal(overviewView.style.display, "flex");
+    assert.equal(env.getActiveElement(), btn2);
+
+    // 3. Space on third action -> preventDefault + opens stub
+    btn3.dispatchEvent({ type: "keydown", key: " ", preventDefault: trackPrevent });
+    assert.equal(prevented, 3);
+    assert.equal(stubTitle.textContent, "Explain this");
+    assert.equal(env.getActiveElement(), backBtn);
+  });
+
+  it("renders no-git mtime fallback with all 3 actions active, empty/trivial honesty note, and conditional #resumeRecapSlot", async () => {
+    const env = createPanelDomEnvironment();
+    await env.flush();
+
+    // No-git + trivial honesty + no resumeRecap
+    env.pushState({
+      projectName: "starter-folder",
+      repoOverview: {
+        repoName: "starter-folder",
+        hasGit: false,
+        anchorMode: "mtime",
+        branch: null,
+        shortHash: null,
+        anchorLabel: "Local folder · updated 2026-12-01 (README.md)",
+        summary: "starter-folder is a starter workspace containing 1 file (README.md). Anchored to local file timestamps while the workspace grows.",
+        isEmpty: false,
+        isTrivial: true,
+        stateKind: "trivial",
+        honestyNote: "Small starter workspace — deeper structure and concept patterns appear as the codebase grows."
+      },
+      resumeRecap: null
+    });
+
+    assert.equal(env.elements.get("overviewRepoName").textContent, "starter-folder");
+    assert.equal(env.elements.get("overviewAnchor").textContent, "Local folder · updated 2026-12-01 (README.md)");
+    assert.match(env.elements.get("overviewSummary").textContent, /starter workspace/);
+    assert.equal(env.elements.get("overviewHonestyNote").style.display, "block");
+    assert.match(env.elements.get("overviewHonestyNote").textContent, /codebase grows/);
+
+    // All 3 actions stay enabled on git-less workspace
+    for (const id of ["actionExplainChanges", "actionLearnConcepts", "actionExplainThis"]) {
+      const btn = env.elements.get(id);
+      assert.equal(btn.disabled, false);
+      assert.equal(btn.getAttribute("aria-disabled"), null);
+    }
+
+    // Recap slot stays hidden when resumeRecap is null
+    const recapSlot = env.elements.get("resumeRecapSlot");
+    assert.equal(recapSlot.style.display, "none");
+    assert.equal(recapSlot.hidden, true);
+    assert.equal(recapSlot.innerHTML, "");
+
+    // Populate resumeRecap -> slot renders escaped commits inside #repoOverviewCard
+    env.pushState({
+      projectName: "starter-folder",
+      repoOverview: {
+        repoName: "starter-folder",
+        hasGit: true,
+        anchorMode: "git",
+        branch: "main",
+        shortHash: "a1b2c3d",
+        anchorLabel: "main · a1b2c3d",
+        summary: "Starter repo summary. Latest commit landed cleanly.",
+        honestyNote: null
+      },
+      resumeRecap: {
+        headline: "2 commits since your last session",
+        summary: "Recent updates merged while you were away.",
+        commits: [
+          { shortHash: "a1b2c3d", subject: "Fix <script>xss</script> & auth guard" },
+          { shortHash: "d4e5f6a", subject: "Add checkout summary" }
+        ]
+      }
+    });
+
+    assert.equal(env.elements.get("overviewHonestyNote").style.display, "none");
+    assert.equal(recapSlot.style.display, "flex");
+    assert.equal(recapSlot.hidden, false);
+    assert.match(recapSlot.innerHTML, /2 commits since your last session/);
+    assert.match(recapSlot.innerHTML, /a1b2c3d/);
+    assert.match(recapSlot.innerHTML, /&lt;script&gt;xss&lt;\/script&gt;/);
+    assert.doesNotMatch(recapSlot.innerHTML, /<script>/);
+  });
+});
+
+describe("Story 13.4 — milestone-banner & calm-ambient-strip UI & keyboard a11y", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+
+  it("static contract binds milestone banner strictly to active milestone/cold-start signal and wires keyboard controls with focus rings", () => {
+    // Non-blocking <section role="region"> for C4, never modal/alertdialog
+    assert.match(
+      PANEL_HTML,
+      /<section[^>]*class="[^"]*milestone-banner[^"]*"[^>]*id="milestoneBanner"[^>]*role="region"[^>]*aria-label="Milestone update"/s
+    );
+    assert.doesNotMatch(PANEL_HTML, /id="milestoneBanner"[^>]*role="(?:dialog|alertdialog)"/i);
+
+    // Strip and banner controls are native <button type="button"> elements
+    assert.match(
+      PANEL_HTML,
+      /<button[^>]*type="button"[^>]*class="[^"]*calm-ambient-strip[^"]*"[^>]*id="calmAmbientStrip"/s
+    );
+    assert.match(
+      PANEL_HTML,
+      /<button[^>]*type="button"[^>]*class="[^"]*milestone-cta-btn[^"]*"[^>]*id="btnMilestoneExplain"[^>]*>\s*Explain what just changed\s*<\/button>/s
+    );
+    assert.match(
+      PANEL_HTML,
+      /<button[^>]*type="button"[^>]*class="[^"]*milestone-dismiss-btn[^"]*"[^>]*id="btnMilestoneDismiss"[^>]*>\s*Dismiss\s*<\/button>/s
+    );
+
+    // Global focus ring covers all buttons
+    assert.match(styleText, /button:focus-visible[\s\S]*?outline:\s*2px\s+solid\s+var\(--accent\)/);
+
+    // Static render path analysis: banner renders ONLY on milestone or cold-start activeSignal
+    const renderRhythmSrc = extractFunctionSource(scriptText, "renderRhythmSurfaces");
+    assert.match(
+      renderRhythmSrc,
+      /rhythmMode === "milestone" \|\| rhythmMode === "cold-start"/,
+      "renderRhythmSurfaces must gate activeSignal on milestone or cold-start mode"
+    );
+    assert.match(
+      renderRhythmSrc,
+      /signalKind === "milestone" \|\| \(signalKind === "cold-start" && !hasResumeRecap\)/,
+      "milestone-banner must only show on milestone or bare cold-start without resumeRecap"
+    );
+    assert.match(
+      renderRhythmSrc,
+      /renderMilestoneBanner\(null,\s*false\)/,
+      "routine quiet path must explicitly suppress #milestoneBanner"
+    );
+
+    // Scope summary uses textContent (never raw innerHTML)
+    const renderBannerSrc = extractFunctionSource(scriptText, "renderMilestoneBanner");
+    assert.match(renderBannerSrc, /scopeEl\.textContent\s*=/);
+    assert.equal(renderBannerSrc.includes(".innerHTML"), false);
+
+    // Strip updates via textContent and never triggers showToast
+    const renderStripSrc = extractFunctionSource(scriptText, "renderCalmAmbientStrip");
+    assert.match(renderStripSrc, /labelEl\.textContent\s*=/);
+    assert.equal(renderStripSrc.includes("showToast"), false);
+    assert.equal(renderRhythmSrc.includes("showToast"), false);
+  });
+
+  it("renders #calmAmbientStrip on routine quiet turns with live/stale/degraded/missing freshness and zero popups", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        turnCount: 1,
+        rhythm: { mode: "quiet", activeSignal: null, lastInspectedAt: null },
+        currentDebrief: buildDebriefFixture({ freshness: buildFreshnessStatusFixture() })
+      }
+    });
+    await env.flush();
+
+    const strip = env.elements.get("calmAmbientStrip");
+    const banner = env.elements.get("milestoneBanner");
+    const overview = env.elements.get("day1OverviewView");
+    const toast = env.elements.get("toastBanner");
+
+    assert.equal(strip.style.display, "flex");
+    assert.equal(strip.hidden, false);
+    assert.equal(strip.classList.contains("is-live"), true);
+    assert.equal(env.elements.get("ambientLabel").textContent, "Live on disk · Quiet");
+    assert.equal(env.elements.get("ambientIcon").textContent, "");
+    assert.equal(banner.style.display, "none");
+    assert.equal(banner.hidden, true);
+    assert.equal(overview.style.display, "none");
+    assert.equal(toast.classList.contains("visible"), false);
+
+    // Even if an activeSignal object lingered with rhythm.mode === "quiet", banner must NOT render
+    env.pushState({
+      turnCount: 2,
+      rhythm: {
+        mode: "quiet",
+        activeSignal: { id: "ignored", kind: "milestone", scopeSummary: "Should never render" }
+      },
+      currentDebrief: buildDebriefFixture({
+        freshness: buildFreshnessStatusFixture({ status: "stale", stale: true, changed: ["src/a.mjs"] })
+      })
+    });
+    assert.equal(banner.style.display, "none");
+    assert.equal(strip.style.display, "flex");
+    assert.equal(strip.classList.contains("is-stale"), true);
+    assert.equal(strip.classList.contains("is-live"), false);
+    assert.equal(env.elements.get("ambientLabel").textContent, "Edited on disk · Quiet");
+    assert.equal(env.elements.get("ambientIcon").textContent, "↻");
+    assert.equal(toast.classList.contains("visible"), false);
+
+    // Degraded state
+    env.pushState({
+      turnCount: 2,
+      rhythm: { mode: "quiet", activeSignal: null },
+      currentDebrief: buildDebriefFixture({
+        freshness: buildFreshnessStatusFixture({ status: "degraded", stale: true, reason: "git-unavailable" })
+      })
+    });
+    assert.equal(strip.classList.contains("is-degraded"), true);
+    assert.equal(env.elements.get("ambientLabel").textContent, "Can't verify · Quiet");
+    assert.equal(env.elements.get("ambientIcon").textContent, "⚠");
+    assert.equal(env.elements.get("ambientDot").style.display, "none");
+
+    // Missing freshness -> never fabricates live
+    env.pushState({
+      turnCount: 2,
+      rhythm: { mode: "quiet", activeSignal: null },
+      currentDebrief: buildDebriefFixture({ freshness: null }),
+      freshness: null,
+      repoOverview: { repoName: "demo", summary: "Summary", freshness: null }
+    });
+    assert.equal(strip.classList.contains("is-live"), false);
+    assert.equal(strip.classList.contains("is-stale"), false);
+    assert.equal(strip.classList.contains("is-degraded"), false);
+    assert.equal(env.elements.get("ambientLabel").textContent, "Quiet");
+  });
+
+  it("expands #calmAmbientStrip via click, Enter, and Space with focus on #actionExplainChanges and collapses on next turn", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        turnCount: 1,
+        rhythm: { mode: "quiet", activeSignal: null, lastInspectedAt: null },
+        currentDebrief: buildDebriefFixture({ freshness: buildFreshnessStatusFixture() })
+      }
+    });
+    await env.flush();
+
+    const strip = env.elements.get("calmAmbientStrip");
+    const overview = env.elements.get("day1OverviewView");
+    const action1 = env.elements.get("actionExplainChanges");
+
+    let prevented = 0;
+    strip.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: () => { prevented += 1; } });
+    assert.equal(prevented, 1);
+    assert.equal(strip.style.display, "none");
+    assert.equal(overview.style.display, "flex");
+    assert.equal(env.getActiveElement(), action1);
+
+    // Higher turnCount resets ambientExpanded back to calm strip
+    env.pushState({
+      turnCount: 2,
+      rhythm: { mode: "quiet", activeSignal: null },
+      currentDebrief: buildDebriefFixture({ freshness: buildFreshnessStatusFixture() })
+    });
+    assert.equal(strip.style.display, "flex");
+    assert.equal(overview.style.display, "none");
+
+    // Space also expands
+    strip.dispatchEvent({ type: "keydown", key: " ", preventDefault: () => { prevented += 1; } });
+    assert.equal(prevented, 2);
+    assert.equal(overview.style.display, "flex");
+    assert.equal(env.getActiveElement(), action1);
+  });
+
+  it("enforces single-surface arbitration between milestone-banner and Flow-5 resumeRecap, escapes scopeSummary, and preserves focal views", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        turnCount: 1,
+        rhythm: {
+          mode: "milestone",
+          activeSignal: {
+            id: "ms-arb-1",
+            kind: "milestone",
+            scopeSummary: "4 files updated across auth <script>xss</script>"
+          }
+        },
+        currentDebrief: buildDebriefFixture({ freshness: buildFreshnessStatusFixture() })
+      }
+    });
+    await env.flush();
+
+    const banner = env.elements.get("milestoneBanner");
+    const strip = env.elements.get("calmAmbientStrip");
+    const overview = env.elements.get("day1OverviewView");
+    const scopeEl = env.elements.get("milestoneScope");
+
+    assert.equal(banner.style.display, "flex");
+    assert.equal(banner.hidden, false);
+    assert.equal(strip.style.display, "none");
+    assert.equal(overview.style.display, "none");
+    assert.equal(scopeEl.textContent, "4 files updated across auth <script>xss</script>");
+    assert.equal(banner.getAttribute("data-signal-id"), "ms-arb-1");
+
+    // Cold-start WITH resumeRecap -> renders overview + recap slot ONLY (no duplicate banner)
+    env.pushState({
+      turnCount: 1,
+      rhythm: {
+        mode: "cold-start",
+        activeSignal: { id: "cs-1", kind: "cold-start", headline: "Welcome back" }
+      },
+      resumeRecap: {
+        headline: "Welcome back — 2 new commits",
+        summary: "2 commits merged while you were away.",
+        commits: [{ shortHash: "abc1234", subject: "Harden auth" }]
+      }
+    });
+    assert.equal(banner.style.display, "none");
+    assert.equal(overview.style.display, "flex");
+    assert.equal(env.elements.get("resumeRecapSlot").style.display, "flex");
+
+    // Cold-start WITHOUT resumeRecap -> renders milestoneBanner ONLY
+    env.pushState({
+      turnCount: 1,
+      rhythm: {
+        mode: "cold-start",
+        activeSignal: { id: "cs-2", kind: "cold-start", headline: "Welcome back to workspace" }
+      },
+      resumeRecap: null
+    });
+    assert.equal(banner.style.display, "flex");
+    assert.equal(overview.style.display, "none");
+    assert.equal(scopeEl.textContent, "Welcome back to workspace");
+
+    // Activating CTA via Enter opens change-inspector, preserves activeFocalView across async updates, and Back focuses strip
+    const explainBtn = env.elements.get("btnMilestoneExplain");
+    let prevented = 0;
+    explainBtn.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: () => { prevented += 1; } });
+    assert.equal(prevented, 1);
+
+    const inspectorView = env.elements.get("changeInspectorView");
+    const inspectorBackBtn = env.elements.get("btnInspectorBack");
+    assert.equal(inspectorView.style.display, "flex");
+    assert.equal(env.getActiveElement(), inspectorBackBtn);
+    assert.equal(banner.style.display, "none");
+
+    await env.flush();
+    // Async state push while focal view is open must NOT pull user out of focal view
+    env.pushState({
+      turnCount: 2,
+      rhythm: { mode: "quiet", activeSignal: null, lastInspectedAt: "2026-12-01T12:00:00.000Z" }
+    });
+    assert.equal(inspectorView.style.display, "flex");
+
+    const ackCall = env.toolCalls.find(
+      (c) => c.name === "vibe_debrief_get_state" && c.arguments?.acknowledgeSignal === true
+    );
+    assert.ok(ackCall, "Explain CTA must call vibe_debrief_get_state with acknowledgeSignal: true");
+    assert.equal(ackCall.arguments.signalId, "cs-2");
+
+    // Back returns to resting #calmAmbientStrip and focuses it
+    inspectorBackBtn.dispatchEvent({ type: "click" });
+    assert.equal(inspectorView.style.display, "none");
+    assert.equal(strip.style.display, "flex");
+    assert.equal(env.getActiveElement(), strip);
+  });
+
+  it("dismisses milestone banner via Space/click to #calmAmbientStrip with focus and zero toasts, and handles acknowledge failure safely", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        turnCount: 3,
+        rhythm: {
+          mode: "milestone",
+          activeSignal: {
+            id: "ms-dismiss-1",
+            kind: "milestone",
+            scopeSummary: "3 files updated in api"
+          }
+        },
+        currentDebrief: buildDebriefFixture({ freshness: buildFreshnessStatusFixture() })
+      }
+    });
+    await env.flush();
+
+    const dismissBtn = env.elements.get("btnMilestoneDismiss");
+    const banner = env.elements.get("milestoneBanner");
+    const strip = env.elements.get("calmAmbientStrip");
+    const toast = env.elements.get("toastBanner");
+
+    let prevented = 0;
+    dismissBtn.dispatchEvent({ type: "keydown", key: " ", preventDefault: () => { prevented += 1; } });
+    assert.equal(prevented, 1);
+    assert.equal(banner.style.display, "none");
+    assert.equal(strip.style.display, "flex");
+    assert.equal(env.getActiveElement(), strip);
+    assert.equal(toast.classList.contains("visible"), false);
+
+    await env.flush();
+    const ackCall = env.toolCalls.find(
+      (c) => c.name === "vibe_debrief_get_state" && c.arguments?.acknowledgeSignal === true
+    );
+    assert.ok(ackCall);
+    assert.equal(ackCall.arguments.signalId, "ms-dismiss-1");
+    assert.equal(toast.classList.contains("visible"), false);
+
+    // Acknowledge failure keeps banner dismissed locally and surfaces risk toast without crashing
+    const errEnv = createPanelDomEnvironment({
+      failAcknowledge: true,
+      initialPersistedState: {
+        turnCount: 3,
+        rhythm: {
+          mode: "milestone",
+          activeSignal: { id: "ms-err-1", kind: "milestone", scopeSummary: "3 files updated" }
+        },
+        currentDebrief: buildDebriefFixture({ freshness: buildFreshnessStatusFixture() })
+      }
+    });
+    await errEnv.flush();
+    errEnv.elements.get("btnMilestoneDismiss").dispatchEvent({ type: "click" });
+    assert.equal(errEnv.elements.get("milestoneBanner").style.display, "none");
+    assert.equal(errEnv.elements.get("calmAmbientStrip").style.display, "flex");
+    await errEnv.flush();
+    assert.match(errEnv.elements.get("toastText").textContent, /Could not clear checkpoint/);
+  });
+});
+
+describe("Story 14.2 — zoom-dial radiogroup & one-focal change-inspector", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+
+  function loadPureInspectorFns() {
+    const fnNames = [
+      "zoomDialNotchIds",
+      "cycleZoomDialNotch",
+      "inspectorSelectionExists",
+      "resolveInspectorViewState"
+    ];
+    const sources = fnNames.map((name) => extractFunctionSource(scriptText, name));
+    const combined = sources.join("\n\n");
+    for (const forbidden of [
+      "document",
+      "window",
+      "callServerTool",
+      "refreshState",
+      "sendRpcRequest",
+      "acknowledgeActiveSignal",
+      "postMessage",
+      "fetch"
+    ]) {
+      assert.equal(
+        new RegExp(`\\b${forbidden}\\b`).test(combined),
+        false,
+        `Pure notch reducer must not reference ${forbidden}`
+      );
+    }
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      `${combined}\nthis.__exported = { zoomDialNotchIds, cycleZoomDialNotch, inspectorSelectionExists, resolveInspectorViewState };`,
+      ctx
+    );
+    return ctx.__exported;
+  }
+
+  function makeSyntheticPayload(overrides = {}) {
+    return {
+      schemaVersion: 1,
+      mode: "working-tree",
+      badge: { kind: "working-tree", label: "Working tree · 2 files", shortHash: null, commitMessage: null },
+      freshness: buildFreshnessStatusFixture(),
+      defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+      notches: {
+        plainWhy: {
+          label: "Plain Why",
+          headline: "2 files change around src/backoff.mjs.",
+          bullets: [
+            {
+              id: "b1",
+              kind: "change",
+              label: "backoff.mjs",
+              text: "src/backoff.mjs updates computeDelay (+4 -1 lines).",
+              anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" },
+              relatedFiles: ["src/backoff.mjs"],
+              relatedNodeIds: ["n1"]
+            },
+            {
+              id: "b2",
+              kind: "change",
+              label: "retryQueue.mjs",
+              text: "src/retryQueue.mjs updates RetryQueue (+2 -0 lines).",
+              anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3", symbol: "RetryQueue" },
+              relatedFiles: ["src/retryQueue.mjs"],
+              relatedNodeIds: ["n2"]
+            }
+          ]
+        },
+        concreteFlow: {
+          label: "Concrete Flow",
+          nodes: [
+            { id: "n1", index: 1, label: "backoff.mjs", filePath: "src/backoff.mjs" },
+            { id: "n2", index: 2, label: "retryQueue.mjs", filePath: "src/retryQueue.mjs" }
+          ],
+          edges: [{ id: "e1", stepNumber: 1, from: "n2", to: "n1", verb: "imports" }]
+        },
+        exactCode: {
+          label: "Exact Code",
+          files: [
+            { filePath: "src/backoff.mjs", nodeId: "n1", existsOnDisk: true, hunks: [] },
+            { filePath: "src/retryQueue.mjs", nodeId: "n2", existsOnDisk: true, hunks: [] }
+          ]
+        }
+      },
+      ...overrides
+    };
+  }
+
+  it("static contract declares radiogroup/radio ARIA, exact C2 labels, polite pulse wrapper, hidden bodies, arrow-key wiring, and reduced-motion query", () => {
+    const stageStart = PANEL_HTML.indexOf('id="calmFocalStage"');
+    const stageEnd = PANEL_HTML.indexOf("</main>", stageStart);
+    const stageHtml = PANEL_HTML.slice(stageStart, stageEnd);
+    assert.ok(stageHtml.includes('id="changeInspectorView"'), "#changeInspectorView must sit inside #calmFocalStage");
+    assert.match(stageHtml, /<section[^>]*id="changeInspectorView"[^>]*hidden/);
+
+    const dialMatch = stageHtml.match(/<div[^>]*id="zoomDial"[^>]*>([\s\S]*?)<\/div>/);
+    assert.ok(dialMatch, "#zoomDial must exist in static markup");
+    assert.match(dialMatch[0], /role="radiogroup"/);
+    assert.match(dialMatch[0], /aria-label="Zoom level"/);
+
+    const radios = [...dialMatch[1].matchAll(/<button\b([^>]*)>([^<]+)<\/button>/g)];
+    assert.equal(radios.length, 3, "zoom-dial must declare exactly 3 radio buttons");
+    assert.deepEqual(
+      radios.map((r) => r[2].trim()),
+      ["Plain Why", "Concrete Flow", "Exact Code"]
+    );
+    for (let i = 0; i < radios.length; i++) {
+      const attrs = radios[i][1];
+      assert.match(attrs, /type="button"/);
+      assert.match(attrs, /role="radio"/);
+      assert.match(attrs, new RegExp(`aria-checked="${i === 0 ? "true" : "false"}"`));
+      assert.match(attrs, new RegExp(`tabindex="${i === 0 ? "0" : "-1"}"`));
+      assert.equal(/\son[a-z]+\s*=/i.test(attrs), false, "zoom radio must not use inline event handlers");
+    }
+
+    // Inspector freshness pulse sits inside a polite live status wrapper
+    const pulseWrap = stageHtml.match(/<div[^>]*id="inspectorFreshnessPulseStatus"[^>]*>/);
+    assert.ok(pulseWrap);
+    assert.match(pulseWrap[0], /role="status"/);
+    assert.match(pulseWrap[0], /aria-live="polite"/);
+    const pulseBtn = stageHtml.match(/<button[^>]*id="inspectorFreshnessPulse"[^>]*>/);
+    assert.ok(pulseBtn);
+    assert.match(pulseBtn[0], /type="button"/);
+    assert.equal(/role="/.test(pulseBtn[0]), false, "inspector pulse button keeps implicit button role");
+
+    // Three notch bodies; non-active ones carry hidden
+    assert.match(stageHtml, /<div[^>]*id="notchBodyPlainWhy"[^>]*>/);
+    assert.match(stageHtml, /<div[^>]*id="notchBodyConcreteFlow"[^>]*hidden/);
+    assert.match(stageHtml, /<div[^>]*id="notchBodyExactCode"[^>]*hidden/);
+
+    // Arrow-key wiring and reduced-motion query + JS gate
+    const keydownSrc = extractFunctionSource(scriptText, "handleZoomDialKeydown");
+    assert.match(keydownSrc, /ArrowRight/);
+    assert.match(keydownSrc, /ArrowLeft/);
+    assert.match(keydownSrc, /preventDefault/);
+
+    const applyDomSrc = extractFunctionSource(scriptText, "applyZoomDialDom");
+    assert.match(applyDomSrc, /prefersReducedMotion\(\)/);
+    assert.match(
+      styleText,
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.inspector-notch-body\.is-entering[\s\S]*?animation:\s*none\s*!important/
+    );
+  });
+
+  it("pure reducer cycles notches with wrap, falls back on invalid notch, validates selection, and preserves selection without re-derivation", () => {
+    const {
+      zoomDialNotchIds,
+      cycleZoomDialNotch,
+      inspectorSelectionExists,
+      resolveInspectorViewState
+    } = loadPureInspectorFns();
+
+    assert.deepEqual([...zoomDialNotchIds()], ["plain-why", "concrete-flow", "exact-code"]);
+    assert.equal(cycleZoomDialNotch("plain-why", 1), "concrete-flow");
+    assert.equal(cycleZoomDialNotch("concrete-flow", 1), "exact-code");
+    assert.equal(cycleZoomDialNotch("exact-code", 1), "plain-why");
+    assert.equal(cycleZoomDialNotch("plain-why", -1), "exact-code");
+    assert.equal(cycleZoomDialNotch("exact-code", -1), "concrete-flow");
+    assert.equal(cycleZoomDialNotch("corrupt-notch", 1), "plain-why");
+    assert.equal(cycleZoomDialNotch(null, -1), "plain-why");
+
+    const payload = makeSyntheticPayload();
+    // Seed from defaultSelection
+    const seeded = resolveInspectorViewState(payload, null, { type: "seed" });
+    assert.equal(seeded.notchId, "plain-why");
+    assert.deepEqual({ ...seeded.selection }, { filePath: "src/backoff.mjs", nodeId: "n1" });
+
+    // Select valid node n2
+    const selected = resolveInspectorViewState(payload, seeded, {
+      type: "select",
+      filePath: "src/retryQueue.mjs",
+      nodeId: "n2"
+    });
+    assert.deepEqual({ ...selected.selection }, { filePath: "src/retryQueue.mjs", nodeId: "n2" });
+
+    // Reject unknown selection
+    const rejected = resolveInspectorViewState(payload, selected, {
+      type: "select",
+      filePath: "src/ghost.mjs",
+      nodeId: "n999"
+    });
+    assert.deepEqual({ ...rejected.selection }, { filePath: "src/retryQueue.mjs", nodeId: "n2" });
+
+    // Cycle and goto preserve selection verbatim
+    const hop1 = resolveInspectorViewState(payload, selected, { type: "cycle", delta: 1 });
+    assert.equal(hop1.notchId, "concrete-flow");
+    assert.deepEqual({ ...hop1.selection }, { filePath: "src/retryQueue.mjs", nodeId: "n2" });
+
+    const hop2 = resolveInspectorViewState(payload, hop1, { type: "goto", notchId: "exact-code" });
+    assert.equal(hop2.notchId, "exact-code");
+    assert.deepEqual({ ...hop2.selection }, { filePath: "src/retryQueue.mjs", nodeId: "n2" });
+
+    // Seed revalidates against new payload: drops removed node, falls back to new defaultSelection
+    const shrunkPayload = makeSyntheticPayload({
+      defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+      notches: {
+        plainWhy: { label: "Plain Why", headline: "1 file", bullets: [] },
+        concreteFlow: { label: "Concrete Flow", nodes: [{ id: "n1", filePath: "src/backoff.mjs" }], edges: [] },
+        exactCode: { label: "Exact Code", files: [{ filePath: "src/backoff.mjs", nodeId: "n1", existsOnDisk: true }] }
+      }
+    });
+    const reseeded = resolveInspectorViewState(shrunkPayload, hop2, { type: "seed" });
+    assert.equal(reseeded.notchId, "exact-code");
+    assert.deepEqual({ ...reseeded.selection }, { filePath: "src/backoff.mjs", nodeId: "n1" });
+
+    // Empty and malformed payloads never throw
+    assert.equal(inspectorSelectionExists(null, { filePath: "a", nodeId: "n1" }), false);
+    assert.equal(inspectorSelectionExists({ mode: "empty" }, { filePath: "a", nodeId: "n1" }), false);
+    for (const bad of [null, undefined, {}, { mode: "empty" }, { notches: { plainWhy: { bullets: "bad" } } }]) {
+      const safe = resolveInspectorViewState(bad, hop2, { type: "seed" });
+      assert.deepEqual({ ...safe.selection }, { filePath: null, nodeId: null });
+    }
+  });
+
+  it("opens single-focal change-inspector, glides across notches with roving ARIA + zero RPCs, and preserves bullet selection", async () => {
+    const env = createPanelDomEnvironment();
+    await env.flush();
+
+    const actionBtn = env.elements.get("actionExplainChanges");
+    const inspectorView = env.elements.get("changeInspectorView");
+    const overviewView = env.elements.get("day1OverviewView");
+    const stubView = env.elements.get("focalStubView");
+    const stripView = env.elements.get("calmAmbientStrip");
+    const bannerView = env.elements.get("milestoneBanner");
+    const backBtn = env.elements.get("btnInspectorBack");
+    const rPlain = env.elements.get("zoomNotchPlainWhy");
+    const rFlow = env.elements.get("zoomNotchConcreteFlow");
+    const rCode = env.elements.get("zoomNotchExactCode");
+    const bPlain = env.elements.get("notchBodyPlainWhy");
+    const bFlow = env.elements.get("notchBodyConcreteFlow");
+    const bCode = env.elements.get("notchBodyExactCode");
+
+    actionBtn.dispatchEvent({ type: "click" });
+
+    // Single focal surface + Back focus + initial Plain Why state
+    assert.equal(inspectorView.style.display, "flex");
+    assert.equal(overviewView.style.display, "none");
+    assert.equal(stubView.style.display, "none");
+    assert.equal(stripView.style.display, "none");
+    assert.equal(bannerView.style.display, "none");
+    assert.equal(env.getActiveElement(), backBtn);
+    assert.equal(env.elements.get("inspectorBadgeLabel").textContent, "Working tree · 2 files");
+    assert.equal(env.elements.get("inspectorFreshnessPulse").classList.contains("is-live"), true);
+    assert.equal(env.elements.get("plainWhyHeadline").textContent, "2 files change around src/backoff.mjs.");
+
+    assert.equal(rPlain.getAttribute("aria-checked"), "true");
+    assert.equal(rPlain.getAttribute("tabindex"), "0");
+    assert.equal(rFlow.getAttribute("aria-checked"), "false");
+    assert.equal(rFlow.getAttribute("tabindex"), "-1");
+    assert.equal(rCode.getAttribute("aria-checked"), "false");
+    assert.equal(rCode.getAttribute("tabindex"), "-1");
+    assert.equal(bPlain.style.display, "flex");
+    assert.equal(bFlow.style.display, "none");
+    assert.equal(bCode.style.display, "none");
+
+    // Select bullet 1 (n2 / src/retryQueue.mjs)
+    const bullet0 = env.elements.get("inspectorBullet0");
+    const bullet1 = env.elements.get("inspectorBullet1");
+    assert.equal(bullet0.classList.contains("is-selected"), true);
+    assert.equal(bullet1.classList.contains("is-selected"), false);
+
+    const callsBeforeInteraction = env.toolCalls.length;
+    const msgsBeforeInteraction = env.outboundMessages.length;
+
+    bullet1.dispatchEvent({ type: "click" });
+    assert.equal(bullet1.classList.contains("is-selected"), true);
+    assert.equal(bullet0.classList.contains("is-selected"), false);
+    assert.equal(inspectorView.getAttribute("data-selected-file"), "src/retryQueue.mjs");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
+
+    // ArrowRight -> Concrete Flow (wrap tested too)
+    let prevented = 0;
+    const pd = () => { prevented += 1; };
+    rPlain.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault: pd });
+    assert.equal(prevented, 1);
+    assert.equal(env.getActiveElement(), rFlow);
+    assert.equal(rFlow.getAttribute("aria-checked"), "true");
+    assert.equal(rFlow.getAttribute("tabindex"), "0");
+    assert.equal(rPlain.getAttribute("aria-checked"), "false");
+    assert.equal(rPlain.getAttribute("tabindex"), "-1");
+    assert.equal(bFlow.style.display, "flex");
+    assert.equal(bPlain.style.display, "none");
+    assert.equal(bCode.style.display, "none");
+    assert.equal(bFlow.classList.contains("is-entering"), true);
+    assert.equal(inspectorView.getAttribute("data-selected-file"), "src/retryQueue.mjs");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
+
+    // ArrowRight -> Exact Code
+    rFlow.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault: pd });
+    assert.equal(env.getActiveElement(), rCode);
+    assert.equal(rCode.getAttribute("aria-checked"), "true");
+    assert.equal(bCode.style.display, "flex");
+    assert.equal(bFlow.style.display, "none");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
+
+    // Clicking already-active radio is a no-op (does not churn)
+    bCode.classList.remove("is-entering");
+    rCode.dispatchEvent({ type: "click" });
+    assert.equal(bCode.classList.contains("is-entering"), false);
+
+    // ArrowRight wraps -> Plain Why, preserving bullet 1 selection
+    rCode.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault: pd });
+    assert.equal(env.getActiveElement(), rPlain);
+    assert.equal(rPlain.getAttribute("aria-checked"), "true");
+    assert.equal(bPlain.style.display, "flex");
+    assert.equal(bullet1.classList.contains("is-selected"), true);
+    assert.equal(inspectorView.getAttribute("data-selected-file"), "src/retryQueue.mjs");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
+
+    // ArrowLeft wraps -> Exact Code
+    rPlain.dispatchEvent({ type: "keydown", key: "ArrowLeft", preventDefault: pd });
+    assert.equal(env.getActiveElement(), rCode);
+    assert.equal(rCode.getAttribute("aria-checked"), "true");
+    assert.equal(bCode.style.display, "flex");
+
+    // Click radio directly -> Concrete Flow
+    rFlow.dispatchEvent({ type: "click" });
+    assert.equal(rFlow.getAttribute("aria-checked"), "true");
+    assert.equal(bFlow.style.display, "flex");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
+
+    // Zero re-derivation across all bullet + dial interactions
+    assert.equal(env.toolCalls.length, callsBeforeInteraction, "Notch glide/select must make zero tools/call RPCs");
+    assert.equal(env.outboundMessages.length, msgsBeforeInteraction, "Notch glide/select must emit zero outbound messages");
+  });
+
+  it("skips slide transition class when prefers-reduced-motion: reduce is active", async () => {
+    const env = createPanelDomEnvironment({ reducedMotion: true });
+    await env.flush();
+
+    env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    const rPlain = env.elements.get("zoomNotchPlainWhy");
+    const rFlow = env.elements.get("zoomNotchConcreteFlow");
+    const bFlow = env.elements.get("notchBodyConcreteFlow");
+
+    rPlain.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault() {} });
+    assert.equal(rFlow.getAttribute("aria-checked"), "true");
+    assert.equal(bFlow.style.display, "flex");
+    assert.equal(bFlow.classList.contains("is-entering"), false, "reduced motion must skip .is-entering");
+  });
+
+  it("retains notch & selection on fresh state push, falls back if selection disappears, and supports pulse re-check", async () => {
+    const env = createPanelDomEnvironment();
+    await env.flush();
+
+    env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    env.elements.get("inspectorBullet1").dispatchEvent({ type: "click" });
+    env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+
+    // Push updated state with stale freshness and n2 still present
+    const pushedStale = makeSyntheticPayload({
+      badge: { kind: "working-tree", label: "Working tree · 3 files", shortHash: null, commitMessage: null },
+      freshness: buildFreshnessStatusFixture({ status: "stale", stale: true, changed: ["src/retryQueue.mjs"] })
+    });
+    env.pushState({ changeInspector: pushedStale });
+
+    const inspectorView = env.elements.get("changeInspectorView");
+    assert.equal(inspectorView.style.display, "flex");
+    assert.equal(env.elements.get("inspectorBadgeLabel").textContent, "Working tree · 3 files");
+    assert.equal(env.elements.get("inspectorFreshnessPulse").classList.contains("is-stale"), true);
+    assert.equal(env.elements.get("zoomNotchConcreteFlow").getAttribute("aria-checked"), "true");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
+
+    // Inspector pulse click triggers one refresh & restores focus to pulse
+    const pulse = env.elements.get("inspectorFreshnessPulse");
+    const callsBefore = env.toolCalls.length;
+    pulse.dispatchEvent({ type: "click" });
+    const refreshCalls = env.toolCalls.slice(callsBefore).filter((c) => c.name === "vibe_debrief_get_state");
+    assert.equal(refreshCalls.length, 1);
+    assert.deepEqual({ ...refreshCalls[0].arguments }, { refresh: true });
+    await env.flush();
+    assert.equal(env.getActiveElement(), pulse);
+
+    // Push payload where n2 no longer exists -> falls back to new defaultSelection (n1)
+    env.pushState({
+      changeInspector: makeSyntheticPayload({
+        defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+        notches: {
+          plainWhy: { label: "Plain Why", headline: "1 file changed", bullets: [] },
+          concreteFlow: { label: "Concrete Flow", nodes: [{ id: "n1", filePath: "src/backoff.mjs" }], edges: [] },
+          exactCode: { label: "Exact Code", files: [{ filePath: "src/backoff.mjs", nodeId: "n1", existsOnDisk: true }] }
+        }
+      })
+    });
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n1");
+    assert.equal(inspectorView.getAttribute("data-selected-file"), "src/backoff.mjs");
+  });
+
+  it("handles empty or missing changeInspector payloads cleanly with honest empty note and no throws", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: { changeInspector: null }
+    });
+    await env.flush();
+
+    env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    const inspectorView = env.elements.get("changeInspectorView");
+    assert.equal(inspectorView.style.display, "flex");
+    assert.equal(env.elements.get("inspectorBadgeLabel").textContent, "No files yet");
+    assert.equal(env.elements.get("plainWhyEmptyNote").style.display, "block");
+    assert.equal(env.elements.get("inspectorFreshnessPulse").style.display, "none");
+    assert.equal(inspectorView.getAttribute("data-selected-file"), "");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "");
+
+    env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("concreteFlowEmptyNote").style.display, "block");
+    env.elements.get("zoomNotchExactCode").dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("exactCodeEmptyNote").style.display, "block");
+
+    // Push explicit empty payload mode: "empty"
+    env.pushState({
+      changeInspector: {
+        schemaVersion: 1,
+        mode: "empty",
+        badge: { kind: "empty", label: "No files yet" },
+        freshness: null,
+        defaultSelection: { filePath: null, nodeId: null },
+        notches: {
+          plainWhy: { label: "Plain Why", headline: "No project files to inspect yet.", bullets: [] },
+          concreteFlow: { label: "Concrete Flow", nodes: [], edges: [] },
+          exactCode: { label: "Exact Code", files: [] }
+        }
+      }
+    });
+    assert.equal(env.elements.get("exactCodeEmptyNote").style.display, "block");
+  });
+
+  it("honors Escape precedence (settings popover closes before inspector) and restores focus on close", async () => {
+    const env = createPanelDomEnvironment();
+    await env.flush();
+
+    const actionBtn = env.elements.get("actionExplainChanges");
+    const inspectorView = env.elements.get("changeInspectorView");
+    const overviewView = env.elements.get("day1OverviewView");
+    const gearBtn = env.elements.get("btnGearSettings");
+    const popover = env.elements.get("settingsPopover");
+
+    actionBtn.dispatchEvent({ type: "click" });
+    assert.equal(inspectorView.style.display, "flex");
+
+    // Open settings popover on top of open inspector
+    gearBtn.dispatchEvent({ type: "click" });
+    assert.equal(popover.classList.contains("open"), true);
+
+    // First Escape closes popover only -> focus returns to gearBtn, inspector stays open
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(popover.classList.contains("open"), false);
+    assert.equal(env.getActiveElement(), gearBtn);
+    assert.equal(inspectorView.style.display, "flex");
+
+    // Second Escape closes inspector -> overview restores and focus returns to actionBtn
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(inspectorView.style.display, "none");
+    assert.equal(overviewView.style.display, "flex");
+    assert.equal(env.getActiveElement(), actionBtn);
+  });
+});
+
+describe("Story 14.3 — Visuals-first flow-canvas & 30-Second Mute Test proxy", () => {
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const styleText = extractStyleContent(PANEL_HTML);
+
+  function loadPureFlowEngine() {
+    const escapeSrc = extractFunctionSource(scriptText, "escapeHtml");
+    const sanitizeSrc = extractFunctionSource(scriptText, "sanitizeFlowDomId");
+    const truncateSrc = extractFunctionSource(scriptText, "truncateFlowText");
+    const freshnessSrc = extractFunctionSource(scriptText, "resolveFlowFreshnessState");
+    const layoutSrc = extractFunctionSource(scriptText, "computeFlowCanvasLayout");
+    const highlightSrc = extractFunctionSource(scriptText, "computeFlowHighlight");
+    const svgSrc = extractFunctionSource(scriptText, "buildFlowCanvasSvg");
+    const combined = [
+      "const FLOW_CANVAS_SIDEBAR_WIDTH = 460;",
+      "const FLOW_CANVAS_MAX_SIDEBAR_NODES = 6;",
+      escapeSrc,
+      sanitizeSrc,
+      truncateSrc,
+      freshnessSrc,
+      layoutSrc,
+      highlightSrc,
+      svgSrc
+    ].join("\n");
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      `${combined}\nthis.__exported = { FLOW_CANVAS_SIDEBAR_WIDTH, FLOW_CANVAS_MAX_SIDEBAR_NODES, sanitizeFlowDomId, truncateFlowText, resolveFlowFreshnessState, computeFlowCanvasLayout, computeFlowHighlight, buildFlowCanvasSvg };`,
+      ctx
+    );
+    return ctx.__exported;
+  }
+
+  function makeRichFlowFixture() {
+    return {
+      schemaVersion: 1,
+      mode: "working-tree",
+      badge: { kind: "working-tree", label: "Working tree · 3 files", shortHash: null, commitMessage: null },
+      freshness: buildFreshnessStatusFixture({ status: "live", stale: false }),
+      defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+      notches: {
+        plainWhy: {
+          label: "Plain Why",
+          headline: "3 files change around src/backoff.mjs.",
+          bullets: [
+            {
+              id: "b1",
+              kind: "change",
+              label: "backoff.mjs",
+              text: "src/backoff.mjs updates computeDelay (+4 -1 lines).",
+              anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" },
+              relatedFiles: ["src/backoff.mjs"],
+              relatedNodeIds: ["n1"]
+            },
+            {
+              id: "b2",
+              kind: "change",
+              label: "auth.mjs",
+              text: "src/auth.mjs updates verifyToken (+6 -2 lines).",
+              anchor: { filePath: "src/auth.mjs", line: 12, ref: "src/auth.mjs:12" },
+              relatedFiles: ["src/auth.mjs"],
+              relatedNodeIds: ["n3"]
+            }
+          ]
+        },
+        concreteFlow: {
+          label: "Concrete Flow",
+          maxSidebarNodes: 6,
+          totalFilesChanged: 3,
+          overflowCount: 0,
+          nodes: [
+            {
+              id: "n1",
+              index: 1,
+              label: "backoff.mjs",
+              sublabel: "src",
+              filePath: "src/backoff.mjs",
+              symbol: "computeDelay",
+              role: "module",
+              status: "modified",
+              risk: "low",
+              added: 4,
+              deleted: 1,
+              anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" }
+            },
+            {
+              id: "n2",
+              index: 2,
+              label: "retryQueue.mjs",
+              sublabel: "src",
+              filePath: "src/retryQueue.mjs",
+              symbol: "RetryQueue",
+              role: "module",
+              status: "modified",
+              risk: "medium",
+              added: 5,
+              deleted: 0,
+              anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3" }
+            },
+            {
+              id: "n3",
+              index: 3,
+              label: "auth.mjs",
+              sublabel: "src",
+              filePath: "src/auth.mjs",
+              symbol: "verifyToken",
+              role: "security",
+              status: "modified",
+              risk: "high",
+              added: 6,
+              deleted: 2,
+              anchor: { filePath: "src/auth.mjs", line: 12, ref: "src/auth.mjs:12" }
+            }
+          ],
+          edges: [
+            {
+              id: "e1",
+              stepNumber: 1,
+              from: "n2",
+              to: "n1",
+              verb: "imports",
+              kind: "import",
+              anchor: { filePath: "src/retryQueue.mjs", line: 1, ref: "src/retryQueue.mjs:1" }
+            },
+            {
+              id: "e2",
+              stepNumber: 2,
+              from: "n3",
+              to: "n2",
+              verb: "calls",
+              kind: "import",
+              anchor: { filePath: "src/auth.mjs", line: 8, ref: "src/auth.mjs:8" }
+            }
+          ]
+        },
+        exactCode: {
+          label: "Exact Code",
+          files: [
+            { filePath: "src/backoff.mjs", nodeId: "n1", existsOnDisk: true, hunks: [] },
+            { filePath: "src/retryQueue.mjs", nodeId: "n2", existsOnDisk: true, hunks: [] },
+            { filePath: "src/auth.mjs", nodeId: "n3", existsOnDisk: true, hunks: [] }
+          ]
+        }
+      }
+    };
+  }
+
+  it("static contract declares #flowCanvasStage, hidden #flowSelectionTray, curator hook, focus rings, and reduced-motion rules", () => {
+    const flowStart = PANEL_HTML.indexOf('id="notchBodyConcreteFlow"');
+    const flowEnd = PANEL_HTML.indexOf('id="notchBodyExactCode"', flowStart);
+    const flowHtml = PANEL_HTML.slice(flowStart, flowEnd);
+
+    assert.equal(flowHtml.includes("concreteFlowPlaceholderNote"), false, "Story 14.2 placeholder must be replaced");
+    assert.ok(flowHtml.includes('id="flowCanvasStage"'));
+    assert.match(flowHtml, /<div[^>]*id="flowSelectionTray"[^>]*hidden/);
+    assert.ok(flowHtml.includes('id="btnFlowOpenCodeProof"'));
+    assert.match(flowHtml, /<button[^>]*id="btnFlowOpenCurator"[^>]*data-curator-hook="true"/);
+    assert.ok(flowHtml.includes('id="btnFlowClearSelection"'));
+    assert.match(styleText, /\.flow-node:focus-visible,\s*\.flow-edge:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--accent\)/s);
+    assert.match(styleText, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.flow-canvas/s);
+  });
+
+  it("pure canvas engine enforces <=6 sidebar node cap, dangling-edge drop, 1..N numbering, dot grid, freshness frame, risk accent, and 30-Second Mute Test proxy", () => {
+    const engine = loadPureFlowEngine();
+
+    // 1. 9-node oversized fixture -> capped at 6 nodes, dangling edge dropped, surviving edges 1..N
+    const nineNodes = Array.from({ length: 9 }, (_, i) => ({
+      id: `n${i + 1}`,
+      index: i + 1,
+      label: `file${i + 1}.mjs`,
+      sublabel: "src",
+      filePath: `src/file${i + 1}.mjs`,
+      risk: i === 2 ? "high" : "low",
+      anchor: { filePath: `src/file${i + 1}.mjs`, line: 1, ref: `src/file${i + 1}.mjs:1` }
+    }));
+    const oversizedFlow = {
+      totalFilesChanged: 9,
+      nodes: nineNodes,
+      edges: [
+        { id: "e1", stepNumber: 1, from: "n2", to: "n1", verb: "imports" },
+        { id: "e2", stepNumber: 2, from: "n8", to: "n1", verb: "imports" },
+        { id: "e3", stepNumber: 3, from: "n3", to: "n4", verb: "verifies" }
+      ]
+    };
+
+    const cappedLayout = engine.computeFlowCanvasLayout(oversizedFlow);
+    assert.equal(cappedLayout.viewBoxWidth, 460);
+    assert.equal(cappedLayout.nodes.length, 6);
+    assert.equal(cappedLayout.overflowCount, 3);
+    assert.equal(cappedLayout.edges.length, 2, "edge referencing dropped n8 must be filtered");
+    assert.deepEqual(
+      [...cappedLayout.edges.map((e) => e.stepNumber)],
+      [1, 2],
+      "surviving edges must be renumbered sequentially 1..N"
+    );
+
+    const liveSvg = engine.buildFlowCanvasSvg(oversizedFlow, {
+      freshness: { status: "live", stale: false }
+    });
+    assert.match(liveSvg, /viewBox="0 0 460 \d+"/);
+    assert.match(liveSvg, /<pattern id="flowCanvasDotGrid" width="20" height="20"/);
+    assert.match(liveSvg, /fill="var\(--grid-dot\)"/);
+    assert.match(liveSvg, /<rect class="flow-canvas-frame-ring"[^>]*stroke="var\(--fresh-stroke\)"/);
+    assert.equal(/stroke-dasharray/.test(liveSvg), false, "live frame must not be dashed");
+    assert.equal((liveSvg.match(/class="flow-node(?:\s|")/g) || []).length, 6);
+    assert.equal((liveSvg.match(/class="flow-edge(?:\s|")/g) || []).length, 2);
+    assert.match(liveSvg, /class="flow-node is-risk"[^>]*id="flowNode_n3"/);
+    assert.match(liveSvg, /class="flow-node-risk-mark"/);
+    assert.match(liveSvg, /marker-end="url\(#flowCanvasArrow\)"/);
+
+    // 2. Wide-canvas extensibility (Epic 17 handoff)
+    const wideSvg = engine.buildFlowCanvasSvg(oversizedFlow, {
+      viewBoxWidth: 760,
+      maxNodes: 16,
+      freshness: { status: "live", stale: false }
+    });
+    assert.match(wideSvg, /viewBox="0 0 760 \d+"/);
+    assert.equal((wideSvg.match(/class="flow-node(?:\s|")/g) || []).length, 9);
+    assert.equal((wideSvg.match(/class="flow-edge(?:\s|")/g) || []).length, 3);
+
+    // 3. Stale and degraded freshness frame bindings
+    const staleSvg = engine.buildFlowCanvasSvg(oversizedFlow, {
+      freshness: { status: "stale", stale: true }
+    });
+    assert.match(staleSvg, /data-freshness-state="stale"[^>]*opacity="0\.78"/);
+    assert.match(staleSvg, /<rect class="flow-canvas-frame-ring"[^>]*stroke="var\(--stale-stroke\)"[^>]*stroke-dasharray="6 4"/);
+
+    const degradedSvg = engine.buildFlowCanvasSvg(oversizedFlow, {
+      freshness: { status: "degraded", stale: true }
+    });
+    assert.match(degradedSvg, /data-freshness-state="degraded"/);
+    assert.equal(/opacity="0\.78"/.test(degradedSvg), false);
+    assert.match(degradedSvg, /<rect class="flow-canvas-frame-ring"[^>]*stroke="var\(--risk-border\)"[^>]*stroke-dasharray="6 4"/);
+
+    const missingFreshSvg = engine.buildFlowCanvasSvg(oversizedFlow, { freshness: null });
+    assert.match(missingFreshSvg, /data-freshness-state="unknown"/);
+    assert.match(missingFreshSvg, /stroke="var\(--border\)"/);
+
+    // 4. 30-Second Mute Test proxy (muteLabels: true)
+    const mutedSvg = engine.buildFlowCanvasSvg(oversizedFlow, {
+      freshness: { status: "stale", stale: true },
+      muteLabels: true
+    });
+    assert.match(mutedSvg, /data-muted="true"/);
+    assert.equal(mutedSvg.includes("flow-node-label"), false, "mute-test proxy must strip node labels");
+    assert.equal(mutedSvg.includes("flow-node-sublabel"), false, "mute-test proxy must strip sublabels");
+    const textNodes = Array.from(mutedSvg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g), (m) => m[1].trim());
+    assert.deepEqual(textNodes, ["1", "2"], "every remaining <text> in muted SVG must be edge step digits 1..N");
+    // Geometry parity with labeled render
+    assert.equal((mutedSvg.match(/class="flow-node-rect"/g) || []).length, 6);
+    assert.equal((mutedSvg.match(/class="flow-edge-path"/g) || []).length, 2);
+    assert.match(mutedSvg, /<pattern id="flowCanvasDotGrid" width="20" height="20"/);
+    assert.match(mutedSvg, /stroke="var\(--stale-stroke\)"[^>]*stroke-dasharray="6 4"/);
+    assert.match(mutedSvg, /class="flow-node-risk-mark"/);
+
+    // 5. XSS escaping + single-node + empty resilience
+    const hostileSvg = engine.buildFlowCanvasSvg({
+      nodes: [{ id: 'n"1', label: '<img onerror=1>', filePath: 'src/"x".mjs' }],
+      edges: []
+    });
+    assert.equal(hostileSvg.includes("<img"), false);
+    assert.match(hostileSvg, /&lt;img onerror=1&gt;/);
+    assert.match(hostileSvg, /viewBox="0 0 460 152"/);
+    assert.equal(engine.buildFlowCanvasSvg(null), "");
+    assert.equal(engine.buildFlowCanvasSvg({ nodes: [], edges: [] }), "");
+  });
+
+  it("renders visuals-first with zero prose overlay before click, highlights paths on click/Enter/Space, preserves focus, and runs handoff hooks with zero RPCs", async () => {
+    const fixture = makeRichFlowFixture();
+    const env = createPanelDomEnvironment({
+      initialPersistedState: { changeInspector: fixture }
+    });
+    await env.flush();
+
+    env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+
+    const stage = env.elements.get("flowCanvasStage");
+    const tray = env.elements.get("flowSelectionTray");
+    const inspectorView = env.elements.get("changeInspectorView");
+
+    assert.equal(stage.style.display, "block");
+    assert.equal(stage.classList.contains("is-live"), true);
+    assert.equal(tray.style.display, "none", "zero prose overlay before explicit click on canvas");
+    assert.equal(env.elements.get("concreteFlowEmptyNote").style.display, "none");
+
+    const callsBefore = env.toolCalls.length;
+    const msgsBefore = env.outboundMessages.length;
+
+    // Activate node n2 via Enter key
+    const node2 = env.elements.get("flowNode_n2");
+    assert.equal(node2.getAttribute("role"), "button");
+    assert.equal(node2.getAttribute("tabindex"), "0");
+    let prevented = false;
+    node2.dispatchEvent({
+      type: "keydown",
+      key: "Enter",
+      preventDefault() {
+        prevented = true;
+      }
+    });
+    assert.equal(prevented, true);
+
+    const node2After = env.elements.get("flowNode_n2");
+    const node1After = env.elements.get("flowNode_n1");
+    const node3After = env.elements.get("flowNode_n3");
+    assert.equal(node2After.classList.contains("is-selected"), true);
+    assert.equal(node1After.classList.contains("is-connected"), true);
+    assert.equal(node3After.classList.contains("is-connected"), true);
+    assert.equal(env.getActiveElement(), node2After, "focus must remain on activated SVG node");
+    assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
+    assert.equal(inspectorView.getAttribute("data-selected-file"), "src/retryQueue.mjs");
+    assert.equal(tray.style.display, "flex");
+    assert.equal(env.elements.get("flowSelectionTitle").textContent, "retryQueue.mjs");
+
+    // Activate edge e1 via Space key -> dims e2, connects n2 & n1
+    const edge1 = env.elements.get("flowEdge_e1");
+    assert.equal(edge1.getAttribute("role"), "button");
+    assert.equal(edge1.getAttribute("tabindex"), "0");
+    edge1.dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
+
+    const edge1After = env.elements.get("flowEdge_e1");
+    const edge2After = env.elements.get("flowEdge_e2");
+    assert.equal(edge1After.classList.contains("is-selected"), true);
+    assert.equal(edge1After.classList.contains("is-highlighted"), true);
+    assert.equal(edge2After.classList.contains("is-dimmed"), true);
+    assert.equal(env.getActiveElement(), edge1After, "focus must remain on activated SVG edge");
+    assert.match(env.elements.get("flowSelectionTitle").textContent, /Step 1 · imports/);
+
+    // Open guide hook -> sets data-curator-target and shows calm toast
+    env.elements.get("btnFlowOpenCurator").dispatchEvent({ type: "click" });
+    assert.ok(tray.getAttribute("data-curator-target"));
+    assert.ok(inspectorView.getAttribute("data-curator-target"));
+    assert.match(env.elements.get("toastText").textContent, /Curator guide connects in Epic 15/);
+
+    // View exact code -> glides locally to exact-code preserving selection
+    env.elements.get("btnFlowOpenCodeProof").dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("zoomNotchExactCode").getAttribute("aria-checked"), "true");
+    assert.equal(inspectorView.getAttribute("data-selected-file"), "src/retryQueue.mjs");
+
+    // Glide back to Concrete Flow and Clear selection -> hides tray and restores focus to edge1
+    env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+    env.elements.get("btnFlowClearSelection").dispatchEvent({ type: "click" });
+    assert.equal(tray.style.display, "none");
+    assert.equal(env.getActiveElement(), env.elements.get("flowEdge_e1"));
+
+    // Zero outbound RPCs across all canvas interactions
+    assert.equal(env.toolCalls.length, callsBefore);
+    assert.equal(env.outboundMessages.length, msgsBefore);
+
+    // Live -> stale -> degraded push updates frame synchronously
+    const staleFixture = makeRichFlowFixture();
+    staleFixture.freshness = buildFreshnessStatusFixture({ status: "stale", stale: true, changed: ["src/auth.mjs"] });
+    env.pushState({ changeInspector: staleFixture });
+    assert.equal(stage.classList.contains("is-stale"), true);
+    assert.equal(stage.getAttribute("data-freshness-state"), "stale");
+
+    const degradedFixture = makeRichFlowFixture();
+    degradedFixture.freshness = { status: "degraded", stale: true, reason: "git-unavailable" };
+    env.pushState({ changeInspector: degradedFixture });
+    assert.equal(stage.classList.contains("is-degraded"), true);
+    assert.equal(stage.getAttribute("data-freshness-state"), "degraded");
+
+    // Empty payload hides stage & tray and shows honest empty note
+    env.pushState({ changeInspector: { schemaVersion: 1, mode: "empty", notches: { concreteFlow: { nodes: [], edges: [] } } } });
+    assert.equal(stage.style.display, "none");
+    assert.equal(tray.style.display, "none");
+    assert.equal(env.elements.get("concreteFlowEmptyNote").style.display, "block");
+  });
+});
+
+describe("Story 14.4 — code-proof-pane & file-line-link proof jumps (Branch (b))", () => {
+  it("static contract declares #codeProofPane, removes placeholder, and enforces chip wrap, focusability, and wash tokens", () => {
+    assert.equal(PANEL_HTML.includes('id="exactCodePlaceholderNote"'), false, "placeholder note must be removed");
+    assert.match(PANEL_HTML, /<div class="code-proof-pane" id="codeProofPane" role="region" aria-label="Focused code proof"/);
+    assert.match(PANEL_HTML, /<button type="button" class="file-line-link flow-selection-anchor" id="flowSelectionAnchor"/);
+    for (let i = 0; i < 5; i++) {
+      assert.match(PANEL_HTML, new RegExp(`id="inspectorBulletItem${i}"`));
+      assert.match(PANEL_HTML, new RegExp(`<button type="button" class="file-line-link inspector-bullet-proof" id="inspectorBulletProof${i}"`));
+    }
+    assert.match(PANEL_HTML, /\.file-line-link\s*\{[^}]*border-radius:\s*var\(--rounded-xs\)[^}]*overflow-wrap:\s*anywhere/s);
+    assert.match(PANEL_HTML, /\.file-line-link:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--accent\)/s);
+    assert.match(PANEL_HTML, /\.code-proof-line\.is-added\s*\{[^}]*background:\s*var\(--fresh-soft\)[^}]*border-left-color:\s*var\(--fresh\)/s);
+    assert.match(PANEL_HTML, /\.code-proof-line\.is-removed\s*\{[^}]*background:\s*var\(--risk-soft\)[^}]*border-left-color:\s*var\(--risk\)/s);
+    assert.match(PANEL_HTML, /\.code-proof-line-text\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+    assert.match(PANEL_HTML, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.code-proof-pane[\s\S]*\.file-line-link/);
+  });
+
+  it("pure proof builders cap 500-line dumps, handle deleted/binary/hunkless files, escape XSS, and cover Branch (b) copy + fallback", async () => {
+    const scriptText = extractInlineScript(PANEL_HTML);
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        "const CODE_PROOF_MAX_FILES = 24;",
+        "const CODE_PROOF_MAX_HUNKS_PER_FILE = 6;",
+        "const CODE_PROOF_MAX_LINES_PER_HUNK = 24;",
+        extractFunctionSource(scriptText, "escapeHtml"),
+        extractFunctionSource(scriptText, "formatFileLineRef"),
+        extractFunctionSource(scriptText, "buildFileLineLinkHtml"),
+        extractFunctionSource(scriptText, "orderExactCodeFiles"),
+        extractFunctionSource(scriptText, "buildCodeProofPaneHtml"),
+        "async " + extractFunctionSource(scriptText, "activateFileLineLink")
+      ].join("\n"),
+      ctx
+    );
+
+    assert.deepEqual({ ...ctx.formatFileLineRef("src/a.mjs:14") }, { filePath: "src/a.mjs", line: 14, ref: "src/a.mjs:14" });
+    assert.deepEqual({ ...ctx.formatFileLineRef({ filePath: "src/b.mjs", line: 7 }) }, { filePath: "src/b.mjs", line: 7, ref: "src/b.mjs:7" });
+    assert.equal(ctx.formatFileLineRef(null), null);
+
+    // 500-line hunk + 10 hunks + deleted + binary + XSS
+    const bigLines = Array.from({ length: 500 }, (_, i) => ({
+      type: i % 2 === 0 ? "add" : "del",
+      oldLine: i + 1,
+      newLine: i + 1,
+      text: i === 0 ? '<img onerror=1> && "ok"' : `const v${i} = ${i};`
+    }));
+    const manyHunks = Array.from({ length: 10 }, (_, idx) => ({
+      header: `@@ -${idx + 1},1 +${idx + 1},1 @@`,
+      newStart: idx + 1,
+      firstChangedLine: idx + 1,
+      context: "fnTest",
+      anchor: { filePath: 'src/a "q" <x>.mjs', line: idx + 1, ref: `src/a "q" <x>.mjs:${idx + 1}` },
+      truncated: false,
+      lines: idx === 0 ? bigLines : [{ type: "add", newLine: idx + 1, text: "return true;" }]
+    }));
+
+    const html = ctx.buildCodeProofPaneHtml(
+      {
+        files: [
+          {
+            filePath: "src/deleted.mjs",
+            status: "deleted",
+            existsOnDisk: false,
+            isBinary: false,
+            added: 0,
+            removed: 12,
+            anchor: null,
+            hunks: []
+          },
+          {
+            filePath: "assets/logo.png",
+            status: "added",
+            existsOnDisk: true,
+            isBinary: true,
+            added: 0,
+            removed: 0,
+            anchor: { filePath: "assets/logo.png", line: 1, ref: "assets/logo.png:1" },
+            hunks: []
+          },
+          {
+            filePath: 'src/a "q" <x>.mjs',
+            status: "modified",
+            existsOnDisk: true,
+            isBinary: false,
+            added: 250,
+            removed: 250,
+            anchor: { filePath: 'src/a "q" <x>.mjs', line: 1, ref: 'src/a "q" <x>.mjs:1' },
+            hunks: manyHunks
+          }
+        ]
+      },
+      { selectedFilePath: 'src/a "q" <x>.mjs' }
+    );
+
+    const firstFileIdx = html.indexOf('data-file-path="src/a &quot;q&quot; &lt;x&gt;.mjs"');
+    const deletedIdx = html.indexOf('data-file-path="src/deleted.mjs"');
+    assert.ok(firstFileIdx !== -1 && deletedIdx !== -1 && firstFileIdx < deletedIdx, "selected file renders first");
+    assert.equal((html.match(/class="code-proof-hunk"/g) || []).length, 6, "hunks capped at 6 per file");
+    assert.equal((html.match(/class="code-proof-line /g) || []).length, 24 + 5, "first hunk capped at 24 lines + 5 single-line hunks");
+    assert.match(html, /More lines in file — open file to view full block\./);
+    assert.match(html, /Removed from disk — no live line link\./);
+    assert.match(html, /Binary file — line preview unavailable\./);
+    assert.equal(html.includes("<img onerror=1>"), false, "hostile line text must be escaped");
+    assert.match(html, /&lt;img onerror=1&gt;/);
+
+    // Deleted section has zero file-line-link buttons
+    const deletedSection = html.slice(deletedIdx, html.indexOf("</section>", deletedIdx));
+    assert.equal(deletedSection.includes("file-line-link"), false, "deleted file must emit zero proof chips");
+
+    // Branch (b) activator: happy path, unavailable clipboard, rejected clipboard
+    const copied = [];
+    const toasts = [];
+    const okRes = await ctx.activateFileLineLink("src/auth.mjs:12", {
+      clipboard: { writeText: async (t) => copied.push(t) },
+      notify: (msg, variant) => toasts.push({ msg, variant })
+    });
+    assert.deepEqual({ ...okRes }, { ok: true, copied: true, ref: "src/auth.mjs:12" });
+    assert.deepEqual(copied, ["src/auth.mjs:12"]);
+    assert.deepEqual(toasts.at(-1), { msg: "Copied src/auth.mjs:12", variant: "ok" });
+
+    const unavailRes = await ctx.activateFileLineLink("src/auth.mjs:12", {
+      clipboard: null,
+      notify: (msg, variant) => toasts.push({ msg, variant })
+    });
+    assert.deepEqual({ ...unavailRes }, { ok: true, copied: false, ref: "src/auth.mjs:12" });
+    assert.deepEqual(toasts.at(-1), { msg: "Copy unavailable — open src/auth.mjs:12", variant: "warn" });
+
+    const rejectRes = await ctx.activateFileLineLink("src/auth.mjs:12", {
+      clipboard: { writeText: async () => { throw new Error("denied"); } },
+      notify: (msg, variant) => toasts.push({ msg, variant })
+    });
+    assert.deepEqual({ ...rejectRes }, { ok: true, copied: false, ref: "src/auth.mjs:12" });
+    assert.deepEqual(toasts.at(-1), { msg: "Copy unavailable — open src/auth.mjs:12", variant: "warn" });
+  });
+
+  it("activates Branch (b) copy+toast on all 4 chip surfaces via click/Enter/Space with focus preserved and zero RPCs", async () => {
+    const env = createPanelDomEnvironment({ clipboardMode: "ok" });
+    await env.flush();
+
+    env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    const callsBefore = env.toolCalls.length;
+    const msgsBefore = env.outboundMessages.length;
+
+    // 1. Plain Why bullet proof chip via click
+    const bulletProof0 = env.elements.get("inspectorBulletProof0");
+    assert.equal(bulletProof0.style.display, "inline-flex");
+    assert.equal(bulletProof0.getAttribute("data-proof-ref"), "src/backoff.mjs:1");
+    bulletProof0.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(env.copiedTexts.at(-1), "src/backoff.mjs:1");
+    assert.equal(env.elements.get("toastText").textContent, "Copied src/backoff.mjs:1");
+    assert.equal(env.elements.get("toastBanner").classList.contains("toast-ok"), true);
+    assert.equal(env.getActiveElement(), bulletProof0);
+
+    // 2. Concrete Flow node -> tray proof chip via Enter
+    env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+    env.elements.get("flowNode_n2").dispatchEvent({ type: "click" });
+    const flowAnchorBtn = env.elements.get("flowSelectionAnchor");
+    assert.equal(flowAnchorBtn.style.display, "inline-flex");
+    assert.equal(flowAnchorBtn.getAttribute("data-proof-ref"), "src/retryQueue.mjs:3");
+    flowAnchorBtn.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(env.copiedTexts.at(-1), "src/retryQueue.mjs:3");
+    assert.equal(env.elements.get("toastText").textContent, "Copied src/retryQueue.mjs:3");
+    assert.equal(env.getActiveElement(), flowAnchorBtn);
+
+    // 3. Concrete Flow edge -> tray proof chip via Space
+    env.elements.get("flowEdge_e1").dispatchEvent({ type: "click" });
+    assert.equal(flowAnchorBtn.getAttribute("data-proof-ref"), "src/retryQueue.mjs:1");
+    flowAnchorBtn.dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(env.copiedTexts.at(-1), "src/retryQueue.mjs:1");
+    assert.equal(env.elements.get("toastText").textContent, "Copied src/retryQueue.mjs:1");
+
+    // 4. Exact Code pane file & hunk proof chips
+    env.elements.get("btnFlowOpenCodeProof").dispatchEvent({ type: "click" });
+    const pane = env.elements.get("codeProofPane");
+    assert.equal(pane.style.display, "flex");
+    const renderedChips = pane.querySelectorAll(".file-line-link");
+    assert.ok(renderedChips.length >= 4, "file + hunk proof chips rendered for both files");
+    const firstHunkChip = renderedChips.find((c) => c.classList.contains("code-proof-hunk-link"));
+    assert.ok(firstHunkChip, "hunk header proof chip present");
+    const expectedRef = firstHunkChip.getAttribute("data-proof-ref");
+    firstHunkChip.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(env.copiedTexts.at(-1), expectedRef);
+    assert.equal(env.elements.get("toastText").textContent, `Copied ${expectedRef}`);
+    assert.equal(env.getActiveElement(), firstHunkChip);
+
+    assert.equal(env.toolCalls.length, callsBefore, "chip activations must emit zero MCP tool calls");
+    assert.equal(env.outboundMessages.length, msgsBefore, "chip activations must emit zero postMessage RPCs");
+  });
+
+  it("shows graceful warn toast fallback when navigator.clipboard is unavailable or rejects", async () => {
+    for (const mode of ["unavailable", "reject"]) {
+      const env = createPanelDomEnvironment({ clipboardMode: mode });
+      await env.flush();
+      env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      const callsBefore = env.toolCalls.length;
+      const msgsBefore = env.outboundMessages.length;
+
+      const chip = env.elements.get("inspectorBulletProof0");
+      chip.dispatchEvent({ type: "click" });
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(env.elements.get("toastBanner").classList.contains("toast-warn"), true);
+      assert.equal(env.elements.get("toastText").textContent, "Copy unavailable — open src/backoff.mjs:1");
+      assert.equal(env.getActiveElement(), chip);
+      assert.equal(env.toolCalls.length, callsBefore);
+      assert.equal(env.outboundMessages.length, msgsBefore);
+    }
+  });
+});
+
+

@@ -4,15 +4,24 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   captureFreshnessLock,
   assessFreshnessLocks,
-  resolveWorkspacePath
+  buildChangeTimeline,
+  classifyProjectType,
+  deriveRepoStructure,
+  extractFileSymbols,
+  getGitPatchHunks,
+  getGitStatus,
+  readLiveFile,
+  resolveWorkspacePath,
+  scanImportGraph
 } from "./live-repo-engine.mjs";
 
 export const PERSONAS = [
@@ -50,11 +59,157 @@ function getStateFilePath(workspaceRoot) {
   return join(workspaceRoot, ".zcode", "vibe-debrief-state.json");
 }
 
+export const RHYTHM_THRESHOLDS = Object.freeze({
+  milestoneMinFiles: 3,
+  coldStartGapMs: 24 * 60 * 60 * 1000,
+  maxResumeCommits: 5,
+  maxSignalTouchedFiles: 15
+});
+
 const STATE_COLLECTION_LIMITS = Object.freeze({
   history: 15,
   recentTouchedFiles: 15,
-  confirmedLessons: 50
+  confirmedLessons: 50,
+  rhythmTouchedFiles: RHYTHM_THRESHOLDS.maxSignalTouchedFiles,
+  resumeRecapCommits: RHYTHM_THRESHOLDS.maxResumeCommits
 });
+
+export function normalizeIsoTimestamp(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+export function createDefaultRhythmState() {
+  return {
+    mode: "quiet",
+    activeSignal: null,
+    lastMilestoneTurn: null,
+    lastColdStartAt: null,
+    lastInspectedSignalId: null,
+    lastInspectedAt: null
+  };
+}
+
+function normalizeRhythmSignal(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const kind = raw.kind === "milestone" || raw.kind === "cold-start" ? raw.kind : null;
+  if (!kind) return null;
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `${kind}-signal`;
+  const createdAt = normalizeIsoTimestamp(raw.createdAt) || new Date(0).toISOString();
+
+  if (kind === "milestone") {
+    const rawFiles = Array.isArray(raw.touchedFiles) ? raw.touchedFiles : [];
+    const seen = new Set();
+    const touchedFiles = [];
+    for (const item of rawFiles) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      touchedFiles.push(trimmed);
+      if (touchedFiles.length >= STATE_COLLECTION_LIMITS.rhythmTouchedFiles) break;
+    }
+    const fileCount =
+      typeof raw.fileCount === "number" && Number.isFinite(raw.fileCount) && raw.fileCount >= 0
+        ? Math.floor(raw.fileCount)
+        : touchedFiles.length;
+    const turnCount =
+      typeof raw.turnCount === "number" && Number.isFinite(raw.turnCount)
+        ? Math.floor(raw.turnCount)
+        : null;
+    return {
+      id,
+      kind: "milestone",
+      createdAt,
+      turnCount,
+      fileCount,
+      touchedFiles,
+      scopeSummary: typeof raw.scopeSummary === "string" ? raw.scopeSummary.trim() : "",
+      headline: typeof raw.headline === "string" ? raw.headline.trim() : ""
+    };
+  }
+
+  return {
+    id,
+    kind: "cold-start",
+    createdAt,
+    since: normalizeIsoTimestamp(raw.since),
+    gapMs:
+      typeof raw.gapMs === "number" && Number.isFinite(raw.gapMs) && raw.gapMs >= 0
+        ? Math.floor(raw.gapMs)
+        : 0,
+    commitCount:
+      typeof raw.commitCount === "number" && Number.isFinite(raw.commitCount) && raw.commitCount >= 0
+        ? Math.floor(raw.commitCount)
+        : 0,
+    headline: typeof raw.headline === "string" ? raw.headline.trim() : "",
+    summary: typeof raw.summary === "string" ? raw.summary.trim() : ""
+  };
+}
+
+export function normalizeRhythmState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return createDefaultRhythmState();
+  }
+  const activeSignal = normalizeRhythmSignal(raw.activeSignal);
+  const mode = activeSignal ? activeSignal.kind : "quiet";
+  return {
+    mode,
+    activeSignal,
+    lastMilestoneTurn:
+      typeof raw.lastMilestoneTurn === "number" && Number.isFinite(raw.lastMilestoneTurn)
+        ? Math.floor(raw.lastMilestoneTurn)
+        : null,
+    lastColdStartAt: normalizeIsoTimestamp(raw.lastColdStartAt),
+    lastInspectedSignalId:
+      typeof raw.lastInspectedSignalId === "string" && raw.lastInspectedSignalId.trim()
+        ? raw.lastInspectedSignalId.trim()
+        : null,
+    lastInspectedAt: normalizeIsoTimestamp(raw.lastInspectedAt)
+  };
+}
+
+export function normalizeResumeRecap(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const headline = typeof raw.headline === "string" ? raw.headline.trim() : "";
+  const summary = typeof raw.summary === "string" ? raw.summary.trim() : "";
+  const since = normalizeIsoTimestamp(raw.since);
+  const generatedAt = normalizeIsoTimestamp(raw.generatedAt);
+  const rawCommits = Array.isArray(raw.commits) ? raw.commits : [];
+  const commits = [];
+  for (const item of rawCommits) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const hash = typeof item.hash === "string" ? item.hash.trim() : "";
+    const shortHashRaw = typeof item.shortHash === "string" ? item.shortHash.trim() : "";
+    const shortHash = (shortHashRaw || hash).slice(0, 7);
+    const subject = typeof item.subject === "string" ? item.subject.trim() : "";
+    if (!hash && !shortHash && !subject) continue;
+    const date =
+      normalizeIsoTimestamp(item.date) ||
+      (typeof item.date === "string" && item.date.trim() ? item.date.trim() : null);
+    const normalizedCommit = {
+      ...(hash ? { hash } : {}),
+      shortHash,
+      subject: subject || "Updated workspace files",
+      ...(date ? { date } : {})
+    };
+    commits.push(normalizedCommit);
+    if (commits.length >= STATE_COLLECTION_LIMITS.resumeRecapCommits) break;
+  }
+  if (!headline && !summary && commits.length === 0) return null;
+  const out = {};
+  if (headline) out.headline = headline;
+  if (summary) out.summary = summary;
+  if (since) out.since = since;
+  if (generatedAt) out.generatedAt = generatedAt;
+  if (typeof raw.commitCount === "number" && Number.isFinite(raw.commitCount)) {
+    out.commitCount = Math.max(commits.length, Math.floor(raw.commitCount));
+  }
+  out.commits = commits;
+  return out;
+}
 
 /**
  * Enforce the documented collection caps at the persistence boundary.
@@ -74,7 +229,10 @@ function boundStateCollections(state) {
     ...state,
     history: history.slice(0, STATE_COLLECTION_LIMITS.history),
     recentTouchedFiles: recentTouchedFiles.slice(-STATE_COLLECTION_LIMITS.recentTouchedFiles),
-    confirmedLessons: confirmedLessons.slice(0, STATE_COLLECTION_LIMITS.confirmedLessons)
+    confirmedLessons: confirmedLessons.slice(0, STATE_COLLECTION_LIMITS.confirmedLessons),
+    lastSessionAt: normalizeIsoTimestamp(state.lastSessionAt),
+    rhythm: normalizeRhythmState(state.rhythm),
+    resumeRecap: normalizeResumeRecap(state.resumeRecap)
   };
 }
 
@@ -240,6 +398,9 @@ function createDefaultState(workspaceRoot) {
     currentDebrief: createWelcomeDebrief(projectName, "vibe-mentor"),
     history: [],
     confirmedLessons: [],
+    lastSessionAt: null,
+    rhythm: createDefaultRhythmState(),
+    resumeRecap: null,
     updatedAt: new Date().toISOString()
   };
 }
@@ -3686,6 +3847,1806 @@ export function discoverInstalledVisualPlugins(workspaceOrOptions = "") {
   return VALID_TARGET_PLUGINS.filter((plugin) => found.has(plugin));
 }
 
+const ENTRY_FILE_CANDIDATES = [
+  "src/index.ts",
+  "src/index.tsx",
+  "src/index.mjs",
+  "src/index.js",
+  "src/main.ts",
+  "src/main.tsx",
+  "src/main.mjs",
+  "src/main.js",
+  "src/app.ts",
+  "src/app.tsx",
+  "src/app.mjs",
+  "src/app.js",
+  "src/server.ts",
+  "src/server.mjs",
+  "src/server.js",
+  "app/page.tsx",
+  "app/page.js",
+  "index.ts",
+  "index.mjs",
+  "index.js",
+  "main.ts",
+  "main.mjs",
+  "main.js",
+  "app.ts",
+  "app.mjs",
+  "app.js",
+  "server.ts",
+  "server.mjs",
+  "server.js",
+  "main.py",
+  "app.py",
+  "src/main.py",
+  "main.go",
+  "cmd/main.go",
+  "src/main.rs",
+  "src/lib.rs"
+];
+
+function hasGitMarker(workspaceRoot) {
+  if (typeof workspaceRoot !== "string" || !workspaceRoot.trim()) return false;
+  let dir = resolve(workspaceRoot);
+  while (true) {
+    if (existsSync(join(dir, ".git"))) return true;
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+function normalizeOverviewSentence(text, maxLen = 180) {
+  const cleaned = String(text || "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/[*_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const firstSentenceMatch = cleaned.match(/^(.+?[.!?])(?:\s|$)/);
+  let sentence = firstSentenceMatch ? firstSentenceMatch[1].trim() : cleaned;
+  if (sentence.length > maxLen) {
+    sentence = sentence.slice(0, maxLen - 1).trimEnd().replace(/[,;:\-]+$/, "") + ".";
+  }
+  if (!/[.!?]$/.test(sentence)) {
+    sentence += ".";
+  }
+  return sentence;
+}
+
+function extractReadmeLeadSentence(workspaceRoot, files) {
+  const readmeFile = files.find(
+    (f) => !f.relPath.includes("/") && /^readme(?:\.(?:md|markdown|txt|rst))?$/i.test(f.name)
+  );
+  if (!readmeFile) return "";
+  const res = readLiveFile(workspaceRoot, readmeFile.relPath, { includeSha: false, maxBytes: 16384 });
+  if (!res.exists || !res.content) return "";
+
+  const lines = res.content.split(/\r?\n/);
+  let inFence = false;
+  const paragraphLines = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (/^```|^~~~/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (!line) {
+      if (paragraphLines.length > 0) break;
+      continue;
+    }
+    if (
+      /^#{1,6}\s/.test(line) ||
+      /^!\[/.test(line) ||
+      /^\[!\[/.test(line) ||
+      /^<[^>]+>/.test(line) ||
+      /^[-=*_]{3,}$/.test(line) ||
+      /^\|/.test(line) ||
+      /^>\s*$/.test(line)
+    ) {
+      if (paragraphLines.length > 0) break;
+      continue;
+    }
+    paragraphLines.push(line.replace(/^>\s*/, ""));
+    if (paragraphLines.join(" ").length >= 160) break;
+  }
+
+  return normalizeOverviewSentence(paragraphLines.join(" "));
+}
+
+function readPackageMetadata(workspaceRoot, files) {
+  const hasPkg = files.some((f) => f.relPath === "package.json");
+  if (!hasPkg) return { description: "", entryCandidates: [] };
+  const res = readLiveFile(workspaceRoot, "package.json", { includeSha: false, maxBytes: 32768 });
+  if (!res.exists || !res.content) return { description: "", entryCandidates: [] };
+  try {
+    const pkg = JSON.parse(res.content);
+    const description = typeof pkg.description === "string" ? normalizeOverviewSentence(pkg.description) : "";
+    const entryCandidates = [];
+    for (const field of [pkg.main, pkg.module]) {
+      if (typeof field === "string" && field.trim()) {
+        entryCandidates.push(field.trim().replace(/^\.\//, "").replace(/\\/g, "/"));
+      }
+    }
+    if (typeof pkg.bin === "string" && pkg.bin.trim()) {
+      entryCandidates.push(pkg.bin.trim().replace(/^\.\//, "").replace(/\\/g, "/"));
+    } else if (pkg.bin && typeof pkg.bin === "object") {
+      for (const val of Object.values(pkg.bin)) {
+        if (typeof val === "string" && val.trim()) {
+          entryCandidates.push(val.trim().replace(/^\.\//, "").replace(/\\/g, "/"));
+          break;
+        }
+      }
+    }
+    return { description, entryCandidates };
+  } catch {
+    return { description: "", entryCandidates: [] };
+  }
+}
+
+function detectEntryFiles(files, pkgEntryCandidates = []) {
+  const fileSet = new Set(files.map((f) => f.relPath));
+  const entries = [];
+  const pushUnique = (relPath) => {
+    if (relPath && fileSet.has(relPath) && !entries.includes(relPath)) {
+      entries.push(relPath);
+    }
+  };
+  for (const cand of pkgEntryCandidates) pushUnique(cand);
+  for (const cand of ENTRY_FILE_CANDIDATES) {
+    if (entries.length >= 3) break;
+    pushUnique(cand);
+  }
+  return entries.slice(0, 3);
+}
+
+function scanLatestFileMtime(root, files, maxFiles = 200) {
+  let latestMs = -1;
+  let latestFile = null;
+  const limit = Math.min(files.length, maxFiles);
+  for (let i = 0; i < limit; i++) {
+    const relPath = files[i].relPath;
+    try {
+      const s = statSync(join(root, relPath));
+      if (s.isFile() && Number.isFinite(s.mtimeMs) && s.mtimeMs > latestMs) {
+        latestMs = s.mtimeMs;
+        latestFile = relPath;
+      }
+    } catch {
+      // Skip unreadable or transiently removed files
+    }
+  }
+  return {
+    latestModifiedAt: latestMs >= 0 ? new Date(latestMs).toISOString() : null,
+    latestFile
+  };
+}
+
+function formatStackLabel(projectType) {
+  const parts = [];
+  if (projectType?.framework && projectType.framework !== "none") {
+    parts.push(projectType.framework);
+  }
+  if (projectType?.language && projectType.language !== "unknown") {
+    parts.push(projectType.language);
+  }
+  if (projectType?.buildTool && projectType.buildTool !== "none" && !parts.includes(projectType.buildTool)) {
+    parts.push(projectType.buildTool);
+  }
+  return parts.length > 0 ? parts.join(" / ") : "code";
+}
+
+/**
+ * Pure, zero-AI, read-only Day-1 repository overview derivation.
+ * Guards all git invocations behind an ancestor `.git` marker check so
+ * git-less workspaces spawn zero git subprocesses and fall back cleanly
+ * to bounded file-mtime metadata.
+ */
+export function deriveRepoOverview(workspaceRoot, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const checkedAt = typeof opts.checkedAt === "string" && opts.checkedAt ? opts.checkedAt : new Date().toISOString();
+  const safeRoot = typeof workspaceRoot === "string" && workspaceRoot.trim() ? resolve(workspaceRoot) : null;
+  const repoName = String(opts.projectName || (safeRoot ? basename(safeRoot) : "") || "workspace").trim() || "workspace";
+
+  if (!safeRoot || !existsSync(safeRoot)) {
+    return {
+      repoName,
+      hasGit: false,
+      gitUnavailable: false,
+      anchorMode: "mtime",
+      branch: null,
+      shortHash: null,
+      headSha: null,
+      anchorLabel: "Local folder · no files yet",
+      latestModifiedAt: null,
+      latestFile: null,
+      fileCount: 0,
+      topLevelDirs: [],
+      entryFiles: [],
+      projectType: { language: "unknown", framework: "none", buildTool: "none", packageManager: "none" },
+      recentCommits: [],
+      isEmpty: true,
+      isTrivial: false,
+      stateKind: "empty",
+      honestyNote: "No project files yet — patterns and summaries appear automatically once files are added.",
+      summary:
+        "This workspace has no project files yet. Add your first source files or a README and VibeCompass will map the project automatically.",
+      freshness: {
+        status: "live",
+        stale: false,
+        reason: null,
+        checkedAt
+      }
+    };
+  }
+
+  const structure = deriveRepoStructure(safeRoot, { maxFiles: 400, maxDirs: 200 });
+  const files = Array.isArray(structure.files) ? structure.files : [];
+  const dirs = Array.isArray(structure.dirs) ? structure.dirs : [];
+  const fileCount = files.length;
+  const topLevelDirs = dirs.filter((d) => !d.includes("/")).slice(0, 6);
+  const projectType = classifyProjectType(safeRoot);
+  const pkgMeta = readPackageMetadata(safeRoot, files);
+  const entryFiles = detectEntryFiles(files, pkgMeta.entryCandidates);
+  const readmeLead = extractReadmeLeadSentence(safeRoot, files);
+  const { latestModifiedAt, latestFile } = scanLatestFileMtime(safeRoot, files);
+
+  const hasGit = hasGitMarker(safeRoot);
+  let gitUnavailable = false;
+  let branch = null;
+  let headSha = null;
+  let shortHash = null;
+  let recentCommits = [];
+  let dirtyCount = 0;
+
+  if (hasGit) {
+    const gitStatus = getGitStatus(safeRoot);
+    if (!gitStatus) {
+      gitUnavailable = true;
+    } else {
+      branch = gitStatus.branch || null;
+      dirtyCount = Array.isArray(gitStatus.files) ? gitStatus.files.length : 0;
+      const timeline = buildChangeTimeline(safeRoot, { maxCommits: 5, sinceDays: 0 });
+      recentCommits = (timeline.commits || []).slice(0, 5).map((c) => ({
+        hash: c.hash,
+        shortHash: typeof c.hash === "string" ? c.hash.slice(0, 7) : "",
+        subject: c.subject || "",
+        date: c.date || null
+      }));
+      if (recentCommits.length > 0 && recentCommits[0].hash) {
+        headSha = recentCommits[0].hash;
+        shortHash = recentCommits[0].shortHash;
+      }
+    }
+  }
+
+  const anchorMode = hasGit && !gitUnavailable && shortHash ? "git" : "mtime";
+  let anchorLabel;
+  if (anchorMode === "git") {
+    anchorLabel = `${branch || "HEAD"} · ${shortHash}`;
+  } else if (gitUnavailable) {
+    anchorLabel = latestFile
+      ? `Local files · git unavailable · ${latestFile}`
+      : "Local files · git unavailable";
+  } else if (hasGit) {
+    anchorLabel = `${branch || "main"} · disk files (no commits yet)`;
+  } else if (latestModifiedAt) {
+    const dateStamp = latestModifiedAt.slice(0, 10);
+    anchorLabel = latestFile
+      ? `Local folder · updated ${dateStamp} (${latestFile})`
+      : `Local folder · updated ${dateStamp}`;
+  } else {
+    anchorLabel = "Local folder · no files yet";
+  }
+
+  const isEmpty = fileCount === 0;
+  const isTrivial = !isEmpty && fileCount <= 2;
+  const stateKind = isEmpty ? "empty" : isTrivial ? "trivial" : "ready";
+
+  let honestyNote = null;
+  let sentence1 = "";
+  let sentence2 = "";
+
+  if (isEmpty) {
+    honestyNote = "No project files yet — patterns and summaries appear automatically once files are added.";
+    sentence1 = `${repoName} has no project files yet.`;
+    sentence2 = hasGit && !gitUnavailable && !shortHash
+      ? "Git is initialized with no commits yet, and VibeCompass will map the codebase as soon as files are added."
+      : "Add your first source files or a README and VibeCompass will map the project automatically.";
+  } else if (isTrivial) {
+    honestyNote = "Small starter workspace — deeper structure and concept patterns appear as the codebase grows.";
+    const fileNames = files.map((f) => f.relPath).join(" and ");
+    sentence1 =
+      readmeLead ||
+      pkgMeta.description ||
+      `${repoName} is a starter workspace containing ${fileCount === 1 ? "1 file" : `${fileCount} files`} (${fileNames}).`;
+    if (hasGit && !gitUnavailable && shortHash && recentCommits[0]?.subject) {
+      sentence2 = `Latest commit on ${branch || "HEAD"} is "${recentCommits[0].subject}", with more patterns emerging as files are added.`;
+    } else if (hasGit && !gitUnavailable && !shortHash) {
+      sentence2 = "No commits exist yet, so the overview is anchored to the current files on disk.";
+    } else if (gitUnavailable) {
+      sentence2 = "Git is currently unavailable, so the overview is anchored to local file timestamps on disk.";
+    } else {
+      sentence2 = `Anchored to local file timestamps${latestFile ? ` (most recently updated: ${latestFile})` : ""} while the workspace grows.`;
+    }
+  } else {
+    const stackLabel = formatStackLabel(projectType);
+    const dirClause =
+      topLevelDirs.length > 0
+        ? ` organized around ${topLevelDirs.slice(0, 3).join(", ")}`
+        : "";
+    sentence1 =
+      readmeLead ||
+      pkgMeta.description ||
+      `${repoName} is a ${stackLabel} workspace with ${fileCount} files${dirClause}.`;
+
+    const entryClause =
+      entryFiles.length > 0
+        ? `Main entry ${entryFiles.length === 1 ? "file is" : "files are"} ${entryFiles.slice(0, 2).join(" and ")}`
+        : `Tracks ${fileCount} source and project files on disk`;
+
+    if (hasGit && !gitUnavailable && shortHash && recentCommits[0]?.subject) {
+      const dirtyNote = dirtyCount > 0 ? ` (${dirtyCount} uncommitted on disk)` : "";
+      sentence2 = `${entryClause}, with latest commit "${recentCommits[0].subject}"${dirtyNote}.`;
+    } else if (hasGit && !gitUnavailable && !shortHash) {
+      sentence2 = `${entryClause}; git has no commits yet, so tracking is anchored to file timestamps on disk.`;
+    } else if (gitUnavailable) {
+      sentence2 = `${entryClause}; git is unavailable, so tracking is anchored to local file timestamps.`;
+    } else {
+      sentence2 = `${entryClause}, anchored to local file timestamps${latestFile ? ` (latest: ${latestFile})` : ""}.`;
+    }
+  }
+
+  const summary = `${normalizeOverviewSentence(sentence1)} ${normalizeOverviewSentence(sentence2)}`.trim();
+
+  let overviewFreshness;
+  if (gitUnavailable) {
+    overviewFreshness = {
+      status: "degraded",
+      stale: true,
+      reason: "git-unavailable",
+      checkedAt
+    };
+  } else if (opts.panelFreshness && typeof opts.panelFreshness === "object") {
+    overviewFreshness = {
+      status: opts.panelFreshness.status || "live",
+      stale: Boolean(opts.panelFreshness.stale),
+      reason: opts.panelFreshness.surfaces?.currentDebrief?.reason || null,
+      checkedAt
+    };
+  } else {
+    overviewFreshness = {
+      status: "live",
+      stale: false,
+      reason: null,
+      checkedAt
+    };
+  }
+
+  return {
+    repoName,
+    hasGit,
+    gitUnavailable,
+    anchorMode,
+    branch,
+    shortHash,
+    headSha,
+    anchorLabel,
+    latestModifiedAt,
+    latestFile,
+    fileCount,
+    topLevelDirs,
+    entryFiles,
+    projectType,
+    recentCommits,
+    isEmpty,
+    isTrivial,
+    stateKind,
+    honestyNote,
+    summary,
+    freshness: overviewFreshness
+  };
+}
+
+function buildMilestoneScopeSummary(distinctFiles) {
+  const count = distinctFiles.length;
+  const areas = [];
+  const seenAreas = new Set();
+  for (const relPath of distinctFiles) {
+    const parts = relPath.split("/").filter(Boolean);
+    let area = "root";
+    if (parts.length > 2 && (parts[0] === "src" || parts[0] === "app" || parts[0] === "lib")) {
+      area = parts[1];
+    } else if (parts.length > 1) {
+      area = parts[0];
+    }
+    if (!seenAreas.has(area)) {
+      seenAreas.add(area);
+      areas.push(area);
+    }
+  }
+  const nonRootAreas = areas.filter((a) => a !== "root");
+  if (nonRootAreas.length === 0) {
+    return `${count} files updated in project root`;
+  }
+  if (nonRootAreas.length === 1) {
+    return `${count} files updated in ${nonRootAreas[0]}`;
+  }
+  if (nonRootAreas.length === 2) {
+    return `${count} files updated across ${nonRootAreas[0]} and ${nonRootAreas[1]}`;
+  }
+  return `${count} files updated across ${nonRootAreas[0]}, ${nonRootAreas[1]} and ${nonRootAreas.length - 2} more`;
+}
+
+export function evaluateMilestoneRhythm(options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const rawTouched = Array.isArray(opts.touchedFiles) ? opts.touchedFiles : [];
+  const turnCount =
+    typeof opts.turnCount === "number" && Number.isFinite(opts.turnCount)
+      ? Math.floor(opts.turnCount)
+      : 0;
+  const minFiles =
+    typeof opts.milestoneMinFiles === "number" &&
+    Number.isFinite(opts.milestoneMinFiles) &&
+    opts.milestoneMinFiles > 0
+      ? Math.floor(opts.milestoneMinFiles)
+      : RHYTHM_THRESHOLDS.milestoneMinFiles;
+  const nowMs =
+    typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const prevRhythm = normalizeRhythmState(opts.rhythm);
+
+  if (prevRhythm.lastMilestoneTurn !== null && prevRhythm.lastMilestoneTurn === turnCount) {
+    return {
+      triggered: false,
+      signal: prevRhythm.activeSignal,
+      rhythm: prevRhythm,
+      clearResumeRecap: false
+    };
+  }
+
+  const seen = new Set();
+  const distinctFiles = [];
+  for (const item of rawTouched) {
+    if (typeof item !== "string") continue;
+    const normalized = item.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!normalized) continue;
+    if (normalized === ".zcode" || normalized.startsWith(".zcode/")) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    distinctFiles.push(normalized);
+  }
+
+  if (distinctFiles.length < minFiles) {
+    return {
+      triggered: false,
+      signal: null,
+      rhythm: {
+        ...prevRhythm,
+        mode: "quiet",
+        activeSignal: null
+      },
+      clearResumeRecap: true
+    };
+  }
+
+  const createdAt = new Date(nowMs).toISOString();
+  const scopeSummary = buildMilestoneScopeSummary(distinctFiles);
+  const signal = {
+    id: `milestone-${turnCount}-${nowMs}`,
+    kind: "milestone",
+    createdAt,
+    turnCount,
+    fileCount: distinctFiles.length,
+    touchedFiles: distinctFiles.slice(0, RHYTHM_THRESHOLDS.maxSignalTouchedFiles),
+    scopeSummary,
+    headline: scopeSummary
+  };
+
+  return {
+    triggered: true,
+    signal,
+    rhythm: {
+      ...prevRhythm,
+      mode: "milestone",
+      activeSignal: signal,
+      lastMilestoneTurn: turnCount
+    },
+    clearResumeRecap: true
+  };
+}
+
+export function deriveResumeRecap(workspaceRoot, lastSessionAt, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const sinceIso = normalizeIsoTimestamp(lastSessionAt);
+  const nowMs =
+    typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const generatedAt = new Date(nowMs).toISOString();
+  const cap =
+    typeof opts.maxCommits === "number" && Number.isFinite(opts.maxCommits) && opts.maxCommits > 0
+      ? Math.min(RHYTHM_THRESHOLDS.maxResumeCommits, Math.floor(opts.maxCommits))
+      : RHYTHM_THRESHOLDS.maxResumeCommits;
+
+  if (!sinceIso || !hasGitMarker(workspaceRoot)) {
+    return {
+      headline: "Welcome back",
+      summary: "No new commits since your last session.",
+      since: sinceIso,
+      generatedAt,
+      commitCount: 0,
+      commits: []
+    };
+  }
+
+  const sinceMs = Date.parse(sinceIso);
+  const timeline = buildChangeTimeline(workspaceRoot, { maxCommits: 50, sinceDays: 0 });
+  const gapCommits = (Array.isArray(timeline?.commits) ? timeline.commits : []).filter((c) => {
+    const ms = Date.parse(c?.date);
+    return Number.isFinite(ms) && ms > sinceMs && ms <= nowMs;
+  });
+
+  const commitCount = gapCommits.length;
+  const commits = gapCommits.slice(0, cap).map((c) => {
+    const hash = String(c.hash || "").trim();
+    return {
+      hash,
+      shortHash: hash.slice(0, 7),
+      subject: String(c.subject || "").trim() || "Updated workspace files",
+      date: normalizeIsoTimestamp(c.date) || String(c.date || "").trim() || null
+    };
+  });
+
+  let headline = "Welcome back";
+  let summary = "No new commits since your last session.";
+  if (commitCount === 1) {
+    headline = "Welcome back — 1 new commit";
+    summary = "1 commit merged while you were away.";
+  } else if (commitCount > 1 && commitCount <= cap) {
+    headline = `Welcome back — ${commitCount} new commits`;
+    summary = `${commitCount} commits merged while you were away.`;
+  } else if (commitCount > cap) {
+    headline = `Welcome back — ${commitCount} new commits`;
+    summary = `Showing the ${cap} newest of ${commitCount} commits merged while you were away.`;
+  }
+
+  return {
+    headline,
+    summary,
+    since: sinceIso,
+    generatedAt,
+    commitCount,
+    commits
+  };
+}
+
+export function evaluateColdStartRhythm(workspaceRoot, state, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const nowMs =
+    typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const gapThreshold =
+    typeof opts.coldStartGapMs === "number" &&
+    Number.isFinite(opts.coldStartGapMs) &&
+    opts.coldStartGapMs > 0
+      ? opts.coldStartGapMs
+      : RHYTHM_THRESHOLDS.coldStartGapMs;
+
+  const prevRhythm = normalizeRhythmState(state?.rhythm);
+  const lastSessionIso = normalizeIsoTimestamp(state?.lastSessionAt);
+  const lastSessionMs = lastSessionIso ? Date.parse(lastSessionIso) : NaN;
+
+  if (!Number.isFinite(lastSessionMs) || nowMs - lastSessionMs < gapThreshold) {
+    return {
+      triggered: false,
+      lastSessionAt: nowIso,
+      signal: null,
+      rhythm: prevRhythm,
+      resumeRecap: normalizeResumeRecap(state?.resumeRecap)
+    };
+  }
+
+  const gapMs = nowMs - lastSessionMs;
+  const resumeRecap = deriveResumeRecap(workspaceRoot, lastSessionIso, {
+    nowMs,
+    maxCommits: opts.maxCommits
+  });
+  const signal = {
+    id: `cold-start-${nowMs}`,
+    kind: "cold-start",
+    createdAt: nowIso,
+    since: lastSessionIso,
+    gapMs,
+    commitCount: resumeRecap.commitCount,
+    headline: resumeRecap.headline,
+    summary: resumeRecap.summary
+  };
+
+  return {
+    triggered: true,
+    lastSessionAt: nowIso,
+    signal,
+    rhythm: {
+      ...prevRhythm,
+      mode: "cold-start",
+      activeSignal: signal,
+      lastColdStartAt: nowIso
+    },
+    resumeRecap
+  };
+}
+
+export function acknowledgeRhythmSignal(workspaceRoot, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const state = loadPersistedState(workspaceRoot);
+  const rhythm = normalizeRhythmState(state.rhythm);
+  const resumeRecap = normalizeResumeRecap(state.resumeRecap);
+
+  if (!rhythm.activeSignal && !resumeRecap) {
+    return {
+      acknowledged: false,
+      reason: "already-quiet",
+      state
+    };
+  }
+
+  const requestedSignalId =
+    typeof opts.signalId === "string" && opts.signalId.trim() ? opts.signalId.trim() : null;
+  if (requestedSignalId && rhythm.activeSignal && rhythm.activeSignal.id !== requestedSignalId) {
+    return {
+      acknowledged: false,
+      reason: "signal-id-mismatch",
+      state
+    };
+  }
+
+  const nowMs =
+    typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const inspectedId = rhythm.activeSignal?.id || requestedSignalId || null;
+
+  const saved = savePersistedState(workspaceRoot, {
+    rhythm: {
+      ...rhythm,
+      mode: "quiet",
+      activeSignal: null,
+      lastInspectedSignalId: inspectedId,
+      lastInspectedAt: nowIso
+    },
+    resumeRecap: null,
+    lastSessionAt: nowIso
+  });
+
+  return {
+    acknowledged: true,
+    inspectedSignalId: inspectedId,
+    state: saved
+  };
+}
+
+export const CALM_HUD_PUBLISH_CONTRACT = Object.freeze({
+  activeFields: Object.freeze([
+    "moment",
+    "milestone",
+    "scopeSummary",
+    "touchedFiles",
+    "tldrHeadline",
+    "responseType"
+  ]),
+  focalDeferredFields: Object.freeze([
+    "diagram",
+    "diagramSpec",
+    "concepts",
+    "lessonsLearned"
+  ]),
+  ignoredLegacyFields: Object.freeze([
+    "persona",
+    "ste100Mode",
+    "bugReport",
+    "implementationReport",
+    "proofClaims",
+    "uncertaintyAudit",
+    "verificationChecklist",
+    "explainerScenes",
+    "complexityOverride",
+    "realWorldAnalogy",
+    "visualFlow",
+    "verdict",
+    "waitingOnYou",
+    "choices",
+    "xray",
+    "microBlocks",
+    "minimalMode",
+    "heuristicConfidence",
+    "rawQuote"
+  ])
+});
+
+export function evaluatePublishRhythm(options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const rawMoment = typeof opts.moment === "string" ? opts.moment.trim().toLowerCase() : "";
+  let moment = "routine";
+  if (opts.milestone === true) {
+    moment = "milestone";
+  } else if (
+    rawMoment === "routine" ||
+    rawMoment === "milestone" ||
+    rawMoment === "cold-start" ||
+    rawMoment === "user-pull"
+  ) {
+    moment = rawMoment;
+  }
+
+  const nowMs =
+    typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const prevTurnCount =
+    typeof opts.turnCount === "number" && Number.isFinite(opts.turnCount) && opts.turnCount >= 0
+      ? Math.floor(opts.turnCount)
+      : 0;
+  const nextTurnCount = prevTurnCount + 1;
+  const prevRhythm = normalizeRhythmState(opts.rhythm);
+
+  const rawTouched = Array.isArray(opts.touchedFiles) ? opts.touchedFiles : [];
+  const seen = new Set();
+  const distinctFiles = [];
+  for (const item of rawTouched) {
+    if (typeof item !== "string") continue;
+    const normalized = item.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!normalized) continue;
+    if (normalized === ".zcode" || normalized.startsWith(".zcode/")) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    distinctFiles.push(normalized);
+  }
+
+  if (moment === "routine" || moment === "user-pull") {
+    return {
+      moment,
+      surfacesProactiveBanner: false,
+      signal: null,
+      rhythm: {
+        ...prevRhythm,
+        mode: "quiet",
+        activeSignal: null
+      },
+      clearResumeRecap: moment === "routine"
+    };
+  }
+
+  if (moment === "milestone") {
+    const explicitScope = typeof opts.scopeSummary === "string" ? opts.scopeSummary.trim() : "";
+    const headlineFallback = typeof opts.tldrHeadline === "string" ? opts.tldrHeadline.trim() : "";
+    const scopeSummary =
+      explicitScope ||
+      (distinctFiles.length > 0 ? buildMilestoneScopeSummary(distinctFiles) : "") ||
+      headlineFallback ||
+      "Recent workspace changes ready to inspect";
+
+    const signal = {
+      id: `milestone-publish-${nextTurnCount}-${nowMs}`,
+      kind: "milestone",
+      createdAt: nowIso,
+      turnCount: nextTurnCount,
+      fileCount: distinctFiles.length,
+      touchedFiles: distinctFiles.slice(0, RHYTHM_THRESHOLDS.maxSignalTouchedFiles),
+      scopeSummary,
+      headline: scopeSummary
+    };
+
+    return {
+      moment: "milestone",
+      surfacesProactiveBanner: true,
+      signal,
+      rhythm: {
+        ...prevRhythm,
+        mode: "milestone",
+        activeSignal: signal,
+        lastMilestoneTurn: nextTurnCount
+      },
+      clearResumeRecap: true
+    };
+  }
+
+  const existingRecap = normalizeResumeRecap(opts.resumeRecap);
+  const explicitScope = typeof opts.scopeSummary === "string" ? opts.scopeSummary.trim() : "";
+  const headlineFallback = typeof opts.tldrHeadline === "string" ? opts.tldrHeadline.trim() : "";
+  const headline = existingRecap?.headline || headlineFallback || "Welcome back";
+  const summary =
+    existingRecap?.summary ||
+    explicitScope ||
+    headlineFallback ||
+    "Recent workspace updates ready to review.";
+
+  const signal = {
+    id: `cold-start-publish-${nowMs}`,
+    kind: "cold-start",
+    createdAt: nowIso,
+    since: existingRecap?.since || normalizeIsoTimestamp(opts.lastSessionAt),
+    gapMs: 0,
+    commitCount: existingRecap?.commitCount || 0,
+    headline,
+    summary
+  };
+
+  return {
+    moment: "cold-start",
+    surfacesProactiveBanner: true,
+    signal,
+    rhythm: {
+      ...prevRhythm,
+      mode: "cold-start",
+      activeSignal: signal,
+      lastColdStartAt: nowIso
+    },
+    clearResumeRecap: false
+  };
+}
+
+export function evaluateStopRhythm(workspaceRoot, state, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const nextTurnCount =
+    typeof opts.nextTurnCount === "number" && Number.isFinite(opts.nextTurnCount)
+      ? Math.floor(opts.nextTurnCount)
+      : (state?.turnCount || 0) + 1;
+  const nowMs =
+    typeof opts.nowMs === "number" && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+
+  const agentPublished = Boolean(state?.agentPublishedThisTurn && state?.currentDebrief);
+  const prevRhythm = normalizeRhythmState(state?.rhythm);
+
+  const milestone = evaluateMilestoneRhythm({
+    touchedFiles: state?.recentTouchedFiles || [],
+    turnCount: nextTurnCount,
+    rhythm: state?.rhythm,
+    nowMs,
+    milestoneMinFiles: opts.milestoneMinFiles
+  });
+
+  const coldStart = !milestone.triggered
+    ? evaluateColdStartRhythm(workspaceRoot, state, {
+        nowMs,
+        coldStartGapMs: opts.coldStartGapMs,
+        maxCommits: opts.maxCommits
+      })
+    : {
+        triggered: false,
+        signal: null,
+        rhythm: prevRhythm,
+        resumeRecap: null
+      };
+
+  const preservingColdStartPublish =
+    agentPublished &&
+    !milestone.triggered &&
+    prevRhythm.mode === "cold-start" &&
+    Boolean(prevRhythm.activeSignal?.id?.startsWith("cold-start-publish-"));
+
+  if (agentPublished) {
+    let rhythm = milestone.rhythm;
+    let resumeRecapPatch = milestone.clearResumeRecap ? { resumeRecap: null } : {};
+    if (preservingColdStartPublish) {
+      rhythm = prevRhythm;
+      resumeRecapPatch = {};
+    }
+    return {
+      shouldSynthesize: false,
+      reason: "agent-published",
+      agentPublished: true,
+      milestone,
+      coldStart,
+      rhythm,
+      resumeRecapPatch
+    };
+  }
+
+  if (milestone.triggered) {
+    return {
+      shouldSynthesize: true,
+      reason: "milestone",
+      agentPublished: false,
+      milestone,
+      coldStart,
+      rhythm: milestone.rhythm,
+      resumeRecapPatch: { resumeRecap: null }
+    };
+  }
+
+  if (coldStart.triggered) {
+    return {
+      shouldSynthesize: true,
+      reason: "cold-start",
+      agentPublished: false,
+      milestone,
+      coldStart,
+      rhythm: coldStart.rhythm,
+      resumeRecapPatch: { resumeRecap: coldStart.resumeRecap }
+    };
+  }
+
+  return {
+    shouldSynthesize: false,
+    reason: "routine",
+    agentPublished: false,
+    milestone,
+    coldStart,
+    rhythm: milestone.rhythm,
+    resumeRecapPatch: milestone.clearResumeRecap ? { resumeRecap: null } : {}
+  };
+}
+
+// ============================================================================
+// Story 14.1 — Live Change Inspector payload (zero-AI, 3 notch projections)
+// ============================================================================
+
+/** Hard bounds for the derived changeInspector payload (frozen contract). */
+export const CHANGE_INSPECTOR_LIMITS = Object.freeze({
+  maxSidebarNodes: 6,
+  maxExpandedNodes: 16,
+  maxHunksPerFile: 6,
+  maxLinesPerHunk: 24,
+  maxDetailedFiles: 24,
+  maxImportScanFiles: 24,
+  maxEdges: 12,
+  maxBullets: 5
+});
+
+const CI_MAX_ANCHOR_BYTES = 1024 * 1024;
+
+const CI_IDENTIFIER_KEYWORDS = new Set([
+  "function", "class", "def", "func", "const", "let", "var", "static",
+  "public", "private", "protected", "async", "export", "new", "return"
+]);
+
+const CI_IMPORT_LINE_RE = /(?:import\s+(?:[^'"]*\s+from\s+)?|require\s*\(\s*)["']([^"']+)["']/;
+
+const CI_IMPORT_SUFFIXES = ["", ".js", ".mjs", ".cjs", ".ts", ".mts", ".tsx", ".jsx", "/index.js", "/index.mjs", "/index.ts"];
+
+function ciLineCountFromContent(content) {
+  const raw = String(content).split(/\r?\n/);
+  return String(content).endsWith("\n") ? Math.max(1, raw.length - 1) : Math.max(1, raw.length);
+}
+
+/**
+ * Read one workspace file once and cache everything anchor verification
+ * needs: { exists, lineCount, content (text only; null for binary/oversized),
+ * isBinary }. Binary files are counted from raw bytes without ever being
+ * decoded; files over 1 MiB are marked unverifiable (lineCount 0). Never
+ * spawns git (no blob SHA) and never writes.
+ */
+function ciReadFileForAnchors(safeRoot, cache, relPath) {
+  const cached = cache.get(relPath);
+  if (cached) return cached;
+  let info = { exists: false, lineCount: 0, content: null, isBinary: false };
+  const target = resolveWorkspacePath(safeRoot, relPath);
+  if (target) {
+    let stats = null;
+    try {
+      stats = statSync(target.abs);
+    } catch {
+      stats = null;
+    }
+    if (stats && stats.isFile()) {
+      if (stats.size > CI_MAX_ANCHOR_BYTES) {
+        info = { exists: true, lineCount: 0, content: null, isBinary: true };
+      } else {
+        const res = readLiveFile(safeRoot, target.rel, { includeSha: false, maxBytes: CI_MAX_ANCHOR_BYTES });
+        if (res.exists) {
+          if (res.content !== null) {
+            info = { exists: true, lineCount: ciLineCountFromContent(res.content), content: res.content, isBinary: false };
+          } else {
+            try {
+              const buf = readFileSync(target.abs);
+              let count = 0;
+              for (const byte of buf) if (byte === 10) count += 1;
+              if (buf.length > 0 && buf[buf.length - 1] !== 10) count += 1;
+              info = { exists: true, lineCount: Math.max(1, count), content: null, isBinary: true };
+            } catch {
+              // Keep the not-found shape.
+            }
+          }
+        }
+      }
+    }
+  }
+  cache.set(relPath, info);
+  return info;
+}
+
+/**
+ * Engine-side FR-7 assertion: an anchor object is emitted only when filePath
+ * is contained in the workspace (`.zcode/` never passes) and `line` is a real
+ * 1-based line of the file as it sits on disk right now. Anything else —
+ * deleted file, line past EOF, escaping path — yields null instead of a
+ * broken proof link.
+ */
+function ciVerifyAnchor(safeRoot, cache, filePath, line, symbol = null) {
+  if (typeof filePath !== "string" || filePath === "") return null;
+  if (filePath.startsWith(".zcode/") || filePath.includes("/.zcode/")) return null;
+  const n = Number(line);
+  if (!Number.isSafeInteger(n) || n < 1) return null;
+  const info = ciReadFileForAnchors(safeRoot, cache, filePath);
+  if (!info.exists || info.lineCount < 1 || n > info.lineCount) return null;
+  return {
+    filePath,
+    line: n,
+    ref: `${filePath}:${n}`,
+    symbol: typeof symbol === "string" && symbol !== "" ? symbol : null
+  };
+}
+
+/** Extract a usable symbol name from a hunk's trailing context text. */
+function ciSymbolFromContextText(text) {
+  const words = String(text || "").match(/[A-Za-z_$][\w$]*/g) || [];
+  for (const word of words) {
+    if (!CI_IDENTIFIER_KEYWORDS.has(word)) return word;
+  }
+  return null;
+}
+
+/**
+ * Pick one concrete symbol for a changed file: the hunk context symbol, then
+ * a declaration seen in the hunk's added lines, then the file's first
+ * export/function/class from disk. Deterministic and read-only.
+ */
+function ciExtractChangedSymbol(safeRoot, cache, relPath, patchFile) {
+  if (patchFile) {
+    for (const h of patchFile.hunks) {
+      const sym = ciSymbolFromContextText(h.contextSymbol);
+      if (sym) return sym;
+      for (const line of h.lines) {
+        if (line.type === "del") continue;
+        const m = String(line.text).match(/(?:function|class|def|func|const|let|var)\s+([A-Za-z_$][\w$]*)/);
+        if (m) return m[1];
+      }
+    }
+  }
+  const info = ciReadFileForAnchors(safeRoot, cache, relPath);
+  if (info.content) {
+    const symbols = extractFileSymbols(safeRoot, relPath);
+    const candidate = symbols.exports[0] || symbols.functions[0] || symbols.classes[0];
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Whole-file "add everything" hunk for untracked or git-less change entries:
+ * bounded to maxLinesPerHunk with an honest truncated flag, anchored at line 1.
+ */
+function ciSynthesizeHunks(info, contextSymbol) {
+  if (!info.exists || info.content === null || info.lineCount < 1) return [];
+  const allLines = info.content.split(/\r?\n/);
+  const take = Math.min(info.lineCount, CHANGE_INSPECTOR_LIMITS.maxLinesPerHunk);
+  const lines = [];
+  for (let i = 1; i <= take; i++) {
+    lines.push({ type: "add", text: allLines[i - 1] !== undefined ? allLines[i - 1] : "", oldLine: null, newLine: i });
+  }
+  const symbolText = contextSymbol ? ` ${contextSymbol}` : "";
+  return [
+    {
+      header: `@@ -0,0 +1,${info.lineCount} @@${symbolText}`,
+      contextSymbol: contextSymbol || "",
+      oldStart: 0,
+      oldCount: 0,
+      newStart: 1,
+      newCount: info.lineCount,
+      anchor: 1,
+      lines,
+      truncated: info.lineCount > take
+    }
+  ];
+}
+
+/**
+ * Find the 1-based line of the import/require statement in `fromRel` that
+ * pulls in `toRel`, so Concrete Flow import edges anchor on the actual
+ * import line on disk. Returns null when the file is unreadable or no
+ * relative specifier resolves to `toRel`.
+ */
+function ciFindImportLine(info, safeRoot, fromRel, toRel) {
+  if (!info || !info.content) return null;
+  const fromDir = dirname(join(safeRoot, fromRel));
+  const lines = info.content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(CI_IMPORT_LINE_RE);
+    if (!m) continue;
+    const spec = m[1];
+    if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
+    const candidateRel = relative(safeRoot, resolve(fromDir, spec)).replace(/\\/g, "/");
+    if (!candidateRel || candidateRel === ".." || candidateRel.startsWith("../")) continue;
+    const base = candidateRel.replace(/\.(js|mjs|cjs|ts|mts|tsx|jsx)$/i, "");
+    for (const suffix of CI_IMPORT_SUFFIXES) {
+      if (`${candidateRel}${suffix}` === toRel || `${base}${suffix}` === toRel) return i + 1;
+    }
+  }
+  return null;
+}
+
+/**
+ * Build Concrete Flow edges between primary nodes, in priority order: real
+ * import edges from the on-disk graph (anchored at the actual import line),
+ * then name-matched test-verifies-source pairs, then deterministic sequence
+ * edges connecting whatever the first two passes left isolated. Every edge
+ * is numbered 1..N, stays between nodes present in `nodes`, and carries a
+ * disk-verified anchor.
+ */
+function ciBuildEdges(safeRoot, cache, nodes, limits) {
+  const edges = [];
+  const seenPairs = new Set();
+  const byPath = new Map(nodes.map((n) => [n.filePath, n]));
+
+  const pushEdge = (fromNode, toNode, verb, kind, anchor) => {
+    if (!fromNode || !toNode || fromNode.id === toNode.id) return false;
+    const key = `${fromNode.id}->${toNode.id}`;
+    if (seenPairs.has(key) || edges.length >= limits.maxEdges) return false;
+    seenPairs.add(key);
+    edges.push({
+      id: `e${edges.length + 1}`,
+      stepNumber: edges.length + 1,
+      from: fromNode.id,
+      to: toNode.id,
+      verb,
+      kind,
+      anchor
+    });
+    return true;
+  };
+
+  const onDiskPaths = nodes.map((n) => n.filePath);
+  if (onDiskPaths.length > 0) {
+    let adjacency = null;
+    try {
+      adjacency = scanImportGraph(safeRoot, {
+        filePaths: onDiskPaths.slice(0, limits.maxImportScanFiles),
+        maxFiles: limits.maxImportScanFiles
+      }).adjacency;
+    } catch {
+      adjacency = null;
+    }
+    const pairs = [];
+    if (adjacency) {
+      for (const [from, targets] of adjacency) {
+        const fromNode = byPath.get(from);
+        if (!fromNode) continue;
+        for (const to of targets) {
+          const toNode = byPath.get(to);
+          if (!toNode) continue;
+          pairs.push([fromNode, toNode]);
+        }
+      }
+    }
+    pairs.sort((a, b) =>
+      a[0].filePath < b[0].filePath ? -1 :
+      a[0].filePath > b[0].filePath ? 1 :
+      a[1].filePath < b[1].filePath ? -1 :
+      a[1].filePath > b[1].filePath ? 1 : 0
+    );
+    for (const [fromNode, toNode] of pairs) {
+      if (edges.length >= limits.maxEdges) break;
+      const info = ciReadFileForAnchors(safeRoot, cache, fromNode.filePath);
+      const rawLine = ciFindImportLine(info, safeRoot, fromNode.filePath, toNode.filePath) || 1;
+      const anchor = ciVerifyAnchor(safeRoot, cache, fromNode.filePath, rawLine, toNode.symbol || fromNode.symbol || null);
+      if (!anchor) continue;
+      if (!pushEdge(fromNode, toNode, "imports", "import", anchor)) break;
+    }
+  }
+
+  const stripKey = (p) =>
+    basename(p)
+      .replace(/\.[^.]+$/, "")
+      .replace(/\.(test|spec)$/i, "")
+      .toLowerCase();
+  const testNodes = nodes.filter((n) => /\.test\.|\.spec\.|[\\/](tests?|__tests__|spec)[\\/]/i.test(n.filePath));
+  for (const testNode of testNodes) {
+    if (edges.length >= limits.maxEdges) break;
+    const key = stripKey(testNode.filePath);
+    if (!key) continue;
+    for (const srcNode of nodes) {
+      if (srcNode === testNode) continue;
+      if (stripKey(srcNode.filePath) !== key) continue;
+      if (seenPairs.has(`${testNode.id}->${srcNode.id}`) || seenPairs.has(`${srcNode.id}->${testNode.id}`)) continue;
+      if (edges.length >= limits.maxEdges) break;
+      const info = ciReadFileForAnchors(safeRoot, cache, testNode.filePath);
+      const rawLine = ciFindImportLine(info, safeRoot, testNode.filePath, srcNode.filePath) || 1;
+      const anchor = ciVerifyAnchor(safeRoot, cache, testNode.filePath, rawLine, srcNode.symbol || null);
+      if (!anchor) continue;
+      if (!pushEdge(testNode, srcNode, "verifies", "test", anchor)) break;
+    }
+  }
+
+  const connected = new Set();
+  const flood = (startId) => {
+    const stack = [startId];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (connected.has(id)) continue;
+      connected.add(id);
+      for (const e of edges) {
+        if (e.from === id && !connected.has(e.to)) stack.push(e.to);
+        if (e.to === id && !connected.has(e.from)) stack.push(e.from);
+      }
+    }
+  };
+  if (nodes.length > 0) flood(nodes[0].id);
+  for (let i = 1; i < nodes.length; i++) {
+    if (edges.length >= limits.maxEdges) break;
+    const node = nodes[i];
+    if (connected.has(node.id)) continue;
+    const anchor = ciVerifyAnchor(safeRoot, cache, node.filePath, node.anchor ? node.anchor.line : 1, null);
+    if (!anchor) continue;
+    if (!pushEdge(nodes[i - 1], node, "updates alongside", "sequence", anchor)) break;
+    flood(node.id);
+  }
+
+  return edges;
+}
+
+/** Plain-Why per-file bullet copy: concrete repo nouns, zero filler. */
+function ciChangeBulletText(entry, node) {
+  const counts = entry.added || entry.deleted
+    ? ` (+${entry.added || 0}${entry.deleted ? ` -${entry.deleted}` : ""} lines)`
+    : "";
+  switch (entry.status) {
+    case "added":
+      return node.symbol
+        ? `${entry.relPath} adds ${node.symbol}${counts}.`
+        : `${entry.relPath} is new${counts}.`;
+    case "untracked":
+      return `${entry.relPath} is new and not committed yet${counts}.`;
+    case "renamed":
+      return entry.origPath
+        ? `${entry.relPath} replaces ${entry.origPath}${counts}.`
+        : `${entry.relPath} arrives under a new name${counts}.`;
+    case "copied":
+      return entry.origPath
+        ? `${entry.relPath} copies from ${entry.origPath}${counts}.`
+        : `${entry.relPath} is a copied file${counts}.`;
+    case "local":
+      return `${entry.relPath} changed most recently (${entry.lineCount || 1} lines).`;
+    default:
+      return node.symbol
+        ? `${entry.relPath} updates ${node.symbol}${counts}.`
+        : `${entry.relPath} changes${counts}.`;
+  }
+}
+
+/**
+ * Build the frozen changeInspector payload from prepared change entries.
+ * Pure: reads only workspace files (through the anchor cache), never writes,
+ * never spawns git, never touches the network.
+ */
+function ciBuildCore(safeRoot, cache, changeEntries, meta) {
+  const limits = CHANGE_INSPECTOR_LIMITS;
+  const sorted = [...changeEntries].sort((a, b) =>
+    a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0
+  );
+
+  const exactFiles = [];
+  const nodeCandidates = [];
+
+  for (const entry of sorted) {
+    const info = ciReadFileForAnchors(safeRoot, cache, entry.relPath);
+    const existsOnDisk = info.exists;
+    const isBinary = info.isBinary || Boolean(entry.patchFile && entry.patchFile.isBinary);
+    const symbol = ciExtractChangedSymbol(safeRoot, cache, entry.relPath, entry.patchFile);
+
+    const hunks = [];
+    let anchor = null;
+    if (existsOnDisk) {
+      const rawHunks =
+        entry.patchFile && entry.patchFile.hunks.length > 0
+          ? entry.patchFile.hunks
+          : ciSynthesizeHunks(info, symbol);
+      for (const h of rawHunks) {
+        const verified = ciVerifyAnchor(safeRoot, cache, entry.relPath, h.anchor, symbol);
+        hunks.push({ ...h, anchor: verified });
+      }
+      const firstAnchored = hunks.find((h) => h.anchor !== null);
+      anchor = firstAnchored ? firstAnchored.anchor : null;
+      if (!anchor && info.lineCount >= 1) {
+        // Binary or hunk-less on-disk file: line 1 still resolves on disk.
+        anchor = ciVerifyAnchor(safeRoot, cache, entry.relPath, 1, symbol);
+      }
+    }
+
+    const fileEntry = {
+      filePath: entry.relPath,
+      origPath: entry.origPath || null,
+      nodeId: null,
+      status: entry.status,
+      isBinary,
+      existsOnDisk,
+      added: entry.added,
+      deleted: entry.deleted,
+      anchor,
+      hunks
+    };
+    exactFiles.push(fileEntry);
+
+    if (existsOnDisk && anchor !== null && nodeCandidates.length < limits.maxSidebarNodes) {
+      nodeCandidates.push({ entry, symbol, fileEntry });
+    }
+  }
+
+  const nodes = nodeCandidates.map((c, idx) => {
+    const role = classifyFileRole(c.entry.relPath);
+    const dir = dirname(c.entry.relPath);
+    const node = {
+      id: `n${idx + 1}`,
+      index: idx + 1,
+      label: basename(c.entry.relPath),
+      sublabel: dir === "." ? "root" : dir,
+      filePath: c.entry.relPath,
+      symbol: c.symbol,
+      role: role.role,
+      status: c.entry.status,
+      risk: role.risk,
+      added: c.entry.added,
+      deleted: c.entry.deleted,
+      anchor: c.fileEntry.anchor
+    };
+    c.fileEntry.nodeId = node.id;
+    return node;
+  });
+
+  const edges = ciBuildEdges(safeRoot, cache, nodes, limits);
+
+  // --- Plain Why bullets: purpose first (commit message), then per-file
+  // change bullets, then a grounded scale bullet. Concrete repo nouns only.
+  const bullets = [];
+  if (meta.purposeText && nodes.length > 0) {
+    bullets.push({
+      id: "b1",
+      kind: "purpose",
+      label: "Goal",
+      text: meta.purposeText,
+      anchor: nodes[0].anchor,
+      relatedFiles: [nodes[0].filePath],
+      relatedNodeIds: [nodes[0].id]
+    });
+  }
+  for (const c of nodeCandidates.slice(0, 3)) {
+    if (bullets.length >= limits.maxBullets) break;
+    const node = nodes[nodeCandidates.indexOf(c)];
+    bullets.push({
+      id: `b${bullets.length + 1}`,
+      kind: "change",
+      label: node.label,
+      text: ciChangeBulletText(c.entry, node),
+      anchor: node.anchor,
+      relatedFiles: [node.filePath],
+      relatedNodeIds: [node.id]
+    });
+  }
+  if (nodes.length > 0 && bullets.length < limits.maxBullets) {
+    const primary = nodes[0];
+    const addedTotal = changeEntries.reduce((sum, e) => sum + (e.added || 0), 0);
+    const deletedTotal = changeEntries.reduce((sum, e) => sum + (e.deleted || 0), 0);
+    bullets.push({
+      id: `b${bullets.length + 1}`,
+      kind: "scale",
+      label: "Scale",
+      text: `${changeEntries.length} files change around ${primary.filePath}; ${addedTotal} lines added, ${deletedTotal} removed.`,
+      anchor: primary.anchor,
+      relatedFiles: nodes.map((n) => n.filePath),
+      relatedNodeIds: nodes.map((n) => n.id)
+    });
+  }
+
+  const totalFilesChanged = changeEntries.length;
+  const expandedNodes = sorted.map((e) => e.relPath).slice(0, limits.maxExpandedNodes);
+  const overflowCount = Math.max(0, totalFilesChanged - nodes.length);
+
+  const anchors = [];
+  const seenRefs = new Set();
+  const collect = (a) => {
+    if (!a || seenRefs.has(a.ref)) return;
+    seenRefs.add(a.ref);
+    anchors.push({ filePath: a.filePath, line: a.line, ref: a.ref, symbol: a.symbol });
+  };
+  for (const b of bullets) collect(b.anchor);
+  for (const n of nodes) collect(n.anchor);
+  for (const e of edges) collect(e.anchor);
+  for (const f of exactFiles) {
+    collect(f.anchor);
+    for (const h of f.hunks) collect(h.anchor);
+  }
+
+  return {
+    schemaVersion: 1,
+    mode: meta.mode,
+    derivedAt: meta.checkedAt,
+    aiUsed: false,
+    branch: meta.branch,
+    commit: meta.commit,
+    badge: meta.badge,
+    stats: {
+      fileCount: totalFilesChanged,
+      added: changeEntries.reduce((sum, e) => sum + (e.added || 0), 0),
+      deleted: changeEntries.reduce((sum, e) => sum + (e.deleted || 0), 0)
+    },
+    freshness: meta.freshness,
+    defaultSelection: {
+      filePath: nodes.length > 0 ? nodes[0].filePath : null,
+      nodeId: nodes.length > 0 ? nodes[0].id : null
+    },
+    notches: {
+      plainWhy: {
+        label: "Plain Why",
+        headline: meta.headline,
+        bullets
+      },
+      concreteFlow: {
+        label: "Concrete Flow",
+        maxSidebarNodes: limits.maxSidebarNodes,
+        totalFilesChanged,
+        overflowCount,
+        nodes,
+        edges,
+        expandedNodes
+      },
+      exactCode: {
+        label: "Exact Code",
+        files: exactFiles
+      }
+    },
+    anchors
+  };
+}
+
+/**
+ * Freshness frame for the payload. `mode` selects: "capture" (git modes —
+ * one batch hash spawn + one rev-parse over the changed on-disk paths),
+ * "empty" (git-less mtime fallback — zero git spawns, sentinel lock), and
+ * "degraded" (git present but unusable — never fabricates "live").
+ */
+function ciFreshness(safeRoot, cache, changeEntries, { checkedAt, panelFreshness, mode }) {
+  const fallbackHeadSha =
+    panelFreshness && typeof panelFreshness === "object" && typeof panelFreshness.headSha === "string"
+      ? panelFreshness.headSha
+      : null;
+  if (mode === "empty") {
+    return { lock: "empty", headSha: null, files: {}, status: "live", stale: false, reason: null, checkedAt };
+  }
+  if (mode === "degraded") {
+    return {
+      lock: "empty",
+      headSha: fallbackHeadSha,
+      files: {},
+      status: "degraded",
+      stale: true,
+      reason: "git-unavailable",
+      checkedAt
+    };
+  }
+  const onDiskPaths = [];
+  for (const entry of changeEntries) {
+    const info = ciReadFileForAnchors(safeRoot, cache, entry.relPath);
+    if (info.exists && onDiskPaths.length < CHANGE_INSPECTOR_LIMITS.maxDetailedFiles) {
+      onDiskPaths.push(entry.relPath);
+    }
+  }
+  const captured = captureFreshnessLock(safeRoot, onDiskPaths);
+  if (!captured) {
+    return {
+      lock: "empty",
+      headSha: fallbackHeadSha,
+      files: {},
+      status: "degraded",
+      stale: true,
+      reason: "git-unavailable",
+      checkedAt
+    };
+  }
+  return {
+    lock: captured.lock,
+    headSha: captured.headSha,
+    files: captured.files,
+    status: "live",
+    stale: false,
+    reason: null,
+    checkedAt
+  };
+}
+
+function ciBadge(kind, label, shortHash = null, commitMessage = null) {
+  return { kind, label, shortHash, commitMessage };
+}
+
+/** `.zcode/` runtime state is never a change the inspector may surface. */
+function ciIsInternalPath(relPath) {
+  const p = String(relPath || "").replace(/\\/g, "/");
+  return p === ".zcode" || p.startsWith(".zcode/") || p.includes("/.zcode/");
+}
+
+function ciStatusFromXY(xy) {
+  if (xy === "??") return "untracked";
+  if (xy.includes("D")) return "deleted";
+  if (xy.includes("A")) return "added";
+  if (xy.includes("R")) return "renamed";
+  if (xy.includes("C")) return "copied";
+  return "modified";
+}
+
+function ciSortByPath(entries) {
+  return [...entries].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+}
+
+/** Dirty working tree: tracked hunks plus synthesized hunks for untracked files. */
+function ciDeriveWorkingTree(safeRoot, cache, gitStatus, { checkedAt, panelFreshness }) {
+  const statusEntries = Array.isArray(gitStatus.files) ? gitStatus.files : [];
+  const patch = getGitPatchHunks(safeRoot, { mode: "working-tree" });
+  const patchByPath = new Map();
+  for (const pf of (patch && patch.files) || []) {
+    if (pf.filePath) patchByPath.set(pf.filePath, pf);
+  }
+
+  const entries = [];
+  const seen = new Set();
+  for (const st of statusEntries) {
+    const relPath = String(st.relPath || "").replace(/\\/g, "/");
+    if (!relPath || ciIsInternalPath(relPath) || seen.has(relPath)) continue;
+    seen.add(relPath);
+    const xyStatus = ciStatusFromXY(st.xy);
+    if (xyStatus === "deleted") {
+      // Deleted files never carry a disk anchor: keep them in counts only.
+      entries.push({ relPath, origPath: st.origPath || null, status: "deleted", added: 0, deleted: 0, patchFile: null });
+      continue;
+    }
+    if (xyStatus === "untracked") {
+      const info = ciReadFileForAnchors(safeRoot, cache, relPath);
+      entries.push({
+        relPath,
+        origPath: null,
+        status: "untracked",
+        added: info.exists && info.content !== null ? info.lineCount : 0,
+        deleted: 0,
+        patchFile: null
+      });
+      continue;
+    }
+    const patchFile = patchByPath.get(relPath) || null;
+    entries.push({
+      relPath,
+      origPath: st.origPath || (patchFile ? patchFile.origPath : null) || null,
+      status: patchFile && patchFile.status !== "modified" ? patchFile.status : xyStatus,
+      added: patchFile ? patchFile.added : 0,
+      deleted: patchFile ? patchFile.deleted : 0,
+      patchFile
+    });
+  }
+  for (const pf of (patch && patch.files) || []) {
+    if (!pf.filePath || ciIsInternalPath(pf.filePath) || seen.has(pf.filePath)) continue;
+    seen.add(pf.filePath);
+    entries.push({
+      relPath: pf.filePath,
+      origPath: pf.origPath || null,
+      status: pf.status,
+      added: pf.added,
+      deleted: pf.deleted,
+      patchFile: pf
+    });
+  }
+
+  const sortedFirst = ciSortByPath(entries)[0] || null;
+  const headline = sortedFirst
+    ? `${entries.length} files change around ${sortedFirst.relPath}.`
+    : "Working tree changes are ready to commit.";
+  return ciBuildCore(safeRoot, cache, entries, {
+    mode: "working-tree",
+    branch: gitStatus.branch || null,
+    commit: null,
+    badge: ciBadge("working-tree", `Working tree · ${entries.length} files`),
+    freshness: ciFreshness(safeRoot, cache, entries, { checkedAt, panelFreshness, mode: "capture" }),
+    checkedAt,
+    headline,
+    purposeText: null
+  });
+}
+
+/** Clean tree: fall back to the most recent commit instead of a dead end. */
+function ciDeriveHeadCommit(safeRoot, cache, commitRecord, branch, { checkedAt, panelFreshness }) {
+  const patch = getGitPatchHunks(safeRoot, { mode: "commit", commitRef: commitRecord.hash });
+  const entries = [];
+  for (const pf of (patch && patch.files) || []) {
+    if (!pf.filePath || ciIsInternalPath(pf.filePath)) continue;
+    entries.push({
+      relPath: pf.filePath,
+      origPath: pf.origPath || null,
+      status: pf.status,
+      added: pf.added,
+      deleted: pf.deleted,
+      patchFile: pf
+    });
+  }
+  const commit = {
+    hash: commitRecord.hash,
+    shortHash: String(commitRecord.hash).slice(0, 7),
+    subject: commitRecord.subject,
+    author: commitRecord.author,
+    date: commitRecord.date
+  };
+  const subject = typeof commitRecord.subject === "string" ? commitRecord.subject.trim() : "";
+  const sortedFirst = ciSortByPath(entries)[0] || null;
+  const headline =
+    subject ||
+    (sortedFirst ? `${entries.length} files change around ${sortedFirst.relPath}.` : "Commit ready to inspect.");
+  return ciBuildCore(safeRoot, cache, entries, {
+    mode: "head-commit",
+    branch,
+    commit,
+    badge: ciBadge("head-commit", `HEAD commit ${commit.shortHash}`, commit.shortHash, subject),
+    freshness: ciFreshness(safeRoot, cache, entries, { checkedAt, panelFreshness, mode: "capture" }),
+    checkedAt,
+    headline,
+    purposeText: subject || null
+  });
+}
+
+/**
+ * Git-less (or git-unusable) workspace: the most recently modified local
+ * files stand in for a change set. Non-degraded runs spawn zero git
+ * processes and carry the sentinel "empty" freshness lock.
+ */
+function ciDeriveMtime(safeRoot, cache, diskFiles, { checkedAt, degraded, panelFreshness }) {
+  const stamped = [];
+  for (const f of diskFiles.slice(0, 64)) {
+    try {
+      const s = statSync(join(safeRoot, f.relPath));
+      stamped.push({ relPath: f.relPath, mtimeMs: Number.isFinite(s.mtimeMs) ? s.mtimeMs : 0 });
+    } catch {
+      // Skip unreadable or transiently removed stat entries.
+    }
+  }
+  stamped.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  const entries = stamped
+    .slice(0, CHANGE_INSPECTOR_LIMITS.maxDetailedFiles)
+    .map((s) => {
+      const info = ciReadFileForAnchors(safeRoot, cache, s.relPath);
+      return {
+        relPath: s.relPath,
+        origPath: null,
+        status: "local",
+        added: 0,
+        deleted: 0,
+        patchFile: null,
+        lineCount: info.lineCount
+      };
+    });
+
+  const sortedFirst = ciSortByPath(entries)[0] || null;
+  const headline = sortedFirst
+    ? `Most recent local change touches ${sortedFirst.relPath}.`
+    : "Local files are ready to inspect.";
+  const badgeLabel = degraded ? "Local files · git unavailable" : `Local files · ${entries.length} files`;
+  return ciBuildCore(safeRoot, cache, entries, {
+    mode: "mtime-fallback",
+    branch: null,
+    commit: null,
+    badge: ciBadge("local-files", badgeLabel),
+    freshness: ciFreshness(safeRoot, cache, entries, {
+      checkedAt,
+      panelFreshness,
+      mode: degraded ? "degraded" : "empty"
+    }),
+    checkedAt,
+    headline,
+    purposeText: null
+  });
+}
+
+function ciEmptyPayload(checkedAt) {
+  return {
+    schemaVersion: 1,
+    mode: "empty",
+    derivedAt: checkedAt,
+    aiUsed: false,
+    branch: null,
+    commit: null,
+    badge: ciBadge("empty", "No files yet"),
+    stats: { fileCount: 0, added: 0, deleted: 0 },
+    freshness: {
+      lock: "empty",
+      headSha: null,
+      files: {},
+      status: "live",
+      stale: false,
+      reason: null,
+      checkedAt
+    },
+    defaultSelection: { filePath: null, nodeId: null },
+    notches: {
+      plainWhy: { label: "Plain Why", headline: "No project files to inspect yet.", bullets: [] },
+      concreteFlow: {
+        label: "Concrete Flow",
+        maxSidebarNodes: CHANGE_INSPECTOR_LIMITS.maxSidebarNodes,
+        totalFilesChanged: 0,
+        overflowCount: 0,
+        nodes: [],
+        edges: [],
+        expandedNodes: []
+      },
+      exactCode: { label: "Exact Code", files: [] }
+    },
+    anchors: []
+  };
+}
+
+/**
+ * Pure, zero-AI, read-only Live Change Inspector derivation (Story 14.1).
+ *
+ * Produces the frozen 3-notch payload — Plain Why (concrete bullet copy with
+ * no generic filler), Concrete Flow (<= 6 primary sidebar nodes, sequential
+ * edges 1..N, every node/edge anchored on disk), Exact Code (focused bounded
+ * hunks, never an unanchored dump) — from live git and filesystem reads only:
+ * `aiUsed: false`, zero network calls, zero model-API calls, and no reads of
+ * any model key. All git invocations run behind `hasGitMarker`, so git-less
+ * workspaces spawn zero git processes (mtime fallback); a `.git` workspace
+ * with an unusable git binary degrades honestly (status "degraded", reason
+ * "git-unavailable") instead of fabricating freshness; a clean tree falls
+ * back to the most recent commit with a message/hash badge (FR-8).
+ *
+ * Every emitted anchor is verified against actual disk contents before it
+ * leaves this function (FR-7, unconditional in every branch): contained
+ * path, 1-based line within the file's real on-disk line count. Deleted and
+ * binary files never produce anchors. Read-only: zero writes, and stdout/
+ * stdin/cwd are never touched.
+ *
+ * @param {string} workspaceRoot
+ * @param {{ checkedAt?: string, panelFreshness?: object }} [options]
+ *   `checkedAt` pins the derivedAt/freshness timestamp (buildFullPanelState
+ *   passes the panel batch timestamp); `panelFreshness` is the panel-level
+ *   freshness frame whose headSha seeds degraded fallbacks (Stories 14.2-14.4
+ *   bind the live/stale frame to it).
+ * @returns {object} the changeInspector payload (see the frozen contract in
+ *   the Story 14.1 plan).
+ */
+export function deriveChangeInspector(workspaceRoot, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const checkedAt =
+    typeof opts.checkedAt === "string" && opts.checkedAt ? opts.checkedAt : new Date().toISOString();
+  const panelFreshness = opts.panelFreshness && typeof opts.panelFreshness === "object" ? opts.panelFreshness : null;
+  const cache = new Map();
+
+  const safeRoot = typeof workspaceRoot === "string" && workspaceRoot.trim() ? resolve(workspaceRoot) : null;
+  if (!safeRoot || !existsSync(safeRoot)) {
+    return ciEmptyPayload(checkedAt);
+  }
+
+  const structure = deriveRepoStructure(safeRoot, { maxFiles: 400, maxDirs: 200 });
+  const diskFiles = Array.isArray(structure.files) ? structure.files : [];
+  if (diskFiles.length === 0) {
+    return ciEmptyPayload(checkedAt);
+  }
+
+  if (!hasGitMarker(safeRoot)) {
+    return ciDeriveMtime(safeRoot, cache, diskFiles, { checkedAt, degraded: false, panelFreshness });
+  }
+
+  const gitStatus = getGitStatus(safeRoot);
+  if (!gitStatus) {
+    return ciDeriveMtime(safeRoot, cache, diskFiles, { checkedAt, degraded: true, panelFreshness });
+  }
+
+  const shared = { checkedAt, panelFreshness };
+  const statusEntries = Array.isArray(gitStatus.files) ? gitStatus.files : [];
+
+  if (statusEntries.length === 0) {
+    const timeline = buildChangeTimeline(safeRoot, { maxCommits: 1, sinceDays: 0 });
+    const headCommit = (timeline.commits || [])[0] || null;
+    if (!headCommit) {
+      // Unborn HEAD with a clean (file-less) tree: nothing to inspect.
+      return ciEmptyPayload(checkedAt);
+    }
+    return ciDeriveHeadCommit(safeRoot, cache, headCommit, gitStatus.branch || null, shared);
+  }
+
+  return ciDeriveWorkingTree(safeRoot, cache, gitStatus, shared);
+}
+
 export function buildFullPanelState(workspaceRoot) {
   const state = loadPersistedState(workspaceRoot);
   const memInfo = listZCodeMemories(workspaceRoot);
@@ -3784,8 +5745,21 @@ export function buildFullPanelState(workspaceRoot) {
     }
   };
 
+  const projectName = state.projectName || basename(workspaceRoot);
+  const repoOverview = deriveRepoOverview(workspaceRoot, {
+    projectName,
+    checkedAt: batchCheckedAt,
+    panelFreshness: freshness
+  });
+  const rhythm = normalizeRhythmState(state.rhythm);
+  const resumeRecap = normalizeResumeRecap(state.resumeRecap);
+  const changeInspector = deriveChangeInspector(workspaceRoot, {
+    checkedAt: batchCheckedAt,
+    panelFreshness: freshness
+  });
+
   return {
-    projectName: state.projectName || basename(workspaceRoot),
+    projectName,
     workspaceRoot,
     activePersona: state.activePersona || "vibe-mentor",
     ste100Enabled: state.ste100Enabled !== false,
@@ -3801,9 +5775,12 @@ export function buildFullPanelState(workspaceRoot) {
     recommendedModel,
     availableModels,
     installedVisualPlugins,
-    lastUserPrompt: state.lastUserPrompt || "",
-    lastAssistantMessage: state.lastAssistantMessage || "",
+    lastSessionAt: normalizeIsoTimestamp(state.lastSessionAt),
+    rhythm,
     freshness,
+    repoOverview,
+    changeInspector,
+    resumeRecap,
     currentDebrief,
     plainTextScript: buildPlainTextScript(currentDebrief.explainerScenes || []),
     history: rawHistory,

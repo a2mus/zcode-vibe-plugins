@@ -90,25 +90,90 @@ function runGit(workspaceRoot, args, input) {
 }
 
 /**
- * Validate a caller-supplied workspace-relative path. Returns
- * { rel, abs } (rel uses forward slashes) or null when the path is not a
- * plain path strictly inside the workspace: absolute, drive-letter, UNC,
- * `..` escape, NUL bytes, or a leading dash are all refused.
+ * Validate a caller-supplied workspace-relative path — or, with the opt-in
+ * `{ allowAbsolute: true }` third argument (used by the PostToolUse hook,
+ * whose payloads carry absolute tool_input paths), an absolute path —
+ * against `workspaceRoot`. Returns { rel, abs } (rel uses forward slashes)
+ * or null when the path is not a plain path strictly inside the workspace:
+ * absolute, drive-letter, drive-relative, UNC, `..` escape, NUL bytes, or a
+ * leading dash are all refused. The 2-argument form keeps the Epic 8.1
+ * relative-only contract unchanged.
  */
 // Realpath of each workspace root seen this process. The root's own realpath
 // never changes during a session, and resolving it per call would cost a
 // syscall on every path check.
 const realpathRootCache = new Map();
 
-export function resolveWorkspacePath(workspaceRoot, relPath) {
+/** Cached realpathSync(root); null when the root cannot be resolved. */
+function getCachedRealpathRoot(root) {
+  let realRoot = realpathRootCache.get(root);
+  if (realRoot === undefined) {
+    try {
+      realRoot = realpathSync(root);
+    } catch {
+      realRoot = null;
+    }
+    if (realpathRootCache.size > 64) realpathRootCache.clear();
+    realpathRootCache.set(root, realRoot);
+  }
+  return realRoot;
+}
+
+/**
+ * A resolve()-against-root result is escaping when it is empty (the workspace
+ * root itself), absolute, drive-qualified (cross-drive on Windows —
+ * path.relative() returns an absolute path when the target sits on another
+ * drive), or climbs out with `..`.
+ */
+function isEscapingRel(rel) {
+  return !rel || isAbsolute(rel) || /^[a-zA-Z]:/.test(rel) || /^\.\.(?:[\\/]|$)/.test(rel);
+}
+
+// Windows drive-relative paths ("C:win.ini") resolve against hidden
+// per-drive CWD state on Windows and are foreign strings elsewhere, and
+// UNC / extended-device prefixes ("\\server\share", "//server/share",
+// "\\?\C:\Windows\win.ini") name machines rather than workspace files.
+// Both are refused on every platform before any resolution.
+const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/;
+const UNC_PREFIX_RE = /^(?:\\\\|\/\/)/;
+
+export function resolveWorkspacePath(workspaceRoot, relPath, options = {}) {
+  const allowAbsolute = options?.allowAbsolute === true;
   if (typeof workspaceRoot !== "string" || workspaceRoot === "") return null;
   if (typeof relPath !== "string" || relPath === "" || relPath.includes("\0")) return null;
+  if (DRIVE_RELATIVE_RE.test(relPath) || UNC_PREFIX_RE.test(relPath)) return null;
   if (relPath.startsWith("-")) return null;
-  if (isAbsolute(relPath) || /^[a-zA-Z]:/.test(relPath) || /^[\\/]/.test(relPath)) return null;
   const root = resolve(workspaceRoot);
-  const abs = resolve(root, relPath);
+  const driveQualified = /^[a-zA-Z]:[\\/]/.test(relPath);
+  let abs;
+  if (isAbsolute(relPath) || driveQualified) {
+    if (!allowAbsolute) return null;
+    if (process.platform === "win32") {
+      // A drive-less "/x" or "\x" resolves against the process drive —
+      // hidden cwd state, so refuse instead of trusting it. Drive-qualified
+      // paths proceed to the containment check below.
+      if (!driveQualified) return null;
+    } else if (driveQualified || relPath.startsWith("\\")) {
+      // On POSIX a Windows drive path or backslash path is a foreign string,
+      // never a file inside this workspace; only genuine leading-"/"
+      // absolutes are classified.
+      return null;
+    }
+    abs = resolve(relPath);
+  } else {
+    // Normalize backslashes before resolving so "..\outside.txt" and
+    // "a\..\..\outside.txt" collapse and refuse identically on every platform
+    // while "..foo.txt" and "src\..bar.mjs" stay accepted.
+    abs = resolve(root, relPath.replace(/\\/g, "/"));
+  }
   let rel = relative(root, abs);
-  if (rel === "" || isAbsolute(rel) || /^\.\.(?:[\\/]|$)/.test(rel)) return null;
+  if (allowAbsolute && isEscapingRel(rel)) {
+    // Symlinked workspace roots (macOS /var → /private/var): a realpath-
+    // spelled candidate escapes lexically but lives inside the real root.
+    const realRoot = getCachedRealpathRoot(root);
+    if (realRoot && realRoot !== root) rel = relative(realRoot, abs);
+  }
+  if (isEscapingRel(rel)) return null;
 
   // Symlink-safe containment: a path that stays inside the root lexically
   // may still escape it through symlinks. Resolve the real path and re-check
@@ -118,20 +183,11 @@ export function resolveWorkspacePath(workspaceRoot, relPath) {
   // them missing either way).
   let finalAbs = abs;
   try {
-    let realRoot = realpathRootCache.get(root);
-    if (realRoot === undefined) {
-      try {
-        realRoot = realpathSync(root);
-      } catch {
-        realRoot = null;
-      }
-      if (realpathRootCache.size > 64) realpathRootCache.clear();
-      realpathRootCache.set(root, realRoot);
-    }
+    const realRoot = getCachedRealpathRoot(root);
     const realAbs = realpathSync(abs);
     if (realRoot) {
       const realRel = relative(realRoot, realAbs);
-      if (realRel === "" || isAbsolute(realRel) || /^\.\.(?:[\\/]|$)/.test(realRel)) return null;
+      if (isEscapingRel(realRel)) return null;
       rel = realRel;
     }
     finalAbs = realAbs;
@@ -319,26 +375,22 @@ export function getGitStatus(workspaceRoot, options = {}) {
  * repo with no commits has no diff baseline — staged adds remain
  * visible via `getGitStatus`).
  */
-export function getGitDiff(workspaceRoot, options = {}) {
-  const { baseRef = "HEAD", staged = false } = options;
-  if (typeof baseRef !== "string" || baseRef === "" || baseRef.startsWith("-") || baseRef.includes("\0")) {
-    return null;
-  }
-  const build = (flags) => {
-    const args = ["diff", ...flags];
-    if (staged) args.push("--staged");
-    args.push(baseRef, "--");
-    return args;
-  };
-
-  const numstat = runGitFull(workspaceRoot, build(["--numstat", "-z"]));
-  if (!numstat.ok) return null;
-
-  // -z numstat: "added\tdeleted\tpath\0" or, for renames/copies,
-  // "added\tdeleted\t\0old\0new\0". Report a rename once, as one entry
-  // carrying both the new and the original path.
+/**
+ * Parse `git diff --numstat -z` stdout into the structured file list used by
+ * `getGitDiff`. `-` line counts (binary files) map to 0.
+ *
+ * -z numstat: "added\tdeleted\tpath\0" or, for renames/copies,
+ * "added\tdeleted\t\0old\0new\0". Report a rename once, as one entry
+ * carrying both the new and the original path. Empty, misaligned, or
+ * truncated records are skipped.
+ *
+ * @param {string} raw
+ * @returns {Array<{ added: number, deleted: number, path: string, origPath?: string }>}
+ */
+export function parseNumstatZ(raw) {
   const files = [];
-  const chunks = numstat.stdout.split("\0");
+  if (typeof raw !== "string" || raw === "") return files;
+  const chunks = raw.split("\0");
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
     if (!chunk) continue;
@@ -359,9 +411,421 @@ export function getGitDiff(workspaceRoot, options = {}) {
     if (!origPath || !newPath) continue;
     files.push({ added, deleted, path: newPath, origPath });
   }
+  return files;
+}
+
+export function getGitDiff(workspaceRoot, options = {}) {
+  const { baseRef = "HEAD", staged = false } = options;
+  if (typeof baseRef !== "string" || baseRef === "" || baseRef.startsWith("-") || baseRef.includes("\0")) {
+    return null;
+  }
+  const build = (flags) => {
+    const args = ["diff", ...flags];
+    if (staged) args.push("--staged");
+    args.push(baseRef, "--");
+    return args;
+  };
+
+  const numstat = runGitFull(workspaceRoot, build(["--numstat", "-z"]));
+  if (!numstat.ok) return null;
+  const files = parseNumstatZ(numstat.stdout);
 
   const raw = runGitFull(workspaceRoot, build(["--raw", "-z"]));
   return { files, raw: raw.ok ? raw.stdout : "" };
+}
+
+// ---------------------------------------------------------------------------
+// Unified patch parsing & hunk extraction (Story 14.1)
+// ---------------------------------------------------------------------------
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+
+const DEFAULT_MAX_HUNKS_PER_FILE = 6;
+const MAX_HUNKS_PER_FILE_CEILING = 20;
+const DEFAULT_MAX_LINES_PER_HUNK = 24;
+const MAX_LINES_PER_HUNK_CEILING = 60;
+
+function normalizePatchCap(value, defaultValue, ceiling) {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+    return Math.min(value, ceiling);
+  }
+  return defaultValue;
+}
+
+/** Clamp `--unified=<n>` to the 0..5 range the patch helpers expose. */
+function normalizeUnified(value) {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n < 0) return 3;
+  return Math.min(5, n);
+}
+
+/**
+ * Unquote a git C-quoted path. `core.quotepath=off` keeps non-ASCII and
+ * spaces literal, but paths containing a quote or control characters are
+ * still emitted wrapped in double quotes with backslash escapes.
+ */
+function unquoteGitPath(value) {
+  const p = String(value || "");
+  if (p.length >= 2 && p.startsWith('"') && p.endsWith('"')) {
+    let out = "";
+    for (let i = 1; i < p.length - 1; i++) {
+      const ch = p[i];
+      if (ch === "\\" && i + 1 < p.length - 1) {
+        i += 1;
+        const esc = p[i];
+        if (esc === "n") out += "\n";
+        else if (esc === "t") out += "\t";
+        else if (esc === "r") out += "\r";
+        else out += esc;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+  return p;
+}
+
+/** Strip the `a/` / `b/` diff-side prefix; `/dev/null` maps to null. */
+function stripDiffPathPrefix(value) {
+  const p = String(value || "");
+  if (!p || p === "/dev/null") return null;
+  if (p.startsWith("a/") || p.startsWith("b/")) return p.slice(2);
+  return p;
+}
+
+/**
+ * Parse a `git diff`/`git show --patch` unified patch (raw string, no
+ * subprocess) into per-file structures. Pure: never touches disk, git,
+ * stdin, stdout, or process state.
+ *
+ * Handles `new file mode`/`deleted file mode`/`rename|copy from|to` headers
+ * (paths stay literal under `core.quotepath=off`), `Binary files`/`GIT binary
+ * patch` markers (no hunks), `\ No newline at end of file` markers (metadata,
+ * never a diff line), and paths with spaces. Each hunk carries 1-based
+ * `oldLine`/`newLine` numbers computed from its `@@` header, and `anchor` —
+ * the first added line's new-file position, falling back to the first context
+ * line, then the hunk's `newStart` (a raw line number; callers verify it
+ * against disk before exposing it as a proof anchor).
+ *
+ * Options: `maxHunksPerFile` (default 6, ceiling 20) and `maxLinesPerHunk`
+ * (default 24, ceiling 60). Dropped hunks set `hunksTruncated` on the file;
+ * lines past the cap set `truncated` on the hunk. Unknown header/body lines
+ * are skipped without aborting the parse. A non-string or empty patch yields
+ * `{ files: [] }`.
+ *
+ * @param {string} rawPatch
+ * @param {{ maxHunksPerFile?: number, maxLinesPerHunk?: number }} [options]
+ * @returns {{ files: Array<{ filePath: string|null, origPath: string|null, status: string, isBinary: boolean, hunks: Array<object>, hunksTotal: number, hunksTruncated: boolean }> }}
+ */
+export function parseUnifiedDiff(rawPatch, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const maxHunksPerFile = normalizePatchCap(opts.maxHunksPerFile, DEFAULT_MAX_HUNKS_PER_FILE, MAX_HUNKS_PER_FILE_CEILING);
+  const maxLinesPerHunk = normalizePatchCap(opts.maxLinesPerHunk, DEFAULT_MAX_LINES_PER_HUNK, MAX_LINES_PER_HUNK_CEILING);
+  const files = [];
+  if (typeof rawPatch !== "string" || rawPatch === "") return { files };
+
+  const lines = rawPatch.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+
+  let current = null;
+  let pendingOld = null;
+  let pendingNew = null;
+  let gitOldPath = null;
+  let gitNewPath = null;
+  let hunk = null;
+  let nextOld = 0;
+  let nextNew = 0;
+  let hunkRemaining = 0;
+  let hunksSeen = 0;
+  let skipBody = false;
+
+  const finalizeFile = () => {
+    if (!current) return;
+    if (current.filePath === null) {
+      current.filePath = pendingNew || pendingOld || gitNewPath || gitOldPath;
+    }
+    if (current.origPath === null && pendingOld && pendingOld !== current.filePath) {
+      current.origPath = pendingOld;
+    }
+    if (
+      current.origPath === null &&
+      gitOldPath &&
+      gitOldPath !== current.filePath &&
+      (current.status === "renamed" || current.status === "copied")
+    ) {
+      current.origPath = gitOldPath;
+    }
+    current.hunksTotal = hunksSeen;
+    files.push(current);
+  };
+
+  const pushHunkLine = (line) => {
+    if (hunk.lines.length >= maxLinesPerHunk) {
+      hunk.truncated = true;
+      skipBody = true;
+      return;
+    }
+    const marker = line[0];
+    if (marker === "+") {
+      hunk.lines.push({ type: "add", text: line.slice(1), oldLine: null, newLine: nextNew++ });
+    } else if (marker === "-") {
+      hunk.lines.push({ type: "del", text: line.slice(1), oldLine: nextOld++, newLine: null });
+    } else {
+      hunk.lines.push({ type: "context", text: marker === " " ? line.slice(1) : line, oldLine: nextOld++, newLine: nextNew++ });
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    if (line.startsWith("diff --git ")) {
+      finalizeFile();
+      current = {
+        filePath: null,
+        origPath: null,
+        status: "modified",
+        isBinary: false,
+        hunks: [],
+        hunksTotal: 0,
+        hunksTruncated: false
+      };
+      pendingOld = null;
+      pendingNew = null;
+      gitOldPath = null;
+      gitNewPath = null;
+      hunk = null;
+      hunkRemaining = 0;
+      hunksSeen = 0;
+      skipBody = false;
+      // `diff --git a/<old> b/<new>`: split on the first " b/" separator so
+      // spaces inside quotepath-off paths survive. These are the only path
+      // source for binary entries, which carry no ---/+++ header lines.
+      const rest = line.slice("diff --git ".length);
+      const sep = rest.indexOf(" b/");
+      if (sep !== -1) {
+        gitOldPath = stripDiffPathPrefix(unquoteGitPath(rest.slice(0, sep)));
+        gitNewPath = stripDiffPathPrefix(unquoteGitPath(rest.slice(sep + 3)));
+        current.filePath = gitNewPath || gitOldPath;
+      }
+      continue;
+    }
+
+    // "\ No newline at end of file" is metadata, never a diff line; it can
+    // appear both inside a hunk body and right after its last counted line.
+    if (line.startsWith("\\ ")) continue;
+
+    if (!current) continue;
+
+    if (line.startsWith("@@ ")) {
+      const m = line.match(HUNK_HEADER_RE);
+      if (!m) {
+        skipBody = false;
+        continue;
+      }
+      hunksSeen += 1;
+      if (current.filePath === null) {
+        current.filePath = pendingNew || pendingOld || gitNewPath || gitOldPath;
+      }
+      if (current.origPath === null && pendingOld && pendingOld !== current.filePath) {
+        current.origPath = pendingOld;
+      }
+      const oldCount = m[2] === undefined ? 1 : parseInt(m[2], 10);
+      const newCount = m[4] === undefined ? 1 : parseInt(m[4], 10);
+      hunkRemaining = oldCount + newCount;
+      nextOld = parseInt(m[1], 10);
+      nextNew = parseInt(m[3], 10);
+      if (current.hunks.length >= maxHunksPerFile) {
+        current.hunksTruncated = true;
+        hunk = null;
+        skipBody = true;
+        continue;
+      }
+      skipBody = false;
+      hunk = {
+        header: line.trim(),
+        contextSymbol: (m[5] || "").trim(),
+        oldStart: parseInt(m[1], 10),
+        oldCount,
+        newStart: parseInt(m[3], 10),
+        newCount,
+        anchor: null,
+        lines: [],
+        truncated: false
+      };
+      current.hunks.push(hunk);
+      continue;
+    }
+
+    if (hunkRemaining > 0) {
+      const marker = line[0];
+      const isBodyLine = marker === "+" || marker === "-" || marker === " " || line === "";
+      if (isBodyLine) {
+        hunkRemaining -= 1;
+        if (!skipBody && hunk) pushHunkLine(line);
+        continue;
+      }
+      // Not a body line although the header promised more: stop treating the
+      // stream as hunk body and let the header branch classify this line.
+      hunkRemaining = 0;
+    }
+
+    if (line.startsWith("--- ")) {
+      pendingOld = stripDiffPathPrefix(unquoteGitPath(line.slice(4)));
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      pendingNew = stripDiffPathPrefix(unquoteGitPath(line.slice(4)));
+      continue;
+    }
+    if (line.startsWith("rename from ")) {
+      current.origPath = unquoteGitPath(line.slice("rename from ".length));
+      current.status = "renamed";
+      continue;
+    }
+    if (line.startsWith("rename to ")) {
+      current.filePath = unquoteGitPath(line.slice("rename to ".length));
+      current.status = "renamed";
+      continue;
+    }
+    if (line.startsWith("copy from ")) {
+      current.origPath = unquoteGitPath(line.slice("copy from ".length));
+      current.status = "copied";
+      continue;
+    }
+    if (line.startsWith("copy to ")) {
+      current.filePath = unquoteGitPath(line.slice("copy to ".length));
+      current.status = "copied";
+      continue;
+    }
+    if (line.startsWith("new file mode")) {
+      current.status = "added";
+      continue;
+    }
+    if (line.startsWith("deleted file mode")) {
+      current.status = "deleted";
+      continue;
+    }
+    if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
+      current.isBinary = true;
+      continue;
+    }
+    // old mode / new mode / similarity index / dissimilarity index / index
+    // lines carry no path or hunk data this parser needs: skipped.
+  }
+  finalizeFile();
+
+  for (const file of files) {
+    for (const h of file.hunks) {
+      const firstAdd = h.lines.find((l) => l.type === "add");
+      const firstCtx = h.lines.find((l) => l.type === "context");
+      // Del-only hunks on a deleted file have newStart 0: no new-file line
+      // exists, so the anchor is null rather than an invalid line 0.
+      h.anchor = firstAdd ? firstAdd.newLine : firstCtx ? firstCtx.newLine : h.newStart >= 1 ? h.newStart : null;
+    }
+  }
+  return { files };
+}
+
+/**
+ * Fetch the unified patch for a workspace change and return parsed per-file
+ * hunks with numstat counts. Read-only and shell-free: git runs through
+ * `runGitFull` argument vectors scoped to `workspaceRoot` with
+ * `-c core.quotepath=off` (literal UTF-8 paths), `--no-color`,
+ * `--no-ext-diff`, `-M` (rename detection), and `--unified=<0..5>` (default 3).
+ *
+ * Modes:
+ * - `"working-tree"` (default): `git diff [--staged] <baseRef> --` — tracked
+ *   changes against `baseRef` (default "HEAD"); untracked files never appear
+ *   (callers synthesize their hunks from disk).
+ * - `"commit"`: `git show --format= --patch --root <commitRef>` plus
+ *   `--numstat -z --root` so the initial commit still yields its full patch.
+ *
+ * Option-injection guard: a `baseRef`/`commitRef` that is empty, not a
+ * string, starts with `-` (so option-like values such as `--output=<file>`
+ * can never reach git), or contains NUL returns null before any spawn and
+ * creates no file. `maxHunksPerFile` (default 6, ceiling 20) and
+ * `maxLinesPerHunk` (default 24, ceiling 60) pass through to
+ * `parseUnifiedDiff`; each hunk's `anchor` is the raw new-file line number —
+ * callers must verify it against disk before exposing it as a proof anchor.
+ *
+ * Returns null when git fails (non-repository, unborn HEAD, unresolvable
+ * ref) or the patch call errors.
+ *
+ * @param {string} workspaceRoot
+ * @param {{ mode?: "working-tree"|"commit", baseRef?: string, commitRef?: string, staged?: boolean, unified?: number, maxHunksPerFile?: number, maxLinesPerHunk?: number }} [options]
+ * @returns {{ mode: "working-tree"|"commit", files: Array<{ filePath: string|null, origPath: string|null, status: string, isBinary: boolean, added: number, deleted: number, hunks: Array<object>, hunksTotal: number, hunksTruncated: boolean }> }|null}
+ */
+export function getGitPatchHunks(workspaceRoot, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const mode = opts.mode === "commit" ? "commit" : "working-tree";
+  const { baseRef = "HEAD", commitRef, staged = false } = opts;
+  if (mode === "commit") {
+    if (
+      typeof commitRef !== "string" ||
+      commitRef === "" ||
+      commitRef.startsWith("-") ||
+      commitRef.includes("\0")
+    ) {
+      return null;
+    }
+  } else if (
+    typeof baseRef !== "string" ||
+    baseRef === "" ||
+    baseRef.startsWith("-") ||
+    baseRef.includes("\0")
+  ) {
+    return null;
+  }
+
+  const unified = normalizeUnified(opts.unified);
+  const patchOptions = {
+    maxHunksPerFile: opts.maxHunksPerFile,
+    maxLinesPerHunk: opts.maxLinesPerHunk
+  };
+  const shared = ["-c", "core.quotepath=off"];
+  let patchArgs;
+  let numstatArgs;
+  if (mode === "commit") {
+    patchArgs = [
+      ...shared,
+      "show",
+      "--format=",
+      "--patch",
+      "--no-color",
+      "--no-ext-diff",
+      "-M",
+      `--unified=${unified}`,
+      "--root",
+      commitRef
+    ];
+    numstatArgs = [...shared, "show", "--format=", "--numstat", "-z", "--root", commitRef];
+  } else {
+    patchArgs = [...shared, "diff", "--no-color", "--no-ext-diff", "-M", `--unified=${unified}`];
+    numstatArgs = [...shared, "diff", "--numstat", "-z", "-M"];
+    if (staged) {
+      patchArgs.push("--staged");
+      numstatArgs.push("--staged");
+    }
+    patchArgs.push(baseRef, "--");
+    numstatArgs.push(baseRef, "--");
+  }
+
+  const patchRes = runGitFull(workspaceRoot, patchArgs);
+  if (!patchRes.ok) return null;
+  const parsed = parseUnifiedDiff(patchRes.stdout, patchOptions);
+
+  const numstatRes = runGitFull(workspaceRoot, numstatArgs);
+  if (!numstatRes.ok) return null;
+  const byPath = new Map();
+  for (const entry of parseNumstatZ(numstatRes.stdout)) {
+    byPath.set(entry.path, entry);
+  }
+
+  const files = parsed.files.map((file) => {
+    const stat = file.filePath !== null ? byPath.get(file.filePath) : undefined;
+    return { ...file, added: stat ? stat.added : 0, deleted: stat ? stat.deleted : 0 };
+  });
+  return { mode, files };
 }
 
 // ---------------------------------------------------------------------------

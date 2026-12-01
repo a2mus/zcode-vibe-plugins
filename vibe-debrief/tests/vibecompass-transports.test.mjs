@@ -1,27 +1,34 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { savePersistedState } from "../scripts/debrief-engine.mjs";
+import { savePersistedState, withFreshnessLock } from "../scripts/debrief-engine.mjs";
 import {
   checkImmuneTolerance,
   classifyEdit,
   hashStructuralPair,
   loadAtlasState,
   loadIndexCache,
+  populateIndexCache,
+  recordImmuneTolerance,
+  saveAtlasState,
   saveIndexCache
 } from "../scripts/anti-rot-engine.mjs";
 import { getFileBlobSha } from "../scripts/live-repo-engine.mjs";
 import {
   buildDebriefFixture,
   createTempFixture,
+  createTempGitWorkspace,
+  createTempHome,
+  REPO_ROOT,
   readJsonFile,
   runHookRunner,
   runMcpServer,
-  splitLines
+  splitLines,
+  withEnv
 } from "./helpers.mjs";
 
 // ---------------------------------------------------------------------------
@@ -103,13 +110,63 @@ function assertToolError(toolResult, label, messagePattern) {
 
 function createVibeFixture(options = {}) {
   const fixture = createTempFixture(options);
-  // anti-rot-engine cannot create .zcode itself on Windows (ensureDir splits
-  // on "/"), so state-writing cases pre-create it. See the ratify TODO below.
   mkdirSync(join(fixture.workspace.root, ".zcode"), { recursive: true });
   fixture.indexPath = indexPath(fixture.workspace.root);
   fixture.atlasPath = atlasPath(fixture.workspace.root);
   fixture.tolerancePath = tolerancePath(fixture.workspace.root);
   return fixture;
+}
+
+/**
+ * Create a disposable git repository workspace without pre-creating `.zcode/`,
+ * so stdio tests prove mutating tool calls create `.zcode/` on demand.
+ */
+function createVibeGitFixture({ workspace: workspaceOptions = {}, home: homeOptions = {} } = {}) {
+  const workspace = createTempGitWorkspace({ prefix: "vibe-debrief-vc-git-", ...workspaceOptions });
+  const home = createTempHome(homeOptions);
+  return {
+    workspace,
+    home,
+    indexPath: indexPath(workspace.root),
+    atlasPath: atlasPath(workspace.root),
+    tolerancePath: tolerancePath(workspace.root),
+    cleanup() {
+      workspace.cleanup();
+      home.cleanup();
+    }
+  };
+}
+
+function snapshotStateFiles(root) {
+  const paths = {
+    atlas: atlasPath(root),
+    tolerance: tolerancePath(root),
+    index: indexPath(root),
+    agents: join(root, "AGENTS.md")
+  };
+  const snap = {};
+  for (const [key, filePath] of Object.entries(paths)) {
+    snap[key] = existsSync(filePath) ? readFileSync(filePath) : null;
+  }
+  return { paths, snap };
+}
+
+function assertStateFilesByteIdentical(root, snapshot, label) {
+  for (const [key, filePath] of Object.entries(snapshot.paths)) {
+    const before = snapshot.snap[key];
+    const after = existsSync(filePath) ? readFileSync(filePath) : null;
+    if (before === null) {
+      assert.equal(after, null, `${label}: ${key} must remain absent`);
+    } else {
+      assert.notEqual(after, null, `${label}: ${key} must remain present`);
+      assert.equal(Buffer.compare(after, before), 0, `${label}: ${key} must remain byte-identical`);
+    }
+  }
+  const zcodeDir = join(root, ".zcode");
+  if (existsSync(zcodeDir)) {
+    const strays = readdirSync(zcodeDir).filter((name) => name.endsWith(".tmp") || name.includes(".corrupt"));
+    assert.deepEqual(strays, [], `${label}: zero .tmp or .corrupt strays may remain`);
+  }
 }
 
 /** Seed the volatile index cache the tools read (import graph, blob map). */
@@ -296,61 +353,97 @@ describe("vibe_debrief_atlas_scan over stdio", () => {
     }
   });
 
-  it("TODO: ignores non-string filePaths entries instead of failing the whole scan", {
-    // Array.isArray is the only check, so [42] reaches
-    // computeBlastRadius -> filePath.split and throws. The schema already
-    // declares items:{type:"string"}; the server never enforces it.
-    // Review finding: "atlas_scan does not validate filePaths elements or
-    // `scope`" (scripts/mcp-server.mjs:1205-1226,
-    // scripts/anti-rot-engine.mjs:145-176). Reproduced over stdio: the call
-    // returned isError with text "filePath.split is not a function".
-  }, async () => {
-    const fixture = createVibeFixture();
+  it("ignores non-string filePaths entries and rejects all-uncontained filePaths", async () => {
+    // scripts/mcp-server.mjs:1240-1244 drops non-string filePaths entries and
+    // rejects calls where all supplied string paths escape the workspace.
+    const fixture = createTempFixture();
     const { workspace, home, cleanup } = fixture;
     try {
       workspace.write("lib/util.js", "export const u = 1;\n");
       const { results } = await callTools(workspace, home, [
-        { name: "vibe_debrief_atlas_scan", args: { filePaths: ["lib/util.js", 42, null, {}] } }
+        { name: "vibe_debrief_atlas_scan", args: { filePaths: ["lib/util.js", 42, null, {}] } },
+        { name: "vibe_debrief_atlas_scan", args: { filePaths: [123, null, "../x", "C:\\abs"] } },
+        { name: "vibe_debrief_atlas_scan", args: { filePaths: [123, null] } }
       ]);
-      const tool = results.get(0);
-      assert.equal(tool.isError, undefined, JSON.stringify(tool));
-      assert.ok(tool.structuredContent.atlas.hotRing.files.includes("lib/util.js"));
+      const mixed = results.get(0);
+      assert.equal(mixed.isError, undefined, JSON.stringify(mixed));
+      assert.ok(mixed.structuredContent.atlas.hotRing.files.includes("lib/util.js"));
+
+      assertToolError(results.get(1), "all-uncontained filePaths", /inside the workspace/i);
+      assert.equal(existsSync(atlasPath(workspace.root)), false, "rejected scan must not create atlas");
+      assert.equal(existsSync(indexPath(workspace.root)), false, "rejected scan must not create index");
+      assert.equal(existsSync(tolerancePath(workspace.root)), false, "rejected scan must not create tolerance");
+
+      const nonStringsOnly = results.get(2);
+      assert.equal(nonStringsOnly.isError, undefined, JSON.stringify(nonStringsOnly));
+      assert.deepEqual(nonStringsOnly.structuredContent.atlas.hotRing, { files: [], scope: "1-hop" });
     } finally {
       cleanup();
     }
   });
 
-  it("TODO: enforces the declared scope enum and applies scope to the scan", {
-    // `scope` is only interpolated into the header text and never reaches
-    // buildHotRing, and any string is accepted.
-    // Review finding: "`scope` is not enforced against its enum and is only
-    // echoed into the output text, so it has no effect on the scan"
-    // (scripts/mcp-server.mjs:1207, :1239). Reproduced over stdio: scope
-    // "nonsense" returned a successful scan headed "(nonsense scope)".
-  }, async () => {
+  it("enforces the declared scope enum and applies scope to the scan", async () => {
+    // scripts/mcp-server.mjs:1235-1238 validates scope against touched/1-hop/full
+    // and passes it into buildHotRing.
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
     try {
       workspace.write("lib/util.js", "export const u = 1;\n");
       seedIndex(workspace.root, {
         importGraph: { "src/app.js": ["lib/util.js"] },
-        blobShaMap: { "lib/util.js": "s1", "src/app.js": "s2" }
+        blobShaMap: { "lib/util.js": "s1", "src/app.js": "s2", "docs/guide.md": "s3" }
       });
       const { results } = await callTools(workspace, home, [
         { name: "vibe_debrief_atlas_scan", args: { filePaths: ["lib/util.js"], scope: "touched" } },
         { name: "vibe_debrief_atlas_scan", args: { filePaths: ["lib/util.js"], scope: "1-hop" } },
-        { name: "vibe_debrief_atlas_scan", args: { scope: "definitely-not-a-scope" } }
+        { name: "vibe_debrief_atlas_scan", args: { filePaths: ["lib/util.js"], scope: "full" } },
+        { name: "vibe_debrief_atlas_scan", args: { scope: "bogus" } }
       ]);
-      assert.deepEqual(
-        results.get(0).structuredContent.atlas.hotRing.files,
-        ["lib/util.js"],
-        "scope=touched must not pull in importers"
-      );
-      assert.ok(
-        results.get(1).structuredContent.atlas.hotRing.files.includes("src/app.js"),
-        "scope=1-hop must pull in importers"
-      );
-      assertToolError(results.get(2), "out-of-enum scope", /scope/i);
+      const touchedFiles = results.get(0).structuredContent.atlas.hotRing.files;
+      const oneHopFiles = results.get(1).structuredContent.atlas.hotRing.files;
+      const fullFiles = results.get(2).structuredContent.atlas.hotRing.files;
+
+      assert.deepEqual(touchedFiles, ["lib/util.js"], "scope=touched must not pull in importers");
+      assert.ok(oneHopFiles.includes("src/app.js"), "scope=1-hop must pull in importers");
+      assert.ok(fullFiles.includes("src/app.js"), "scope=full must include importers");
+      assert.ok(fullFiles.includes("docs/guide.md"), "scope=full must include remaining indexed files");
+      assert.notDeepEqual(fullFiles, touchedFiles, "scope=full must visibly differ from scope=touched");
+      assertToolError(results.get(3), "out-of-enum scope", /scope/i);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("reports freshStatus.stale === false for an untouched lit file after the 9.1 contract fix", { skip: needsGit }, async () => {
+    // scripts/mcp-server.mjs:1272 passes extractLitBlobShas(atlasState.litFiles)
+    // to detectFileChanges so untouched lit files report stale: false.
+    const fixture = createVibeFixture();
+    const { workspace, home, cleanup } = fixture;
+    try {
+      workspace.write("src/stable.js", "export const stable = true;\n");
+      const blobSha = getFileBlobSha(workspace.root, "src/stable.js");
+      assert.match(blobSha, HEX_SHA, "the test needs a hashable file");
+
+      const atlasState = loadAtlasState(workspace.root);
+      atlasState.litFiles["src/stable.js"] = {
+        blobSha,
+        litAtMs: Date.now(),
+        inspectedSymbols: [],
+        aiChurnSinceLit: 0
+      };
+      saveAtlasState(workspace.root, atlasState);
+
+      const { results } = await callTools(workspace, home, [
+        { name: "vibe_debrief_atlas_scan", args: { filePaths: ["src/stable.js"] } }
+      ]);
+      const tool = results.get(0);
+      assert.equal(tool.isError, undefined, JSON.stringify(tool));
+      assert.deepEqual(tool.structuredContent.atlas.freshStatus, {
+        changed: [],
+        unchanged: ["src/stable.js"],
+        stale: false
+      });
+      assert.match(tool.content[0].text, /All fresh/);
     } finally {
       cleanup();
     }
@@ -429,11 +522,8 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
       const tool = results.get(0);
       assert.equal(tool.isError, undefined, JSON.stringify(tool));
       const state = tool.structuredContent;
-      // The snapshot fields buildFullPanelState returns (persona, debrief,
-      // history, lessons) are not mutated by guardrail actions, so building it
-      // before the action cannot serve stale panel data. This is the
-      // "panelState built before the action" review item, verified here:
-      // the snapshot is current and the action details come from the run.
+      // buildFullPanelState runs AFTER the guardrail action completes so the
+      // returned snapshot reflects any post-action state (including freshness).
       assert.equal(state.activePersona, "visual-mapper");
       assert.equal(state.currentDebrief.id, "fixture-debrief");
       assert.equal(state.guardrailAction.action, "clear-fog");
@@ -573,61 +663,71 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     }
   });
 
-  it("TODO: returns a real blob SHA when ratifying a path that contains a space", {
-    // args.filePath flows into getFileBlobSha -> runGit, which joins argv into
-    // one unquoted shell string, so "sp ace.js" is split, git fails and the
-    // handler still reports success with blobSha: null.
-    // Review finding: "getFileBlobSha passes the caller-supplied filePath into
-    // runGit, which joins args into one shell string"
-    // (scripts/mcp-server.mjs:1262-1267, scripts/live-repo-engine.mjs:35-48).
-    // Reproduced over stdio: ratify "sp ace.js" ->
-    // {blobSha:null,status:"ratified"}.
-  }, async () => {
-    const fixture = createVibeFixture();
-    const { workspace, home, cleanup } = fixture;
+  it("returns a real blob SHA when ratifying or clearing fog on paths with spaces", { skip: needsGit }, async () => {
+    const { workspace, home, cleanup } = createVibeGitFixture({
+      workspace: {
+        files: {
+          "sp ace.txt": "spaced text fixture\n",
+          "sp ace.js": "export const spaced = 1;\n",
+          "dir with space/nested file.txt": "nested spaced fixture\n"
+        }
+      }
+    });
     try {
-      workspace.write("sp ace.js", "export const spaced = 1;\n");
+      assert.equal(existsSync(join(workspace.root, ".zcode")), false, ".zcode must not be pre-created");
+      const spacedPaths = ["sp ace.txt", "sp ace.js", "dir with space/nested file.txt"];
+      const expectedShas = new Map(spacedPaths.map((rel) => [rel, getFileBlobSha(workspace.root, rel)]));
+      for (const [rel, sha] of expectedShas) {
+        assert.match(sha, HEX_SHA, `expected a real hex SHA for ${rel}`);
+      }
+
       const { results } = await callTools(workspace, home, [
-        { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "sp ace.js" } }
+        { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "sp ace.txt" } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "sp ace.js" } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "clear-fog", filePath: "dir with space/nested file.txt" } },
+        { name: "vibe_debrief_atlas_scan", args: { filePaths: spacedPaths } }
       ]);
-      const details = results.get(0).structuredContent.guardrailAction;
-      assert.match(details.blobSha, HEX_SHA, "a spaced filename must still be grounded");
-      assert.equal(readJsonFile(atlasPath(workspace.root)).litFiles["sp ace.js"].blobSha, details.blobSha);
+
+      for (let i = 0; i < 3; i++) {
+        const res = results.get(i);
+        assert.equal(res.isError, undefined, JSON.stringify(res));
+        const details = res.structuredContent.guardrailAction;
+        assert.equal(details.blobSha, expectedShas.get(spacedPaths[i]));
+        assert.match(details.blobSha, HEX_SHA);
+      }
+
+      const atlas = readJsonFile(atlasPath(workspace.root));
+      for (const rel of spacedPaths) {
+        assert.equal(atlas.litFiles[rel].blobSha, expectedShas.get(rel), `on-disk litFiles SHA for ${rel}`);
+        assert.equal(atlas.provenanceLedger[rel], "human-decided");
+      }
+
+      const scan = results.get(3).structuredContent.atlas;
+      assert.deepEqual([...scan.litFogged.lit].sort(), [...spacedPaths].sort());
+      assert.equal(scan.freshStatus.stale, false);
+      assert.deepEqual([...scan.freshStatus.unchanged].sort(), [...spacedPaths].sort());
     } finally {
       cleanup();
     }
   });
 
-  it("TODO: refuses to ratify a nonexistent path instead of storing a null anchor", {
-    // autoClearFog stores blobSha null, and computeLitVsFogged then compares
-    // null === null for a deleted file, so it reads as Lit forever.
-    // Review finding: "MCP guardrail/atlas inputs reach the engine without path
-    // validation" (scripts/mcp-server.mjs:1262-1267,
-    // scripts/anti-rot-engine.mjs:641-660, :683-693). Reproduced over stdio:
-    // ratify "no/such/file.js" -> {blobSha:null,status:"ratified"}.
-  }, async () => {
+  it("refuses to ratify or clear-fog a nonexistent path instead of storing a null anchor", async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
     try {
       const { results } = await callTools(workspace, home, [
-        { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "no/such/file.js" } }
+        { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "no/such/file.js" } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "clear-fog", filePath: "no/such/file.js" } }
       ]);
       assertToolError(results.get(0), "ratify a missing file", /not found|does not exist|unhashable/i);
-      assert.equal(existsSync(atlasPath(workspace.root)), false, "a rejected ratify must not write the atlas");
+      assertToolError(results.get(1), "clear-fog a missing file", /not found|does not exist|unhashable/i);
+      assert.equal(existsSync(atlasPath(workspace.root)), false, "a rejected ratify/clear-fog must not write the atlas");
     } finally {
       cleanup();
     }
   });
 
-  it("TODO: refuses a filePath that escapes the workspace root", {
-    // resolve(workspaceRoot, relPath) accepts absolute, drive-letter and `..`
-    // paths with no containment check on this handler path.
-    // Review finding: "`filePath, twinFileA/B, filePaths, and
-    // guardrailRule.anchorPath get no containment or type validation"
-    // (scripts/mcp-server.mjs:1257-1290, scripts/live-repo-engine.mjs:185-190).
-    // Reproduced over stdio: ratify "../outside-file.js" returned the outside
-    // file's blob SHA and stored it under the raw `..` key.
-  }, async () => {
+  it("refuses a filePath that escapes the workspace root", async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
     const outside = join(workspace.root, "..", "vibe-debrief-outside-target.js");
@@ -635,27 +735,22 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
       writeFileSync(outside, "export const outside = 1;\n", "utf8");
       const { results } = await callTools(workspace, home, [
         { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "../vibe-debrief-outside-target.js" } },
-        { name: "vibe_debrief_guardrail_action", args: { action: "clear-fog", filePath: outside } }
+        { name: "vibe_debrief_guardrail_action", args: { action: "clear-fog", filePath: outside } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "." } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: 123 } }
       ]);
       assertToolError(results.get(0), "ratify outside with ..", /outside|containment|escapes/i);
       assertToolError(results.get(1), "clear-fog with an absolute path", /outside|containment|escapes/i);
-      const atlas = existsSync(atlasPath(workspace.root)) ? readJsonFile(atlasPath(workspace.root)) : { litFiles: {} };
-      assert.deepEqual(Object.keys(atlas.litFiles), [], "no escaped path may be stored as Lit");
+      assertToolError(results.get(2), "ratify workspace root self", /outside|containment|escapes/i);
+      assertToolError(results.get(3), "ratify non-string filePath", /filePath required/i);
+      assert.equal(existsSync(atlasPath(workspace.root)), false, "rejected calls must not write the atlas");
     } finally {
       rmSync(outside, { force: true });
       cleanup();
     }
   });
 
-  it("TODO: normalizes Windows separators so one file has one Lit entry", {
-    // litFiles/provenanceLedger keys are the caller's raw string, while the
-    // index and the hook path store forward-slash keys.
-    // Review finding: "Paths are used as raw keys with no normalization ... A
-    // backslash path (src\\a.js) ... silently yields empty rings, zero fan-in
-    // and duplicate fog entries" (scripts/mcp-server.mjs:1257-1290,
-    // scripts/anti-rot-engine.mjs:683-690). Reproduced over stdio: ratifying
-    // "src\\lib\\util.js" added a fourth litFiles key next to "src/lib/util.js".
-  }, async () => {
+  it("normalizes Windows separators so one file has one Lit entry", { skip: needsGit }, async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
     try {
@@ -667,35 +762,73 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
         { name: "vibe_debrief_guardrail_action", args: { action: "clear-fog", filePath: windows } }
       ]);
       assert.equal(results.get(1).isError, undefined, JSON.stringify(results.get(1)));
-      const litKeys = Object.keys(readJsonFile(atlasPath(workspace.root)).litFiles);
+      const atlas = readJsonFile(atlasPath(workspace.root));
+      const litKeys = Object.keys(atlas.litFiles);
       assert.deepEqual(litKeys, [posix], `one file must have one lit key, got ${JSON.stringify(litKeys)}`);
+      assert.match(atlas.litFiles[posix].blobSha, HEX_SHA);
     } finally {
       cleanup();
     }
   });
 
-  it("TODO: validates a guardrail rule before storing it", {
-    // The handler forwards args.guardrailRule unchecked, and saveGuardrailRule
-    // deduplicates on anchorPath/anchorSymbol, so `{}` twice matches on
-    // undefined === undefined. A stored rule without an anchor then makes
-    // checkGuardrailAnchors throw inside the next atlas_scan.
-    // Review finding: "save-guardrail accepts an unvalidated guardrailRule
-    // object" (scripts/mcp-server.mjs:1278-1282,
-    // scripts/anti-rot-engine.mjs:742-757). Reproduced over stdio: after
-    // saving `{}`, atlas_scan returned isError with
-    // 'The "paths[1]" argument must be of type string. Received undefined'.
-  }, async () => {
+  it("validates a guardrail rule before storing it and dedupes canonical anchors", async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
     try {
       const { results } = await callTools(workspace, home, [
         { name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: {} } },
-        { name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: {} } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: null } },
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: { action: "save-guardrail", guardrailRule: { anchorPath: "lib/util.js", rule: "Missing symbol" } }
+        },
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: { action: "save-guardrail", guardrailRule: { anchorPath: "lib/util.js", anchorSymbol: "fn", rule: "   " } }
+        },
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: { action: "save-guardrail", guardrailRule: { anchorPath: "../outside.js", anchorSymbol: "fn", rule: "Escape" } }
+        },
+        { name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail" } },
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: { action: "save-guardrail", twinFileA: "../outside.js", twinFileB: "lib/util.js" }
+        },
         { name: "vibe_debrief_atlas_scan", args: {} }
       ]);
-      assertToolError(results.get(0), "rule without anchor", /anchorPath|invalid guardrailRule/i);
-      assert.equal(existsSync(atlasPath(workspace.root)), false, "an invalid rule must not be stored");
-      assert.equal(results.get(2).isError, undefined, "the scan must stay usable");
+      assertToolError(results.get(0), "empty rule {}", /anchorPath|anchorSymbol|invalid guardrailRule/i);
+      assertToolError(results.get(1), "null guardrailRule", /anchorPath|anchorSymbol|invalid guardrailRule/i);
+      assertToolError(results.get(2), "missing anchorSymbol", /anchorSymbol|invalid guardrailRule/i);
+      assertToolError(results.get(3), "blank rule text", /invalid guardrailRule/i);
+      assertToolError(results.get(4), "escaping anchorPath", /invalid guardrailRule/i);
+      assertToolError(results.get(5), "no rule and no twins", /invalid guardrailRule|twinFileA/i);
+      assertToolError(results.get(6), "escaping twinFileA on synthesis", /workspace root|twinFileA/i);
+      assert.equal(existsSync(atlasPath(workspace.root)), false, "invalid rules must not write the atlas");
+      assert.equal(results.get(7).isError, undefined, "the scan must stay usable");
+
+      // Duplicate defined rules (POSIX + Windows spelling) dedupe cleanly to 1 entry.
+      const { results: dedupeResults } = await callTools(workspace, home, [
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: {
+            action: "save-guardrail",
+            guardrailRule: { anchorPath: "lib/util.js", anchorSymbol: "helper", rule: "Reuse helper." }
+          }
+        },
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: {
+            action: "save-guardrail",
+            guardrailRule: { anchorPath: "lib\\util.js", anchorSymbol: "helper", rule: "Reuse helper again." }
+          }
+        }
+      ]);
+      assert.equal(dedupeResults.get(0).isError, undefined, JSON.stringify(dedupeResults.get(0)));
+      assert.equal(dedupeResults.get(1).isError, undefined, JSON.stringify(dedupeResults.get(1)));
+      const stored = readJsonFile(atlasPath(workspace.root)).activeGuardrails;
+      assert.equal(stored.length, 1, "duplicate canonical anchor must dedupe to 1 entry");
+      assert.equal(stored[0].anchorPath, "lib/util.js");
     } finally {
       cleanup();
     }
@@ -721,18 +854,99 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
     }
   });
 
-  it("TODO: honors destination=agents by writing an AGENTS.md managed block", {
-    // saveGuardrailRule ignores its `destination` argument, yet the tool
-    // response reports destination and status "saved" and the schema promises
-    // an "AGENTS.md managed block".
-    // Review finding: "`destination` is neither validated nor honored"
-    // (scripts/mcp-server.mjs:1279-1282, scripts/anti-rot-engine.mjs:742-757).
-    // Reproduced over stdio: destination "agents" -> status "saved" and no
-    // AGENTS.md in the workspace.
-  }, async () => {
+  it("honors destination=agents by writing an AGENTS.md managed block and rejects unknown destinations", async () => {
     const fixture = createVibeFixture();
     const { workspace, home, cleanup } = fixture;
     try {
+      const agentsFile = join(workspace.root, "AGENTS.md");
+      writeFileSync(agentsFile, "# Repo Rules\n\nPreserve user prose.\n", "utf8");
+      const { results } = await callTools(workspace, home, [
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: {
+            action: "save-guardrail",
+            destination: "agents",
+            guardrailRule: { anchorPath: "lib/util.js", anchorSymbol: "helper", rule: "Reuse lib/util.js helper." }
+          }
+        },
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: {
+            action: "save-guardrail",
+            destination: "agents",
+            guardrailRule: { anchorPath: "lib/other.js", anchorSymbol: "fmt", rule: "Reuse lib/other.js --> fmt." }
+          }
+        },
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: {
+            action: "save-guardrail",
+            destination: "bogus",
+            guardrailRule: { anchorPath: "lib/bad.js", anchorSymbol: "bad", rule: "Never written." }
+          }
+        }
+      ]);
+      assert.equal(results.get(0).isError, undefined, JSON.stringify(results.get(0)));
+      assert.equal(results.get(1).isError, undefined, JSON.stringify(results.get(1)));
+      assertToolError(results.get(2), "unknown destination", /Invalid destination/i);
+
+      const content = readFileSync(agentsFile, "utf8");
+      assert.match(content, /Preserve user prose\./);
+      assert.equal(content.split("<!-- vibe-debrief:guardrails -->").length - 1, 1);
+      assert.equal(content.split("<!-- /vibe-debrief:guardrails -->").length - 1, 1);
+      assert.match(content, /Reuse lib\/util\.js helper\./);
+      assert.match(content, /Reuse lib\/other\.js fmt\./);
+      assert.doesNotMatch(content, /Never written/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("validates dismiss-twin inputs and normalizes Windows separators", async () => {
+    const fixture = createVibeFixture();
+    const { workspace, home, cleanup } = fixture;
+    try {
+      const { results } = await callTools(workspace, home, [
+        { name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: 123, twinFileB: {} } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: "../outside.js", twinFileB: "src/b.js" } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: ".", twinFileB: "src/b.js" } },
+        { name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: "src/a.js", twinFileB: "src/b.js", whyNote: 42 } }
+      ]);
+      assertToolError(results.get(0), "non-string twins", /twinFileA and twinFileB required/i);
+      assertToolError(results.get(1), "escaping twinFileA", /workspace root/i);
+      assertToolError(results.get(2), "root-self twinFileA", /workspace root/i);
+      assertToolError(results.get(3), "non-string whyNote", /whyNote must be a string/i);
+      assert.equal(existsSync(tolerancePath(workspace.root)), false, "rejected dismiss-twin must not write tolerance file");
+
+      const { results: okResults } = await callTools(workspace, home, [
+        {
+          name: "vibe_debrief_guardrail_action",
+          args: { action: "dismiss-twin", twinFileA: "src\\a.js", twinFileB: "src\\b.js", whyNote: "mirror" }
+        }
+      ]);
+      const ok = okResults.get(0);
+      assert.equal(ok.isError, undefined, JSON.stringify(ok));
+      const actionDetails = ok.structuredContent.guardrailAction;
+      assert.equal(actionDetails.fileA, "src/a.js");
+      assert.equal(actionDetails.fileB, "src/b.js");
+      assert.equal(actionDetails.pairHash, hashStructuralPair("src/a.js", "src/b.js"));
+      assert.equal(checkImmuneTolerance(workspace.root, hashStructuralPair("src/a.js", "src/b.js")), true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("rebuilds structuredContent after the action so freshness reflects AGENTS.md writes", { skip: needsGit }, async () => {
+    const fixture = createVibeFixture();
+    const { workspace, home, cleanup } = fixture;
+    try {
+      workspace.write("AGENTS.md", "# Initial agents\n");
+      const lockedDebrief = withFreshnessLock(
+        workspace.root,
+        buildDebriefFixture({ touchedFiles: [{ path: "AGENTS.md", role: "doc" }] })
+      );
+      savePersistedState(workspace.root, { currentDebrief: lockedDebrief, activePersona: "vibe-mentor" });
+
       const { results } = await callTools(workspace, home, [
         {
           name: "vibe_debrief_guardrail_action",
@@ -743,11 +957,341 @@ describe("vibe_debrief_guardrail_action over stdio", () => {
           }
         }
       ]);
-      assert.equal(results.get(0).isError, undefined, JSON.stringify(results.get(0)));
-      assert.equal(existsSync(join(workspace.root, "AGENTS.md")), true, "destination agents must write AGENTS.md");
-      assert.match(readFileSync(join(workspace.root, "AGENTS.md"), "utf8"), /Reuse lib\/util\.js helper\./);
+      const tool = results.get(0);
+      assert.equal(tool.isError, undefined, JSON.stringify(tool));
+      assert.equal(tool.structuredContent.guardrailAction.status, "saved");
+      assert.equal(tool.structuredContent.freshness.status, "stale");
+      assert.ok(
+        tool.structuredContent.currentDebrief.freshness.changed.includes("AGENTS.md"),
+        `expected AGENTS.md in freshness.changed, got ${JSON.stringify(tool.structuredContent.currentDebrief.freshness)}`
+      );
     } finally {
       cleanup();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// VibeCompass stdio round trips & workspace resolution (Story 12.3)
+// ---------------------------------------------------------------------------
+
+describe("VibeCompass stdio round trips & workspace resolution", () => {
+  it(
+    "completes ratify->scan, dismiss-twin catch suppression, and 12-cap save-guardrail in a temp git workspace",
+    { skip: needsGit },
+    async () => {
+      const twinBodyA = [
+        "export function computeRetryDelay(attempt, baseMs, maxMs) {",
+        "  const clamped = Math.max(0, attempt);",
+        "  const scaled = baseMs * Math.pow(2, clamped);",
+        "  return Math.min(maxMs, scaled);",
+        "}",
+        ""
+      ].join("\n");
+      const twinBodyB = [
+        "export function computeBackoffDelay(step, initialMs, ceilingMs) {",
+        "  const normalized = Math.max(0, step);",
+        "  const scaled = initialMs * Math.pow(2, normalized);",
+        "  return Math.min(ceilingMs, scaled);",
+        "}",
+        ""
+      ].join("\n");
+
+      const { workspace, home, cleanup } = createVibeGitFixture({
+        workspace: {
+          files: {
+            "src/core.mjs": "export function coreHelper() { return 1; }\n",
+            "src/twin-a.mjs": twinBodyA,
+            "src/twin-b.mjs": twinBodyB
+          }
+        }
+      });
+
+      try {
+        assert.equal(existsSync(join(workspace.root, ".zcode")), false, ".zcode must not be pre-created");
+        const initialCoreSha = getFileBlobSha(workspace.root, "src/core.mjs");
+        assert.match(initialCoreSha, HEX_SHA);
+
+        // 1. ratify -> atlas_scan round trip without pre-created .zcode/
+        const { results: ratifyRes } = await callTools(workspace, home, [
+          { name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "src/core.mjs" } },
+          { name: "vibe_debrief_atlas_scan", args: { filePaths: ["src/core.mjs"] } }
+        ]);
+        const ratified = ratifyRes.get(0).structuredContent.guardrailAction;
+        assert.equal(ratified.status, "ratified");
+        assert.equal(ratified.blobSha, initialCoreSha);
+        assert.equal(existsSync(atlasPath(workspace.root)), true, "ratify must create atlas file on disk");
+        assert.equal(existsSync(tolerancePath(workspace.root)), false, "ratify+scan must not create tolerance file");
+        assert.equal(existsSync(indexPath(workspace.root)), false, "ratify+scan must not create index file");
+
+        const diskAfterRatify = readJsonFile(atlasPath(workspace.root));
+        assert.equal(diskAfterRatify.litFiles["src/core.mjs"].blobSha, initialCoreSha);
+        assert.equal(diskAfterRatify.provenanceLedger["src/core.mjs"], "human-decided");
+
+        const scanLive = ratifyRes.get(1).structuredContent.atlas;
+        assert.deepEqual(scanLive.litFogged.lit, ["src/core.mjs"]);
+        assert.deepEqual(scanLive.freshStatus, { changed: [], unchanged: ["src/core.mjs"], stale: false });
+
+        // Out-of-band edit flips scan to stale & fogged
+        workspace.write("src/core.mjs", "export function coreHelper() { return 2; }\n");
+        const { results: staleRes } = await callTools(workspace, home, [
+          { name: "vibe_debrief_atlas_scan", args: { filePaths: ["src/core.mjs"] } }
+        ]);
+        const scanStale = staleRes.get(0).structuredContent.atlas;
+        assert.equal(scanStale.freshStatus.stale, true);
+        assert.deepEqual(scanStale.freshStatus.changed, ["src/core.mjs"]);
+        assert.deepEqual(scanStale.litFogged.fogged, ["src/core.mjs"]);
+
+        // 2. populateIndexCache -> twin catch -> dismiss-twin -> rescan suppression
+        const indexRes = populateIndexCache(workspace.root, { filePaths: ["src/twin-a.mjs", "src/twin-b.mjs"] });
+        assert.equal(indexRes.saved, true);
+        assert.equal(existsSync(indexPath(workspace.root)), true);
+        const indexOnDisk = readJsonFile(indexPath(workspace.root));
+        assert.match(indexOnDisk.blobShaMap["src/twin-a.mjs"], HEX_SHA);
+        assert.match(indexOnDisk.blobShaMap["src/twin-b.mjs"], HEX_SHA);
+        assert.ok(Object.keys(indexOnDisk.fingerprints).length >= 1);
+
+        const { results: twinScanRes } = await callTools(workspace, home, [
+          { name: "vibe_debrief_atlas_scan", args: { filePaths: ["src/twin-a.mjs", "src/twin-b.mjs"] } }
+        ]);
+        const beforeCatches = twinScanRes.get(0).structuredContent.atlas.catches;
+        assert.ok(beforeCatches.length >= 1, `expected twin catch before dismiss, got ${JSON.stringify(beforeCatches)}`);
+        const pairFiles = new Set([beforeCatches[0].newFile, beforeCatches[0].existingFile]);
+        assert.deepEqual(pairFiles, new Set(["src/twin-a.mjs", "src/twin-b.mjs"]));
+
+        const { results: dismissAndRescan } = await callTools(workspace, home, [
+          {
+            name: "vibe_debrief_guardrail_action",
+            args: {
+              action: "dismiss-twin",
+              twinFileA: "src/twin-a.mjs",
+              twinFileB: "src/twin-b.mjs",
+              whyNote: "intentional twin mirror"
+            }
+          },
+          { name: "vibe_debrief_atlas_scan", args: { filePaths: ["src/twin-a.mjs", "src/twin-b.mjs"] } }
+        ]);
+        const dismissDetails = dismissAndRescan.get(0).structuredContent.guardrailAction;
+        assert.equal(dismissDetails.status, "immune-tolerated");
+        assert.equal(existsSync(tolerancePath(workspace.root)), true);
+        const toleranceOnDisk = readJsonFile(tolerancePath(workspace.root));
+        assert.equal(toleranceOnDisk.pairs[dismissDetails.pairHash].whyNote, "intentional twin mirror");
+        assert.equal(Number.isFinite(toleranceOnDisk.pairs[dismissDetails.pairHash].atMs), true);
+        assert.deepEqual(
+          dismissAndRescan.get(1).structuredContent.atlas.catches,
+          [],
+          "dismissed twin catch must be suppressed on rescan"
+        );
+
+        // 3. save-guardrail 12-cap + valid vs broken anchor checks
+        const saveCalls = [];
+        for (let i = 1; i <= 14; i++) {
+          const pad = String(i).padStart(2, "0");
+          const isValidAnchor = i === 3;
+          saveCalls.push({
+            name: "vibe_debrief_guardrail_action",
+            args: {
+              action: "save-guardrail",
+              guardrailRule: isValidAnchor
+                ? { anchorPath: "src/core.mjs", anchorSymbol: "coreHelper", rule: "Rule 03: reuse coreHelper." }
+                : { anchorPath: `lib/missing-${pad}.js`, anchorSymbol: `fn${pad}`, rule: `Rule ${pad}: reuse fn${pad}.` }
+            }
+          });
+        }
+        saveCalls.push({ name: "vibe_debrief_atlas_scan", args: {} });
+
+        const { results: guardrailRes } = await callTools(workspace, home, saveCalls);
+        for (let i = 0; i < 14; i++) {
+          const res = guardrailRes.get(i);
+          assert.equal(res.isError, undefined, JSON.stringify(res));
+          assert.equal(res.structuredContent.guardrailAction.status, "saved");
+        }
+
+        const atlasAfterGuardrails = readJsonFile(atlasPath(workspace.root));
+        assert.equal(atlasAfterGuardrails.activeGuardrails.length, 12, "activeGuardrails must be capped at 12");
+        assert.deepEqual(
+          atlasAfterGuardrails.activeGuardrails.map((g) => g.anchorSymbol),
+          ["coreHelper", "fn04", "fn05", "fn06", "fn07", "fn08", "fn09", "fn10", "fn11", "fn12", "fn13", "fn14"]
+        );
+
+        const finalScan = guardrailRes.get(14).structuredContent.atlas;
+        assert.equal(finalScan.activeGuardrails.length, 12);
+        assert.deepEqual(
+          finalScan.guardrailStatus.valid.map((g) => g.anchorPath),
+          ["src/core.mjs"]
+        );
+        assert.equal(finalScan.guardrailStatus.brokenAnchor.length, 11);
+      } finally {
+        cleanup();
+      }
+    }
+  );
+
+  it("leaves all three pre-seeded state files and AGENTS.md byte-identical across every validation error and unknown action", async () => {
+    const { workspace, home, cleanup } = createVibeFixture();
+    try {
+      workspace.write("AGENTS.md", "# Existing Rules\n\nKeep intact.\n");
+      workspace.write("src/existing.js", "export const ok = 1;\n");
+
+      const atlasSeed = loadAtlasState(workspace.root);
+      atlasSeed.litFiles["src/existing.js"] = {
+        blobSha: "a".repeat(40),
+        litAtMs: 1700000000000,
+        inspectedSymbols: [],
+        aiChurnSinceLit: 0
+      };
+      atlasSeed.provenanceLedger["src/existing.js"] = "human-decided";
+      atlasSeed.activeGuardrails = [
+        { anchorPath: "src/existing.js", anchorSymbol: "ok", rule: "Reuse existing ok." }
+      ];
+      saveAtlasState(workspace.root, atlasSeed);
+      recordImmuneTolerance(workspace.root, "deadbeef", "pre-seeded pair");
+      seedIndex(workspace.root, {
+        importGraph: { "src/a.js": ["src/existing.js"] },
+        blobShaMap: { "src/existing.js": "a".repeat(40) }
+      });
+
+      const snapshot = snapshotStateFiles(workspace.root);
+      for (const key of ["atlas", "tolerance", "index", "agents"]) {
+        assert.notEqual(snapshot.snap[key], null, `${key} must be pre-seeded`);
+      }
+
+      const invalidCalls = [
+        // Story 12.1 invalid atlas_scan calls
+        { label: "scan invalid scope bogus", name: "vibe_debrief_atlas_scan", args: { scope: "bogus" }, re: /Invalid scope/i },
+        { label: "scan invalid scope numeric", name: "vibe_debrief_atlas_scan", args: { scope: 42 }, re: /Invalid scope/i },
+        { label: "scan invalid scope empty", name: "vibe_debrief_atlas_scan", args: { scope: "" }, re: /Invalid scope/i },
+        { label: "scan uncontained filePaths", name: "vibe_debrief_atlas_scan", args: { filePaths: ["../outside.js"] }, re: /inside the workspace/i },
+        { label: "scan mixed uncontained + non-string", name: "vibe_debrief_atlas_scan", args: { filePaths: [123, null, "../x", "C:\\abs"] }, re: /inside the workspace/i },
+
+        // Story 12.2 invalid guardrail_action calls & unknown actions
+        { label: "missing action", name: "vibe_debrief_guardrail_action", args: {}, re: /Unknown guardrail action: undefined/i },
+        { label: "unknown action", name: "vibe_debrief_guardrail_action", args: { action: "unknown-action" }, re: /Unknown guardrail action/i },
+        { label: "numeric action", name: "vibe_debrief_guardrail_action", args: { action: 123 }, re: /Unknown guardrail action/i },
+        { label: "ratify missing filePath", name: "vibe_debrief_guardrail_action", args: { action: "ratify" }, re: /filePath required/i },
+        { label: "ratify non-string filePath", name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: 123 }, re: /filePath required/i },
+        { label: "ratify empty filePath", name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "" }, re: /filePath required/i },
+        { label: "ratify nonexistent file", name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "no/such/file.js" }, re: /not found/i },
+        { label: "ratify escaping ..", name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "../outside.js" }, re: /escapes the workspace root/i },
+        { label: "ratify root self", name: "vibe_debrief_guardrail_action", args: { action: "ratify", filePath: "." }, re: /escapes the workspace root/i },
+        { label: "clear-fog missing filePath", name: "vibe_debrief_guardrail_action", args: { action: "clear-fog" }, re: /filePath required/i },
+        { label: "clear-fog nonexistent file", name: "vibe_debrief_guardrail_action", args: { action: "clear-fog", filePath: "no/such/file.js" }, re: /not found/i },
+        { label: "clear-fog absolute path", name: "vibe_debrief_guardrail_action", args: { action: "clear-fog", filePath: "/etc/passwd" }, re: /escapes the workspace root/i },
+        { label: "dismiss-twin missing twinFileB", name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: "a.js" }, re: /twinFileA and twinFileB required/i },
+        { label: "dismiss-twin missing twinFileA", name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileB: "b.js" }, re: /twinFileA and twinFileB required/i },
+        { label: "dismiss-twin blank twinFileA", name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: "   ", twinFileB: "b.js" }, re: /twinFileA and twinFileB required/i },
+        { label: "dismiss-twin non-string", name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: 123, twinFileB: {} }, re: /twinFileA and twinFileB required/i },
+        { label: "dismiss-twin escaping", name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: "../outside.js", twinFileB: "src/b.js" }, re: /workspace root/i },
+        { label: "dismiss-twin root self", name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: ".", twinFileB: "src/b.js" }, re: /workspace root/i },
+        { label: "dismiss-twin non-string whyNote", name: "vibe_debrief_guardrail_action", args: { action: "dismiss-twin", twinFileA: "src/a.js", twinFileB: "src/b.js", whyNote: 42 }, re: /whyNote must be a string/i },
+        { label: "save-guardrail no rule or twins", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail" }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail {}", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: {} }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail null", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: null }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail array", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: [] }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail missing symbol", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: { anchorPath: "src/existing.js", rule: "Missing symbol" } }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail blank symbol", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: { anchorPath: "src/existing.js", anchorSymbol: "   ", rule: "Blank symbol" } }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail blank rule", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: { anchorPath: "src/existing.js", anchorSymbol: "ok", rule: "   " } }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail escaping anchor", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", guardrailRule: { anchorPath: "../outside.js", anchorSymbol: "ok", rule: "Escape" } }, re: /Invalid guardrailRule/i },
+        { label: "save-guardrail escaping twin synthesis", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", twinFileA: "../outside.js", twinFileB: "src/existing.js" }, re: /workspace root/i },
+        { label: "save-guardrail unknown destination", name: "vibe_debrief_guardrail_action", args: { action: "save-guardrail", destination: "bogus", guardrailRule: { anchorPath: "src/existing.js", anchorSymbol: "ok", rule: "Bad dest" } }, re: /Invalid destination/i }
+      ];
+
+      const { results } = await callTools(
+        workspace,
+        home,
+        invalidCalls.map((c) => ({ name: c.name, args: c.args }))
+      );
+
+      for (let i = 0; i < invalidCalls.length; i++) {
+        assertToolError(results.get(i), invalidCalls[i].label, invalidCalls[i].re);
+      }
+      assertStateFilesByteIdentical(workspace.root, snapshot, "all invalid atlas_scan & guardrail_action calls");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("resolves workspace root in strict precedence order ZCODE_WORKSPACE_ROOT -> ZCODE_PROJECT_DIR -> CLAUDE_PROJECT_DIR -> cwd", async () => {
+    const wsRoot = createTempFixture({ workspace: { prefix: "vibe-ws-root-" } });
+    const wsProject = createTempFixture({ workspace: { prefix: "vibe-ws-project-" } });
+    const wsClaude = createTempFixture({ workspace: { prefix: "vibe-ws-claude-" } });
+    const wsCwd = createTempFixture({ workspace: { prefix: "vibe-ws-cwd-" } });
+    const allWorkspaces = [wsRoot, wsProject, wsClaude, wsCwd];
+
+    const callPrecedenceTier = async (tierName, envVars, winner) => {
+      const rule = { anchorPath: "lib/util.js", anchorSymbol: tierName, rule: `Precedence ${tierName}.` };
+      const result = await runMcpServer({
+        messages: [
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "vibe_debrief_guardrail_action",
+              arguments: { action: "save-guardrail", guardrailRule: rule }
+            }
+          }
+        ],
+        cwd: wsCwd.workspace.root,
+        env: {
+          ...wsRoot.home.env,
+          VIBE_DEBRIEF_OPENAI_KEY: "",
+          OPENAI_API_KEY: "",
+          ...envVars
+        }
+      });
+      assert.equal(result.exitCode, 0, `${tierName} stderr: ${result.stderr}`);
+      assert.equal(result.stderr, "");
+      const frames = splitLines(result.stdout).map((line) => JSON.parse(line));
+      assert.equal(frames.length, 1);
+      assert.equal(frames[0].result?.isError, undefined, JSON.stringify(frames[0]));
+
+      for (const candidate of allWorkspaces) {
+        const atlasFile = atlasPath(candidate.workspace.root);
+        if (candidate === winner) {
+          assert.equal(existsSync(atlasFile), true, `${tierName}: winning workspace must receive atlas write`);
+          const stored = readJsonFile(atlasFile);
+          assert.equal(stored.activeGuardrails[0].anchorSymbol, tierName);
+          rmSync(join(candidate.workspace.root, ".zcode"), { recursive: true, force: true });
+        } else {
+          assert.equal(existsSync(atlasFile), false, `${tierName}: non-winning workspace must remain untouched`);
+        }
+      }
+    };
+
+    try {
+      await withEnv(
+        { ZCODE_WORKSPACE_ROOT: undefined, ZCODE_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
+        async () => {
+          await callPrecedenceTier(
+            "tier1-zcode-workspace-root",
+            {
+              ZCODE_WORKSPACE_ROOT: wsRoot.workspace.root,
+              ZCODE_PROJECT_DIR: wsProject.workspace.root,
+              CLAUDE_PROJECT_DIR: wsClaude.workspace.root
+            },
+            wsRoot
+          );
+          await callPrecedenceTier(
+            "tier2-zcode-project-dir",
+            {
+              ZCODE_PROJECT_DIR: wsProject.workspace.root,
+              CLAUDE_PROJECT_DIR: wsClaude.workspace.root
+            },
+            wsProject
+          );
+          await callPrecedenceTier(
+            "tier3-claude-project-dir",
+            {
+              CLAUDE_PROJECT_DIR: wsClaude.workspace.root
+            },
+            wsClaude
+          );
+          await callPrecedenceTier("tier4-process-cwd", {}, wsCwd);
+        }
+      );
+    } finally {
+      for (const fixture of allWorkspaces) fixture.cleanup();
     }
   });
 });
@@ -788,7 +1332,7 @@ describe("PostToolUse attribution ledger", () => {
     }
   });
 
-  it("appends one entry per Write and reuses the same relative key for repeated edits", { skip: needsGit }, async () => {
+  it("appends one entry per Write and refreshes a repeated edit of identical content", { skip: needsGit }, async () => {
     const { workspace, home, cleanup } = createVibeFixture();
     try {
       const first = workspace.write("src/a.mjs", "export const a = 1;\n");
@@ -802,9 +1346,12 @@ describe("PostToolUse attribution ledger", () => {
         assert.deepEqual(splitLines(result.stdout), ["{}"]);
       }
       const ledger = readJsonFile(indexPath(workspace.root)).attributionLedger;
-      assert.equal(ledger.length, 3, "every recorded write appends an entry");
-      assert.deepEqual(ledger.map((e) => e.relPath), ["src/a.mjs", "src/a.mjs", "src/b.mjs"]);
-      assert.equal(ledger[0].blobSha === ledger[1].blobSha, true, "identical content hashes identically");
+      assert.equal(ledger.length, 2, "identical relPath+blobSha refreshes rather than duplicating");
+      assert.deepEqual(ledger.map((e) => e.relPath), ["src/a.mjs", "src/b.mjs"]);
+      assert.match(ledger[0].blobSha, HEX_SHA);
+      assert.equal(ledger[0].source, "ai");
+      assert.equal(Number.isFinite(ledger[0].timestampMs), true);
+      assert.equal(Number.isFinite(ledger[0].recordedAt), true);
       assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, ["src/a.mjs", "src/b.mjs"]);
     } finally {
       cleanup();
@@ -833,27 +1380,61 @@ describe("PostToolUse attribution ledger", () => {
     }
   });
 
-  it("TODO: reads every documented tool_input alias before skipping the ledger", {
-    // fileCandidate checks tool_input.file_path, tool_input.path and
-    // toolInput.file_path only - there is no toolInput.path (and no
-    // notebook_path), so a payload using that shape is skipped silently with
-    // no touched entry and no attribution.
-    // Review finding: "The payload key aliases are inconsistent, and the ledger
-    // is skipped silently when no path is found"
-    // (scripts/hook-runner.mjs:208-212, 235). Reproduced: a
-    // toolInput.path payload left recentTouchedFiles empty.
-  }, async () => {
+  it("reads every documented tool_input alias before skipping the ledger", { skip: needsGit }, async () => {
+    // Story 11.4: extractPostToolFileCandidate reads all six documented
+    // spellings (file_path/filePath/path across tool_input and toolInput) plus
+    // the mixed fallbacks: an empty `tool_input: {}` or a non-string alias
+    // value must never mask a valid candidate in the same or sibling
+    // container. Every run lands in recentTouchedFiles AND the ledger.
     const { workspace, home, cleanup } = createVibeFixture();
     try {
-      const target = workspace.write("src/camel-path.mjs", "export const c = 1;\n");
-      const result = await runHookRunner(
-        "post-tool",
-        { cwd: workspace.root, toolName: "Edit", toolInput: { path: target } },
-        { cwd: workspace.root, env: toolEnv(workspace, home) }
-      );
-      assert.deepEqual(splitLines(result.stdout), ["{}"]);
-      assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, ["src/camel-path.mjs"]);
-      assert.deepEqual(loadIndexCache(workspace.root).attributionLedger.map((e) => e.relPath), ["src/camel-path.mjs"]);
+      const w = (stem) => workspace.write(`src/${stem}.mjs`, `export const ${stem.replace(/-/g, "_")} = 1;\n`);
+      const runs = [
+        { rel: "src/snake-fp.mjs", payload: { tool_name: "Edit", tool_input: { file_path: w("snake-fp") } } },
+        { rel: "src/camel-fp.mjs", payload: { toolName: "Write", toolInput: { file_path: w("camel-fp") } } },
+        { rel: "src/snake-path.mjs", payload: { tool_name: "Edit", tool_input: { path: w("snake-path") } } },
+        { rel: "src/camel-fp2.mjs", payload: { toolName: "Write", toolInput: { filePath: w("camel-fp2") } } },
+        { rel: "src/camel-path.mjs", payload: { toolName: "Edit", toolInput: { path: w("camel-path") } } },
+        { rel: "src/mixed-empty.mjs", payload: { tool_name: "Edit", tool_input: {}, toolInput: { path: w("mixed-empty") } } },
+        { rel: "src/mixed-nonstring.mjs", payload: { tool_name: "Write", tool_input: { file_path: 123, path: w("mixed-nonstring") } } }
+      ];
+      for (const { rel, payload } of runs) {
+        const result = await runHookRunner(
+          "post-tool",
+          { cwd: workspace.root, ...payload },
+          { cwd: workspace.root, env: toolEnv(workspace, home) }
+        );
+        assert.deepEqual(splitLines(result.stdout), ["{}"], `${rel} (${JSON.stringify(payload)}) must succeed`);
+        assert.equal(result.exitCode, 0, `${rel}: ${result.stderr}`);
+      }
+      const expected = runs.map((r) => r.rel);
+      assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, expected);
+      assert.deepEqual(loadIndexCache(workspace.root).attributionLedger.map((e) => e.relPath), expected);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("explicitly ignores notebook_path and notebookPath payload keys", async () => {
+    // Story 11.4: NotebookEdit support is deferred to v1.1
+    // (epic-attribution-ledger.md), so notebook keys are deliberately not read:
+    // they enter neither recentTouchedFiles nor the ledger, and no index file
+    // is created at all.
+    const { workspace, home, cleanup } = createVibeFixture();
+    try {
+      const nb1 = workspace.write("nb.ipynb", "{}\n");
+      const nb2 = workspace.write("nb2.ipynb", "{}\n");
+      const runs = [
+        { cwd: workspace.root, tool_name: "Edit", tool_input: { notebook_path: nb1 } },
+        { cwd: workspace.root, toolName: "Write", toolInput: { notebookPath: nb2 } }
+      ];
+      for (const payload of runs) {
+        const result = await runHookRunner("post-tool", payload, { cwd: workspace.root, env: toolEnv(workspace, home) });
+        assert.deepEqual(splitLines(result.stdout), ["{}"], `${JSON.stringify(payload)} must succeed`);
+        assert.equal(result.exitCode, 0, result.stderr);
+      }
+      assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, []);
+      assert.equal(existsSync(indexPath(workspace.root)), false, "notebook paths must not create a ledger file");
     } finally {
       cleanup();
     }
@@ -942,6 +1523,10 @@ describe("PostToolUse attribution ledger", () => {
   });
 
   it("survives a non-string file_path and a payload with no path at all", async () => {
+    // Story 11.4: non-string alias values and non-object tool_input containers
+    // are rejected by extractPostToolFileCandidate before resolveWorkspacePath,
+    // so every shape below emits exactly one {} frame, crash-free, with an
+    // empty touched list and no ledger file.
     const { workspace, home, cleanup } = createVibeFixture();
     try {
       const cases = [
@@ -949,6 +1534,11 @@ describe("PostToolUse attribution ledger", () => {
         { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: ["a", "b"] }, tool_response: {} },
         { cwd: workspace.root, tool_name: "Edit", tool_input: {}, tool_response: {} },
         { cwd: workspace.root, tool_name: "Edit", tool_input: null, tool_response: {} },
+        { cwd: workspace.root, tool_name: "Edit", tool_input: 123, tool_response: {} },
+        { cwd: workspace.root, tool_name: "Edit", tool_input: "src/x.mjs", tool_response: {} },
+        { cwd: workspace.root, tool_name: "Edit", tool_input: ["a"], tool_response: {} },
+        { cwd: workspace.root, tool_name: "Edit", tool_input: { path: { nested: 1 } }, tool_response: {} },
+        { cwd: workspace.root, toolName: "Edit", toolInput: { filePath: true }, tool_response: {} },
         { cwd: workspace.root, tool_name: "Edit", tool_response: {} },
         { cwd: workspace.root, tool_response: {} }
       ];
@@ -968,17 +1558,7 @@ describe("PostToolUse attribution ledger", () => {
     }
   });
 
-  it("TODO: attributes an Edit whose path contains a space", {
-    // The touched-file branch stores the relative path (fs-only), but the
-    // ledger needs getFileBlobSha, which shell-splits the path and returns
-    // null, so recordAttribution is skipped and the write is invisible to
-    // provenance while still showing up in recentTouchedFiles.
-    // Review finding: "`runGit` joins arguments into one shell string ... so
-    // any edited path containing spaces is never attributed"
-    // (scripts/hook-runner.mjs:236-249, scripts/live-repo-engine.mjs:35-48).
-    // Reproduced: state recentTouchedFiles ["sp ace.mjs"] while the ledger
-    // stayed empty.
-  }, async () => {
+  it("attributes an Edit whose path contains a space", { skip: needsGit }, async () => {
     const { workspace, home, cleanup } = createVibeFixture();
     try {
       const target = workspace.write("sp ace.mjs", "export const spaced = 1;\n");
@@ -987,34 +1567,151 @@ describe("PostToolUse attribution ledger", () => {
         { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: target }, tool_response: {} },
         { cwd: workspace.root, env: toolEnv(workspace, home) }
       );
+      assert.equal(result.exitCode, 0, result.stderr);
       assert.deepEqual(splitLines(result.stdout), ["{}"]);
       const ledger = loadIndexCache(workspace.root).attributionLedger;
-      assert.deepEqual(ledger.map((e) => e.relPath), ["sp ace.mjs"]);
+      assert.equal(ledger.length, 1);
+      assert.equal(ledger[0].relPath, "sp ace.mjs");
       assert.match(ledger[0].blobSha, HEX_SHA);
+      assert.equal(ledger[0].source, "ai");
+      assert.equal(Number.isFinite(ledger[0].timestampMs), true);
+      assert.equal(Number.isFinite(ledger[0].recordedAt), true);
     } finally {
       cleanup();
     }
   });
 
-  it("TODO: tracks a legitimate in-workspace file whose name starts with two dots", {
-    // The containment guard is `!rel.startsWith("..")`, which also rejects an
-    // in-repo path such as "..notes.mjs".
-    // Review finding: "it wrongly rejects a legitimate in-repo file whose name
-    // starts with `..`" (scripts/hook-runner.mjs:213-217, 236-238).
-    // Reproduced: after editing "..weird.mjs" the touched list stayed empty.
-  }, async () => {
+  it("tracks legitimate in-workspace files whose names start with two dots", async () => {
+    // Story 11.2: the shared containment helper (resolveWorkspacePath with
+    // allowAbsolute) refuses `..`-ESCAPING candidates but must keep accepting
+    // real in-repo files whose NAMES start with two dots, in recentTouchedFiles
+    // and (when git can hash them) in the attribution ledger.
     const { workspace, home, cleanup } = createVibeFixture();
     try {
-      const target = workspace.write("..weird.mjs", "export const weird = 1;\n");
-      assert.equal(existsSync(target), true, "the fixture file must exist inside the workspace");
+      const targets = ["..weird.mjs", "..foo.txt", "src/..bar.mjs"];
+      for (const rel of targets) workspace.write(rel, "export const file = 1;\n");
+      for (const rel of targets) {
+        const result = await runHookRunner(
+          "post-tool",
+          { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: join(workspace.root, rel) }, tool_response: {} },
+          { cwd: workspace.root, env: toolEnv(workspace, home) }
+        );
+        assert.deepEqual(splitLines(result.stdout), ["{}"], `${rel} must still emit one frame`);
+        assert.equal(result.exitCode, 0, `${rel}: ${result.stderr}`);
+      }
+      assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, targets);
+      if (gitAvailable) {
+        const ledger = loadIndexCache(workspace.root).attributionLedger;
+        assert.deepEqual(ledger.map((entry) => entry.relPath), targets);
+        for (const entry of ledger) assert.match(entry.blobSha, HEX_SHA);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps cross-drive, drive-relative and UNC candidates out of the touched list and ledger", async () => {
+    // Story 11.2: on win32 a target on another drive comes back from
+    // path.relative() as an absolute path; the shared helper must refuse it
+    // (and every drive-relative / UNC spelling) before any disk or git probe.
+    const { workspace, home, cleanup } = createVibeFixture();
+    try {
+      const wsDrive = workspace.root[0];
+      const otherDrive = wsDrive === "C" ? "D" : "C";
+      const candidates = [
+        `${otherDrive}:\\Windows\\win.ini`,
+        `${otherDrive}:/Windows/win.ini`,
+        `${wsDrive}:drive-relative.txt`,
+        `${otherDrive}:win.ini`,
+        "\\\\server\\share\\file.txt",
+        "//server/share/file.txt"
+      ];
+      // A real, existing file on a different drive than the temp workspace:
+      // the strongest cross-drive probe available without touching drive roots.
+      if (REPO_ROOT[0] !== wsDrive) candidates.push(join(REPO_ROOT, "scripts", "hook-runner.mjs"));
+      for (const candidate of candidates) {
+        const result = await runHookRunner(
+          "post-tool",
+          { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: candidate }, tool_response: {} },
+          { cwd: workspace.root, env: toolEnv(workspace, home) }
+        );
+        assert.deepEqual(splitLines(result.stdout), ["{}"], `${candidate} must still emit one frame`);
+        assert.equal(result.exitCode, 0, `${candidate}: ${result.stderr}`);
+        assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, [], `${candidate} must not be tracked`);
+        assert.equal(existsSync(indexPath(workspace.root)), false, `${candidate} must not write a ledger entry`);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("rejects traversal, root-self, POSIX-absolute, NUL and dash candidates in post-tool", async () => {
+    const { workspace, home, cleanup } = createVibeFixture();
+    try {
+      const candidates = [
+        "../outside.txt",
+        "..\\outside.txt",
+        "a\\..\\..\\outside.txt",
+        "..",
+        ".",
+        workspace.root,
+        "/etc/passwd",
+        "src/a.mjs\0bad",
+        "-dash.txt",
+        join(workspace.root, "-dash.txt")
+      ];
+      for (const candidate of candidates) {
+        const result = await runHookRunner(
+          "post-tool",
+          { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: candidate }, tool_response: {} },
+          { cwd: workspace.root, env: toolEnv(workspace, home) }
+        );
+        assert.deepEqual(splitLines(result.stdout), ["{}"], `${JSON.stringify(candidate)} must still emit one frame`);
+        assert.equal(result.exitCode, 0, `${JSON.stringify(candidate)}: ${result.stderr}`);
+        assert.deepEqual(
+          readJsonFile(workspace.statePath).recentTouchedFiles,
+          [],
+          `${JSON.stringify(candidate)} must not be tracked`
+        );
+        assert.equal(existsSync(indexPath(workspace.root)), false, `${JSON.stringify(candidate)} must not write a ledger entry`);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps an escaping symlink out of the touched list and ledger", async (t) => {
+    // A symlink inside the workspace that points outside passes the lexical
+    // containment stage; the shared helper's realpath check must refuse it
+    // so it enters neither recentTouchedFiles nor the attribution ledger.
+    const { workspace, home, cleanup } = createVibeFixture();
+    const outsideDir = join(workspace.root, "..", "vibe-debrief-linkout");
+    const linkPath = join(workspace.root, "escape-link.mjs");
+    try {
+      mkdirSync(outsideDir, { recursive: true });
+      writeFileSync(join(outsideDir, "secret.mjs"), "export const s = 1;\n", "utf8");
+      let made = false;
+      try {
+        symlinkSync(join(outsideDir, "secret.mjs"), linkPath, "file");
+        made = true;
+      } catch (error) {
+        if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+      }
+      if (!made) {
+        t.skip("OS refused symlink creation (no symlink privilege)");
+        return;
+      }
       const result = await runHookRunner(
         "post-tool",
-        { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: target }, tool_response: {} },
+        { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: linkPath }, tool_response: {} },
         { cwd: workspace.root, env: toolEnv(workspace, home) }
       );
       assert.deepEqual(splitLines(result.stdout), ["{}"]);
-      assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, ["..weird.mjs"]);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, []);
+      assert.equal(existsSync(indexPath(workspace.root)), false, "an escaping symlink must not be attributed");
     } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
       cleanup();
     }
   });
@@ -1030,25 +1727,22 @@ describe("PostToolUse attribution ledger", () => {
     }
   });
 
-  it("TODO: emits the required {} frame for valid non-object JSON stdin", {
-    // readStdinJson only guards against parse failures, so `null` reaches
-    // `payload.cwd` and throws. main() is called without a catch, so the hook
-    // exits 1 and never writes the {} frame the lifecycle contract requires.
-    // Review finding: "A syntactically valid but non-object JSON stdin (e.g.
-    // `null`) makes the hook crash ... with no `{}` frame on stdout"
-    // (scripts/hook-runner.mjs:98-104, 381). Reproduced:
-    // `echo null | node scripts/hook-runner.mjs post-tool` -> exit 1, empty
-    // stdout, stderr "TypeError: Cannot read properties of null (reading
-    // 'cwd')".
-  }, async () => {
+  it("emits the required {} frame for valid non-object JSON stdin", async () => {
+    // Story 11.1: every syntactically valid JSON stdin must yield exactly one
+    // lifecycle frame with exit 0 and empty stderr in all four modes.
+    // readStdinJson coerces non-object parses to {} (scripts/hook-runner.mjs
+    // :30-39) and the cwd guard rejects non-string cwd values before
+    // path.resolve sees them ({"cwd":123} used to crash with
+    // ERR_INVALID_ARG_TYPE), so no payload shape can break the contract.
     const { workspace, home, cleanup } = createVibeFixture();
     try {
       for (const mode of ["session-start", "user-prompt", "post-tool", "stop"]) {
-        for (const input of ["null", "123", "\"a string\""]) {
+        for (const input of ["null", "1", "\"x\"", "[]", '{"cwd":123}']) {
           const result = await runHookRunner(mode, input, { cwd: workspace.root, env: toolEnv(workspace, home) });
           assert.equal(result.exitCode, 0, `${mode} ${input} must exit 0 (stderr: ${result.stderr})`);
           assert.equal(splitLines(result.stdout).length, 1, `${mode} ${input} must emit exactly one frame`);
           assert.doesNotThrow(() => JSON.parse(splitLines(result.stdout)[0]), `${mode} ${input} frame must be JSON`);
+          assert.equal(result.stderr, "", `${mode} ${input} must not log to stderr`);
         }
       }
     } finally {
@@ -1056,7 +1750,7 @@ describe("PostToolUse attribution ledger", () => {
     }
   });
 
-  it("keeps stdout free of malformed frames when non-object stdin crashes", async () => {
+  it("keeps stdout free of malformed frames for non-object stdin", async () => {
     // Safe invariant for the same review item: non-object stdin must never
     // leak a partial or non-JSON line, and must produce exactly one {} frame.
     const { workspace, home, cleanup } = createVibeFixture();
@@ -1085,6 +1779,143 @@ describe("PostToolUse attribution ledger", () => {
       // runtime state file is tracked like any other path.
       const ledger = existsSync(indexPath(workspace.root)) ? readJsonFile(indexPath(workspace.root)).attributionLedger : [];
       assert.ok(ledger.length <= 1, `ledger must stay bounded, got ${JSON.stringify(ledger)}`);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("concurrent spawned post-tool hooks leave zero corrupt index JSON", { skip: needsGit }, async () => {
+    const { workspace, home, cleanup } = createVibeFixture();
+    try {
+      const files = [];
+      for (let i = 0; i < 6; i++) {
+        files.push(workspace.write(`src/concurrent-${i}.mjs`, `export const c${i} = ${i};\n`));
+      }
+      const shared = workspace.write("src/shared.mjs", "export const shared = 1;\n");
+      files.push(shared, shared);
+
+      const results = await Promise.all(
+        files.map((filePath) => runHookRunner(
+          "post-tool",
+          { cwd: workspace.root, tool_name: "Edit", tool_input: { file_path: filePath }, tool_response: {} },
+          { cwd: workspace.root, env: toolEnv(workspace, home) }
+        ))
+      );
+
+      for (const result of results) {
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.deepEqual(splitLines(result.stdout), ["{}"]);
+      }
+
+      const rawIndex = readFileSync(indexPath(workspace.root), "utf8");
+      const parsed = JSON.parse(rawIndex);
+      assert.ok(Array.isArray(parsed.attributionLedger), "attributionLedger must be an array");
+      assert.ok(parsed.attributionLedger.length >= 1, "at least one concurrent attribution must persist");
+      assert.ok(parsed.attributionLedger.length <= 500, "ledger must stay within the 500 cap");
+
+      const seenKeys = new Set();
+      for (const entry of parsed.attributionLedger) {
+        assert.equal(typeof entry.relPath, "string");
+        assert.match(entry.blobSha, HEX_SHA);
+        assert.equal(Number.isFinite(entry.timestampMs), true);
+        assert.equal(entry.source, "ai");
+        const key = `${entry.relPath}\0${entry.blobSha}`;
+        assert.equal(seenKeys.has(key), false, `duplicate key survived merge: ${key}`);
+        seenKeys.add(key);
+      }
+
+      const strays = readdirSync(join(workspace.root, ".zcode"))
+        .filter((name) => name.endsWith(".tmp") || name.includes(".corrupt"));
+      assert.deepEqual(strays, [], "zero .tmp or .corrupt* strays may remain");
+
+      // State file must remain valid JSON too
+      assert.doesNotThrow(() => JSON.parse(readFileSync(workspace.statePath, "utf8")));
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("classifies Bash success/failure from numeric exit_code before output regex", async () => {
+    // Story 11.4: a finite numeric exit_code (nested tool_response/toolResponse
+    // or top-level, snake_case or camelCase) decides lastCommandExitZero
+    // BEFORE the /error|failed|exception/i output heuristic, so a successful
+    // command whose stdout merely mentions "error" ("error: 0 problems") is
+    // no longer marked failed and a quiet failure is no longer marked passed.
+    // Absent or non-numeric exit_code still falls back to the heuristic
+    // (string "0" must NOT masquerade as numeric 0).
+    const { workspace, home, cleanup } = createVibeFixture();
+    try {
+      const run = async (partial, expectZero) => {
+        const result = await runHookRunner(
+          "post-tool",
+          { cwd: workspace.root, tool_name: "Bash", ...partial },
+          { cwd: workspace.root, env: toolEnv(workspace, home) }
+        );
+        assert.deepEqual(splitLines(result.stdout), ["{}"], `${JSON.stringify(partial)} must emit one frame`);
+        assert.equal(result.exitCode, 0, `${JSON.stringify(partial)}: ${result.stderr}`);
+        assert.equal(
+          readJsonFile(workspace.statePath).lastCommandExitZero,
+          expectZero,
+          `${JSON.stringify(partial)} must classify as ${expectZero ? "success" : "failure"}`
+        );
+      };
+      const successes = [
+        { exit_code: 0, tool_response: { stdout: "error: 0 problems" } },
+        { tool_response: { stdout: "error: 0 problems", exit_code: 0 } },
+        { toolName: "Bash", toolResponse: { stdout: "0 failed, exception handled", exitCode: 0 } },
+        { exitCode: 0, toolResponse: { stdout: "error: 0 problems" } }
+      ];
+      for (const partial of successes) await run(partial, true);
+      const failures = [
+        { exit_code: 1, tool_response: { stdout: "all done" } },
+        { tool_response: { stdout: "all done", exit_code: 1 } },
+        { exit_code: 127, tool_response: "" }
+      ];
+      for (const partial of failures) await run(partial, false);
+      const fallbacks = [
+        [{ tool_response: { stderr: "Error: boom" } }, false],
+        [{ tool_response: { stderr: "Error: boom", exit_code: "0" } }, false],
+        [{ tool_response: { stdout: "0 errors, ok" } }, true],
+        [{ tool_response: { stdout: "clean" } }, true]
+      ];
+      for (const [partial, expectZero] of fallbacks) await run(partial, expectZero);
+      assert.equal(existsSync(indexPath(workspace.root)), false, "Bash classification must not write a ledger file");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("leaves Bash-driven file writes unattributed (v1 boundary: classifies as human)", { skip: needsGit }, async () => {
+    // Story 11.4: the hooks.json PostToolUse matcher is Edit|Write|Bash, and
+    // Bash payloads carry no file path, so a sed -i / redirect / git checkout
+    // style write never enters the attribution ledger and classifyEdit
+    // honestly reports "human". The hook must not guess paths from command
+    // text; extending the matcher to MultiEdit/NotebookEdit is a v1.1
+    // candidate recorded in epic-attribution-ledger.md.
+    const { workspace, home, cleanup } = createVibeFixture();
+    try {
+      workspace.write("src/via-bash.mjs", "export const version = 1;\n");
+      const result = await runHookRunner(
+        "post-tool",
+        {
+          cwd: workspace.root,
+          tool_name: "Bash",
+          tool_input: { command: "sed -i 's/1/2/' src/via-bash.mjs" },
+          tool_response: { stdout: "", exit_code: 0 }
+        },
+        { cwd: workspace.root, env: toolEnv(workspace, home) }
+      );
+      assert.deepEqual(splitLines(result.stdout), ["{}"]);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.equal(readJsonFile(workspace.statePath).lastCommandExitZero, true);
+      assert.deepEqual(readJsonFile(workspace.statePath).recentTouchedFiles, []);
+      assert.equal(existsSync(indexPath(workspace.root)), false, "Bash writes must not create a ledger entry");
+      const blobSha = getFileBlobSha(workspace.root, "src/via-bash.mjs");
+      assert.equal(
+        classifyEdit(workspace.root, "src/via-bash.mjs", blobSha),
+        "human",
+        "the Bash-driven write must classify as human (documented v1 boundary)"
+      );
     } finally {
       cleanup();
     }

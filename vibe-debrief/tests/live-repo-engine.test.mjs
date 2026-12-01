@@ -848,6 +848,113 @@ describe("live-repo-engine blob SHAs and file reads", () => {
     }
   });
 
+  it("accepts absolute in-workspace paths only when allowAbsolute is set", () => {
+    // Story 11.2: PostToolUse hook payloads carry absolute tool_input paths,
+    // so the hook needs the opt-in absolute branch while every existing
+    // 2-argument caller keeps the relative-only Epic 8.1 contract.
+    const workspace = createTempWorkspace({
+      prefix: "vibe-debrief-abs-",
+      files: { "..foo.txt": "hello\n", "src/..bar.mjs": "export const b = 1;\n", "src/keep.mjs": "x\n" }
+    });
+    try {
+      // Default 2-argument form still refuses absolute paths outright.
+      assert.equal(resolveWorkspacePath(workspace.root, join(workspace.root, "src", "keep.mjs")), null);
+      assert.equal(resolveWorkspacePath(workspace.root, join(workspace.root, "..foo.txt")), null);
+      // Absolute candidates inside the workspace are accepted and normalized.
+      const absFoo = resolveWorkspacePath(workspace.root, join(workspace.root, "..foo.txt"), { allowAbsolute: true });
+      assert.equal(absFoo?.rel, "..foo.txt");
+      assert.equal(absFoo?.abs, join(workspace.root, "..foo.txt"));
+      assert.equal(
+        resolveWorkspacePath(workspace.root, join(workspace.root, "src", "..bar.mjs"), { allowAbsolute: true })?.rel,
+        "src/..bar.mjs"
+      );
+      // Literal win32 cross-drive probe, valid on win32 and POSIX alike: a
+      // C: target can never live inside a D: workspace, whatever the separator.
+      assert.equal(resolveWorkspacePath("D:\\workspace", "C:\\Windows\\win.ini", { allowAbsolute: true }), null);
+      assert.equal(resolveWorkspacePath("D:\\workspace", "C:/Windows/win.ini", { allowAbsolute: true }), null);
+      assert.equal(resolveWorkspacePath("D:\\workspace", "c:\\Windows\\win.ini", { allowAbsolute: true }), null);
+      // A prefix-sibling directory is not the workspace.
+      assert.equal(resolveWorkspacePath("D:\\ws", "D:\\ws-other\\secret.txt", { allowAbsolute: true }), null);
+      assert.equal(
+        resolveWorkspacePath(workspace.root, join(workspace.root, "..", "sibling-secret.txt"), { allowAbsolute: true }),
+        null
+      );
+      if (process.platform === "win32") {
+        assert.equal(resolveWorkspacePath("D:\\workspace", "D:\\workspace\\..foo.txt", { allowAbsolute: true })?.rel, "..foo.txt");
+        assert.equal(resolveWorkspacePath("D:\\workspace", "d:/workspace/src/..bar.mjs", { allowAbsolute: true })?.rel, "src/..bar.mjs");
+      }
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("refuses drive-relative, UNC, traversal, NUL, dash and root-self even with allowAbsolute", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-absbad-", files: { "src/keep.mjs": "x\n" } });
+    try {
+      const hostile = [
+        "C:drive-relative.txt",
+        "D:foo.txt",
+        "\\\\server\\share\\file.txt",
+        "//server/share/file.txt",
+        "\\\\?\\C:\\Windows\\win.ini",
+        "../outside.txt",
+        "..\\outside.txt",
+        "a/../../outside.txt",
+        "a\\..\\..\\outside.txt",
+        "..",
+        ".",
+        "/etc/passwd",
+        "-dash.txt",
+        "src/bad\0null.mjs"
+      ];
+      for (const candidate of hostile) {
+        assert.equal(resolveWorkspacePath(workspace.root, candidate, { allowAbsolute: true }), null,
+          `${JSON.stringify(candidate)} must be refused with allowAbsolute`);
+        assert.equal(resolveWorkspacePath(workspace.root, candidate), null,
+          `${JSON.stringify(candidate)} must be refused by the default form`);
+      }
+      // Absolute spellings of the same refusals.
+      assert.equal(resolveWorkspacePath(workspace.root, join(workspace.root, "-dash.txt"), { allowAbsolute: true }), null);
+      assert.equal(resolveWorkspacePath(workspace.root, workspace.root, { allowAbsolute: true }), null);
+      // Drive-less "/" and "\" absolutes depend on hidden cwd drive state.
+      assert.equal(resolveWorkspacePath(workspace.root, "\\Windows\\win.ini", { allowAbsolute: true }), null);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+
+  it("refuses an escaping symlink even with allowAbsolute", (t) => {
+    // A symlink inside the workspace pointing outside passes the lexical
+    // check; the realpathSync containment stage must still refuse it (the
+    // same divergence Story 11.2 fixed for the post-tool touched list).
+    const parent = mkdtempSync(join(tmpdir(), "vibe-debrief-linkout-"));
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-linkin-", files: {} });
+    try {
+      const secretDir = join(parent, "outside");
+      mkdirSync(secretDir, { recursive: true });
+      const secret = join(secretDir, "secret.mjs");
+      writeFileSync(secret, "export const s = 1;\n", "utf8");
+      const linkPath = join(workspace.root, "escape-link.mjs");
+      let made = false;
+      try {
+        symlinkSync(secret, linkPath, "file");
+        made = true;
+      } catch (error) {
+        if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+      }
+      if (!made) {
+        t.skip("OS refused symlink creation (no symlink privilege)");
+        return;
+      }
+      assert.equal(resolveWorkspacePath(workspace.root, "escape-link.mjs", { allowAbsolute: true }), null);
+      assert.equal(resolveWorkspacePath(workspace.root, linkPath, { allowAbsolute: true }), null);
+      assert.equal(getFileBlobSha(workspace.root, "escape-link.mjs"), null);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+      workspace.cleanup();
+    }
+  });
+
   it("refuses an invalid workspaceRoot instead of throwing", () => {
     // resolveWorkspacePath guards `typeof workspaceRoot !== "string" || !root`;
     // before the fix, null/""/undefined roots threw TypeError from resolve().

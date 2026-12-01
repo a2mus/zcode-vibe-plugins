@@ -378,6 +378,7 @@ function createPanelTestHarness({
   return {
     body,
     documentElement,
+    elements,
     diagramSvg: elements.get("diagramSvg"),
     microBlockConcepts: elements.get("microBlockConcepts"),
     freshnessPulse: elements.get("freshnessPulse"),
@@ -403,6 +404,13 @@ function createPanelTestHarness({
         params: { structuredContent: panelStatePayload() }
       });
     },
+    pushState(extraState) {
+      dispatchWindowMessage({
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: { structuredContent: { ...panelStatePayload(), ...extraState } }
+      });
+    },
     async flush() {
       await new Promise((r) => setTimeout(r, 15));
     }
@@ -417,7 +425,7 @@ describe("DESIGN.md CSS custom properties & legacy aliases", () => {
     /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/
   );
 
-  it("defines every DESIGN.md Dark HUD token in :root", () => {
+  it("defines every DESIGN.md Dark HUD color, rounded, and spacing token in :root", () => {
     const expectedDark = {
       "--bg-app": "#090d13",
       "--bg-surface": "#101620",
@@ -436,31 +444,41 @@ describe("DESIGN.md CSS custom properties & legacy aliases", () => {
       "--accent": "#38bdf8",
       "--accent-soft": "rgba(56, 189, 248, 0.14)",
       "--accent-border": "rgba(56, 189, 248, 0.36)",
-      "--ok": "#34d399",
-      "--ok-soft": "rgba(52, 211, 153, 0.13)",
-      "--ok-subtle": "rgba(52, 211, 153, 0.05)",
-      "--ok-border": "rgba(52, 211, 153, 0.36)",
-      "--warn": "#fbbf24",
-      "--warn-soft": "rgba(251, 191, 36, 0.14)",
-      "--warn-border": "rgba(251, 191, 36, 0.38)",
+      "--fresh": "#34d399",
+      "--fresh-soft": "rgba(52, 211, 153, 0.12)",
+      "--fresh-stroke": "rgba(52, 211, 153, 0.44)",
+      "--stale": "#fbbf24",
+      "--stale-soft": "rgba(251, 191, 36, 0.12)",
+      "--stale-stroke": "rgba(251, 191, 36, 0.52)",
       "--risk": "#fb7185",
       "--risk-soft": "rgba(251, 113, 133, 0.14)",
       "--risk-border": "rgba(251, 113, 133, 0.38)",
-      "--purple": "#a78bfa",
-      "--purple-soft": "rgba(167, 139, 250, 0.14)",
-      "--purple-border": "rgba(167, 139, 250, 0.35)",
-      "--teal": "#2dd4bf",
-      "--teal-soft": "rgba(45, 212, 191, 0.14)",
-      "--teal-border": "rgba(45, 212, 191, 0.35)",
-      "--brand-sky": "#0ea5e9",
-      "--brand-indigo": "#6366f1",
-      "--explainer-stage-bg": "#070b12",
-      "--excalidraw-stage-bg": "#faf8f2",
-      "--excalidraw-ink": "#1e293b",
+      "--guide": "#a78bfa",
+      "--guide-soft": "rgba(167, 139, 250, 0.14)",
+      "--guide-border": "rgba(167, 139, 250, 0.35)",
       "--grid-dot": "rgba(148, 163, 184, 0.12)",
-      "--canvas-grid-line": "rgba(56, 189, 248, 0.08)",
-      "--telemetry-pill-bg": "rgba(12, 17, 26, 0.84)",
-      "--white": "#ffffff"
+      "--rounded-xs": "5px",
+      "--rounded-sm": "8px",
+      "--rounded-md": "12px",
+      "--rounded-lg": "16px",
+      "--rounded-shell": "18px",
+      "--rounded-full": "9999px",
+      "--space-1": "4px",
+      "--space-2": "8px",
+      "--space-3": "12px",
+      "--space-4": "16px",
+      "--space-5": "20px",
+      "--space-6": "24px",
+      "--hud-padding": "16px",
+      "--canvas-padding": "24px",
+      "--card-padding": "16px",
+      "--section-gap": "16px",
+      "--header-height": "44px",
+      "--sidebar-min-width": "320px",
+      "--sidebar-max-width": "460px",
+      "--wide-canvas-min-width": "740px",
+      "--diagram-viewbox-width": "460px",
+      "--wide-diagram-viewbox-width": "760px"
     };
     for (const [token, expected] of Object.entries(expectedDark)) {
       assert.equal(darkVars[token], expected, `Dark HUD token ${token} mismatch`);
@@ -485,25 +503,56 @@ describe("DESIGN.md CSS custom properties & legacy aliases", () => {
       "--accent": "#0284c7",
       "--accent-soft": "rgba(2, 132, 199, 0.1)",
       "--accent-border": "rgba(2, 132, 199, 0.34)",
-      "--ok": "#059669",
-      "--ok-soft": "rgba(5, 150, 105, 0.1)",
-      "--ok-border": "rgba(5, 150, 105, 0.34)",
-      "--warn": "#b45309",
-      "--warn-soft": "rgba(217, 119, 6, 0.12)",
-      "--warn-border": "rgba(217, 119, 6, 0.36)",
+      "--fresh": "#059669",
+      "--fresh-soft": "rgba(5, 150, 105, 0.1)",
+      "--fresh-stroke": "rgba(5, 150, 105, 0.44)",
+      "--stale": "#b45309",
+      "--stale-soft": "rgba(217, 119, 6, 0.12)",
+      "--stale-stroke": "rgba(217, 119, 6, 0.52)",
       "--risk": "#be123c",
       "--risk-soft": "rgba(225, 29, 72, 0.1)",
       "--risk-border": "rgba(225, 29, 72, 0.34)",
-      "--purple": "#6d28d9",
-      "--purple-soft": "rgba(109, 40, 217, 0.1)",
-      "--purple-border": "rgba(109, 40, 217, 0.3)",
-      "--teal": "#0d9488",
-      "--teal-soft": "rgba(13, 148, 136, 0.1)",
-      "--teal-border": "rgba(13, 148, 136, 0.3)",
+      "--guide": "#6d28d9",
+      "--guide-soft": "rgba(109, 40, 217, 0.1)",
+      "--guide-border": "rgba(109, 40, 217, 0.3)",
       "--grid-dot": "rgba(30, 41, 59, 0.12)"
     };
     for (const [token, expected] of Object.entries(expectedLight)) {
       assert.equal(lightVars[token], expected, `Field Desk Light token ${token} mismatch`);
+    }
+  });
+
+  it("covers 100% of ux-vibecompass-v1/DESIGN.md frontmatter color, rounded, and spacing token names", () => {
+    const designMd = readFileSync(
+      new URL("../_bmad-output/initiative-vibe-debrief/ux-vibecompass-v1/DESIGN.md", import.meta.url),
+      "utf8"
+    );
+    const fmMatch = designMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, "ux-vibecompass-v1/DESIGN.md must have YAML frontmatter");
+    const fm = fmMatch[1];
+
+    const colorsBlock = fm.match(/^colors:\r?\n([\s\S]*?)^typography:/m)?.[1] || "";
+    const roundedBlock = fm.match(/^rounded:\r?\n([\s\S]*?)^spacing:/m)?.[1] || "";
+    const spacingBlock = fm.match(/^spacing:\r?\n([\s\S]*?)^components:/m)?.[1] || "";
+
+    for (const m of colorsBlock.matchAll(/^\s{2}([a-z0-9-]+):/gm)) {
+      const key = m[1];
+      if (key.endsWith("-light")) {
+        const cssVar = `--${key.slice(0, -"-light".length)}`;
+        assert.ok(lightVars[cssVar], `Field Desk Light CSS must define ${cssVar} from DESIGN.md ${key}`);
+      } else {
+        const cssVar = `--${key}`;
+        assert.ok(darkVars[cssVar], `Night-Watch Dark CSS must define ${cssVar} from DESIGN.md ${key}`);
+      }
+    }
+    for (const m of roundedBlock.matchAll(/^\s{2}([a-z0-9-]+):/gm)) {
+      const cssVar = `--rounded-${m[1]}`;
+      assert.ok(darkVars[cssVar], `CSS :root must define ${cssVar} from DESIGN.md rounded.${m[1]}`);
+    }
+    for (const m of spacingBlock.matchAll(/^\s{2}'?([a-z0-9-]+)'?:/gm)) {
+      const key = m[1];
+      const cssVar = /^\d+$/.test(key) ? `--space-${key}` : `--${key}`;
+      assert.ok(darkVars[cssVar], `CSS :root must define ${cssVar} from DESIGN.md spacing.${key}`);
     }
   });
 
@@ -544,7 +593,7 @@ describe("DESIGN.md CSS custom properties & legacy aliases", () => {
   it("removes hardcoded #0b0f17 and #070b12 from CSS component rules", () => {
     const rulesAfterLightBlock = styleText.slice(styleText.indexOf("box-sizing: border-box"));
     assert.equal(rulesAfterLightBlock.includes("#0b0f17"), false, "CSS rules must use tokens instead of #0b0f17");
-    assert.equal(rulesAfterLightBlock.includes("#070b12"), false, "CSS rules must use --explainer-stage-bg instead of #070b12");
+    assert.equal(rulesAfterLightBlock.includes("#070b12"), false, "CSS rules must use tokens instead of #070b12");
   });
 
   it("satisfies WCAG 2.1 AA contrast floors (>= 4.5:1 text, >= 3:1 strokes/accents) in both themes", () => {
@@ -564,7 +613,7 @@ describe("DESIGN.md CSS custom properties & legacy aliases", () => {
             `${label} ${textToken} (${palette[textToken]}) on ${bgToken} (${palette[bgToken]}) contrast ${ratio.toFixed(2)} < 4.5`
           );
         }
-        for (const strokeToken of ["--accent", "--ok", "--warn", "--risk", "--purple", "--teal"]) {
+        for (const strokeToken of ["--accent", "--fresh", "--stale", "--risk", "--guide"]) {
           const ratio = contrastRatio(palette[strokeToken], palette[bgToken]);
           assert.ok(
             ratio >= 3.0,
@@ -577,423 +626,64 @@ describe("DESIGN.md CSS custom properties & legacy aliases", () => {
         onAccentRatio >= 4.5,
         `${label} --text-on-accent (${palette["--text-on-accent"]}) on --accent (${palette["--accent"]}) contrast ${onAccentRatio.toFixed(2)} < 4.5`
       );
-      const onWarnRatio = contrastRatio(palette["--text-on-warn"], palette["--warn"]);
+      const onWarnRatio = contrastRatio(palette["--text-on-warn"], palette["--stale"]);
       assert.ok(
         onWarnRatio >= 4.5,
-        `${label} --text-on-warn (${palette["--text-on-warn"]}) on --warn (${palette["--warn"]}) contrast ${onWarnRatio.toFixed(2)} < 4.5`
+        `${label} --text-on-warn (${palette["--text-on-warn"]}) on --stale (${palette["--stale"]}) contrast ${onWarnRatio.toFixed(2)} < 4.5`
       );
     }
   });
 });
 
-describe("renderInteractiveDiagram & CSP static safety", () => {
+describe("Calm HUD CSP static safety & resolveThemeTokens parity", () => {
   const scriptText = extractInlineScript(PANEL_HTML);
-  const diagramFnSource = extractFunctionSource(scriptText, "renderInteractiveDiagram");
-  const grammarBuilderSource = extractFunctionSource(scriptText, "build5GrammarSvgMarkup");
-
-  it("contains zero hardcoded dark-only hex or rgba literals in renderInteractiveDiagram and build5GrammarSvgMarkup", () => {
-    const forbidden = [
-      "#0b0f17",
-      "#131a26",
-      "#f0f6fc",
-      "#9ba7b8",
-      "#38bdf8",
-      "#fb7185",
-      "#fbbf24",
-      "#34d399",
-      "rgba(56,189,248"
-    ];
-    for (const [fnName, src] of [
-      ["renderInteractiveDiagram", diagramFnSource],
-      ["build5GrammarSvgMarkup", grammarBuilderSource]
-    ]) {
-      for (const literal of forbidden) {
-        assert.equal(
-          src.includes(literal),
-          false,
-          `${fnName} must not hardcode ${literal}`
-        );
-      }
-    }
-    assert.ok(
-      diagramFnSource.includes("resolveThemeTokens()"),
-      "renderInteractiveDiagram must resolve theme tokens dynamically"
-    );
-  });
+  const resolveFnSource = extractFunctionSource(scriptText, "resolveThemeTokens");
 
   it("stays compliant with unsafeEval: false and zero inline event handlers", () => {
     assert.equal(/\son(?:click|change|input|submit)\s*=\s*["']/i.test(PANEL_HTML), false);
     assert.equal(/\beval\s*\(/.test(PANEL_HTML), false);
     assert.equal(/\bnew\s+Function\b/.test(PANEL_HTML), false);
+    assert.ok(resolveFnSource.includes("getComputedStyle"), "resolveThemeTokens must read computed CSS variables");
   });
-});
 
-const multiRiskDebrief = buildDebriefFixture({
-    diagram: {
-      diagramType: "architecture",
-      title: "Theme Parity Diagram",
-      nodes: [
-        { id: "n1", label: "Safe Node", sublabel: "Verified", role: "Input", risk: "low", status: "done" },
-        { id: "n2", label: "Active Node", sublabel: "In flight", role: "Logic", risk: "low", status: "active" },
-        { id: "n3", label: "Warn Node", sublabel: "Medium risk", role: "State", risk: "medium", status: "done" },
-        { id: "n4", label: "Danger Node", sublabel: "High risk", role: "Auth", risk: "high", status: "done" }
-      ],
-      edges: [
-        { from: "n1", to: "n2", stepNumber: 1, label: "Step 1", risk: "low" },
-        { from: "n2", to: "n3", stepNumber: 2, label: "Step 2", risk: "medium" },
-        { from: "n3", to: "n4", stepNumber: 3, label: "Step 3", risk: "high" }
-      ]
-    }
-});
-
-const complexExplainerDebrief = buildDebriefFixture({
-  ...multiRiskDebrief,
-  complexity: { level: "complex", score: 5, reason: "Multi-file theme flow" },
-  explainerScenes: [
-    {
-      title: "Trace the flow",
-      narration: "Follow the accent pulse across the nodes.",
-      durationSec: 7,
-      highlightNodeIds: ["n2", "n4"],
-      visualType: "audit-warning",
-      callout: "Watch the highlighted node."
-    },
-    {
-      title: "Verify the result",
-      narration: "Check the proof before shipping.",
-      durationSec: 7,
-      highlightNodeIds: ["n4"],
-      visualType: "flow"
-    }
-  ]
-});
-
-describe("Live host theme sync & SVG diagram parity", () => {
-  it("initializes with hostContext.theme='light' and renders Field Desk Light SVG tokens", async () => {
-    const harness = createPanelTestHarness({ initTheme: "light", debrief: multiRiskDebrief });
+  it("initializes with hostContext.theme='light' and toggles cleanly on host-context-changed", async () => {
+    const harness = createPanelTestHarness({ initTheme: "light" });
     await harness.flush();
 
     assert.equal(harness.body.classList.contains("theme-light"), true);
     assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
 
-    const svg = harness.diagramSvg.innerHTML;
-    // Light tokens present
-    assert.ok(svg.includes("#0284c7"), "Light accent #0284c7 must appear in arrow/active node");
-    assert.ok(svg.includes("#059669"), "Light ok #059669 must appear in low-risk node");
-    assert.ok(svg.includes("#b45309"), "Light warn #b45309 must appear in medium-risk node/edge");
-    assert.ok(svg.includes("#be123c"), "Light risk #be123c must appear in high-risk node/edge");
-    assert.ok(svg.includes("#ffffff"), "Light card fill #ffffff must appear in nodes");
-    assert.ok(svg.includes("#efeae0"), "Light bgApp #efeae0 must appear in step badge circle");
-    assert.ok(svg.includes("#17202e"), "Light textPrimary #17202e must appear in labels");
-    assert.ok(svg.includes("#4c5a6d"), "Light textSecondary #4c5a6d must appear in sublabels");
-
-    // Dark-only literals absent
-    for (const darkHex of ["#131a26", "#0b0f17", "#f0f6fc", "#9ba7b8", "#38bdf8", "#fb7185", "#fbbf24", "#34d399"]) {
-      assert.equal(svg.includes(darkHex), false, `Dark-only literal ${darkHex} leaked into light SVG`);
-    }
-  });
-
-  it("defaults safely to dark when ui/initialize omits hostContext.theme", async () => {
-    const harness = createPanelTestHarness({ omitInitTheme: true, debrief: multiRiskDebrief });
-    await harness.flush();
-
+    harness.notifyHostTheme("dark");
     assert.equal(harness.body.classList.contains("theme-light"), false);
     assert.equal(harness.documentElement.getAttribute("data-theme"), "dark");
-
-    const svg = harness.diagramSvg.innerHTML;
-    assert.ok(svg.includes("#38bdf8"));
-    assert.ok(svg.includes("#182130"));
-    assert.ok(svg.includes("#e7edf6"));
-  });
-
-  it("re-renders #diagramSvg immediately on ui/notifications/host-context-changed light <-> dark toggles", async () => {
-    const harness = createPanelTestHarness({ initTheme: "dark", debrief: multiRiskDebrief });
-    await harness.flush();
-
-    assert.equal(harness.documentElement.getAttribute("data-theme"), "dark");
-    assert.ok(harness.diagramSvg.innerHTML.includes("#182130"));
 
     harness.notifyHostTheme("light");
     assert.equal(harness.body.classList.contains("theme-light"), true);
     assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
-    assert.ok(harness.diagramSvg.innerHTML.includes("#ffffff"));
-    assert.ok(harness.diagramSvg.innerHTML.includes("#0284c7"));
-    assert.equal(harness.diagramSvg.innerHTML.includes("#182130"), false);
-
-    harness.notifyHostTheme("dark");
-    assert.equal(harness.body.classList.contains("theme-light"), false);
-    assert.equal(harness.documentElement.getAttribute("data-theme"), "dark");
-    assert.ok(harness.diagramSvg.innerHTML.includes("#182130"));
-    assert.ok(harness.diagramSvg.innerHTML.includes("#38bdf8"));
-    assert.equal(harness.diagramSvg.innerHTML.includes("#0284c7"), false);
   });
 
-  it("safely skips diagram re-render when host-context-changed fires before state loads", () => {
-    const harness = createPanelTestHarness({ initTheme: "dark", debrief: multiRiskDebrief });
-    assert.doesNotThrow(() => harness.notifyHostTheme("light"));
-    assert.equal(harness.body.classList.contains("theme-light"), true);
-    assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
-  });
-
-  it("renders empty diagram placeholder using resolved textSecondary token under both themes", async () => {
-    const emptyDebrief = buildDebriefFixture({
-      diagram: { diagramType: "architecture", title: "Empty", nodes: [], edges: [] }
-    });
-    const harness = createPanelTestHarness({ initTheme: "light", debrief: emptyDebrief });
+  it("defaults safely to dark when ui/initialize omits hostContext.theme and matchMedia is absent", async () => {
+    const harness = createPanelTestHarness({ omitInitTheme: true });
     await harness.flush();
 
-    assert.ok(harness.diagramSvg.innerHTML.includes('fill="#4c5a6d"'));
-    assert.equal(harness.diagramSvg.innerHTML.includes("#9ba7b8"), false);
+    assert.equal(harness.body.classList.contains("theme-light"), false);
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "dark");
+  });
 
-    harness.notifyHostTheme("dark");
-    assert.ok(harness.diagramSvg.innerHTML.includes('fill="#9aa9be"'));
-    assert.equal(harness.diagramSvg.innerHTML.includes("#9ba7b8"), false);
+  it("uses OS prefers-color-scheme: light when host omits theme and preference is auto", async () => {
+    const harness = createPanelTestHarness({ omitInitTheme: true, osLight: true });
+    await harness.flush();
+
+    assert.equal(harness.body.classList.contains("theme-light"), true);
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
   });
 
   it("falls back to DESIGN.md theme tokens when getComputedStyle returns empty values", async () => {
-    const harness = createPanelTestHarness({
-      initTheme: "light",
-      debrief: multiRiskDebrief,
-      emptyComputedStyles: true
-    });
+    const harness = createPanelTestHarness({ initTheme: "light", emptyComputedStyles: true });
     await harness.flush();
 
-    assert.ok(harness.diagramSvg.innerHTML.includes("#0284c7"));
-    assert.ok(harness.diagramSvg.innerHTML.includes("#ffffff"));
-
-    harness.notifyHostTheme("dark");
-    assert.ok(harness.diagramSvg.innerHTML.includes("#38bdf8"));
-    assert.ok(harness.diagramSvg.innerHTML.includes("#182130"));
-  });
-
-  it("escapes dynamic SVG labels, sublabels, ids, and edge steps against XSS", async () => {
-    const hostileDebrief = buildDebriefFixture({
-      diagram: {
-        diagramType: "architecture",
-        title: "XSS Test",
-        nodes: [
-          {
-            id: 'n1" onclick="alert(1)',
-            label: "<script>alert(1)</script>",
-            sublabel: '"><img src=x>',
-            role: "Input",
-            risk: "unknown",
-            status: "unknown"
-          }
-        ],
-        edges: []
-      }
-    });
-    const harness = createPanelTestHarness({ initTheme: "light", debrief: hostileDebrief });
-    await harness.flush();
-
-    const svg = harness.diagramSvg.innerHTML;
-    assert.equal(svg.includes("<script>"), false);
-    assert.equal(svg.includes("<img"), false);
-    assert.ok(svg.includes("&lt;script&gt;"));
-    assert.ok(svg.includes("&quot;"));
-    // Unknown risk/status defaults cleanly to ok (#059669 in light mode)
-    assert.ok(svg.includes("#059669"));
-  });
-
-  it("renders all 5 diagramSpec grammars in both Dark HUD and Field Desk Light without dark-literal leakage", async () => {
-    const grammars = ["sequence", "flow-diff", "subway-map", "before-after", "decision-tree"];
-    for (const grammar of grammars) {
-      const debrief = buildDebriefFixture({
-        diagramSpec: {
-          grammar,
-          title: `${grammar} theme check`,
-          nodes: [
-            { id: "n1", label: "Before Node", role: "Input", lane: "before", risk: "high", status: "warning" },
-            { id: "n2", label: "Mid Node", role: "Logic", lane: "after", risk: "medium", status: "active" },
-            { id: "n3", label: "After Node", role: "Output", lane: "after", risk: "low", status: "done" }
-          ],
-          edges: [
-            { from: "n1", to: "n2", stepNumber: 1, risk: "high" },
-            { from: "n2", to: "n3", stepNumber: 2, risk: "low" }
-          ]
-        },
-        diagram: undefined
-      });
-      const harness = createPanelTestHarness({ initTheme: "light", debrief });
-      await harness.flush();
-
-      const lightSvg = harness.diagramSvg.innerHTML;
-      assert.equal(harness.diagramSvg.getAttribute("data-grammar"), grammar);
-      assert.ok(lightSvg.includes("#ffffff"), `${grammar} light nodes must use #ffffff card fill`);
-      assert.ok(lightSvg.includes("#17202e"), `${grammar} light labels must use #17202e primary text`);
-      for (const darkHex of ["#182130", "#e7edf6", "#38bdf8", "#fb7185", "#fbbf24", "#34d399"]) {
-        assert.equal(lightSvg.includes(darkHex), false, `${grammar} light SVG leaked dark literal ${darkHex}`);
-      }
-
-      harness.notifyHostTheme("dark");
-      const darkSvg = harness.diagramSvg.innerHTML;
-      assert.ok(darkSvg.includes("#182130"), `${grammar} dark nodes must use #182130 card fill`);
-      assert.ok(darkSvg.includes("#e7edf6"), `${grammar} dark labels must use #e7edf6 primary text`);
-      assert.equal(darkSvg.includes("#ffffff"), false, `${grammar} dark SVG leaked light literal #ffffff`);
-    }
-  });
-});
-
-describe("Canvas explainer theme parity (drawExplainerFrame)", () => {
-  const scriptText = extractInlineScript(PANEL_HTML);
-  const drawFnSource = extractFunctionSource(scriptText, "drawExplainerFrame");
-  const opStyles = (ops) => ops.map((o) => o.style);
-
-  it("contains zero hardcoded dark-only literals and resolves theme tokens", () => {
-    const forbidden = [
-      "#0b0f17",
-      "#131a26",
-      "#f0f6fc",
-      "#9ba7b8",
-      "#38bdf8",
-      "#fb7185",
-      "#fbbf24",
-      "#34d399",
-      "#2a354b",
-      "#1c2536",
-      "rgba(56, 189, 248"
-    ];
-    for (const literal of forbidden) {
-      assert.equal(drawFnSource.includes(literal), false, `drawExplainerFrame must not hardcode ${literal}`);
-    }
-    assert.ok(drawFnSource.includes("resolveThemeTokens()"), "drawExplainerFrame must resolve theme tokens");
-  });
-
-  it("draws the Dark HUD stage, grid, nodes, and text under the dark theme", async () => {
-    const harness = createPanelTestHarness({ initTheme: "dark", debrief: complexExplainerDebrief });
-    await harness.flush();
-
-    const styles = opStyles(harness.canvasOps);
-    assert.ok(harness.canvasOps.length > 0, "explainer canvas must draw on state load");
-    for (const expected of [
-      "#070b12", // explainer stage background
-      "rgba(56, 189, 248, 0.08)", // blueprint grid line
-      "#182130", // bgCard node fill
-      "rgba(56, 189, 248, 0.14)", // accentSoft active node fill
-      "rgba(148, 163, 184, 0.28)", // borderStrong edges/inactive strokes
-      "#e7edf6", // textPrimary labels
-      "#9aa9be", // textSecondary sublabels
-      "#38bdf8", // accent pulse/callout/timeline
-      "#fbbf24", // warn title + medium risk
-      "#fb7185", // risk high node + audit-warning active stroke
-      "#34d399", // ok low risk
-      "#1e293b" // bgCardHover timeline track
-    ]) {
-      assert.ok(styles.includes(expected), `Dark canvas draw must use token ${expected}`);
-    }
-    for (const lightOnly of ["#0284c7", "#ffffff", "#17202e", "#4c5a6d", "#f1ece1", "#be123c", "#b45309", "#059669"]) {
-      assert.equal(styles.includes(lightOnly), false, `Light-only token ${lightOnly} leaked into dark canvas`);
-    }
-  });
-
-  it("draws the Field Desk Light stage, grid, nodes, and text under the light theme", async () => {
-    const harness = createPanelTestHarness({ initTheme: "light", debrief: complexExplainerDebrief });
-    await harness.flush();
-
-    const styles = opStyles(harness.canvasOps);
-    assert.ok(harness.canvasOps.length > 0, "explainer canvas must draw on state load");
-    for (const expected of [
-      "#f1ece1", // light explainer stage (bg-elevated-light)
-      "rgba(2, 132, 199, 0.08)", // light blueprint grid line
-      "#ffffff", // bgCard node fill
-      "rgba(2, 132, 199, 0.1)", // accentSoft active node fill
-      "rgba(30, 41, 59, 0.24)", // borderStrong edges/inactive strokes
-      "#17202e", // textPrimary labels
-      "#4c5a6d", // textSecondary sublabels
-      "#0284c7", // accent pulse/callout/timeline
-      "#b45309", // warn title + medium risk
-      "#be123c", // risk high node + audit-warning active stroke
-      "#059669", // ok low risk
-      "#f3efe6" // bgCardHover timeline track
-    ]) {
-      assert.ok(styles.includes(expected), `Light canvas draw must use token ${expected}`);
-    }
-    for (const darkOnly of ["#070b12", "#131a26", "#182130", "#e7edf6", "#9ba7b8", "#38bdf8", "#fb7185", "#fbbf24", "#34d399"]) {
-      assert.equal(styles.includes(darkOnly), false, `Dark-only literal ${darkOnly} leaked into light canvas`);
-    }
-  });
-
-  it("re-draws the explainer canvas immediately on host-context-changed light <-> dark toggles", async () => {
-    const harness = createPanelTestHarness({ initTheme: "dark", debrief: complexExplainerDebrief });
-    await harness.flush();
-
-    let mark = harness.canvasOps.length;
-    harness.notifyHostTheme("light");
-    let fresh = opStyles(harness.canvasOps.slice(mark));
-    assert.ok(fresh.length > 0, "theme toggle must re-draw the canvas");
-    assert.ok(fresh.includes("#f1ece1") && fresh.includes("#0284c7") && fresh.includes("#ffffff"));
-    assert.equal(fresh.includes("#070b12"), false);
-    assert.equal(fresh.includes("#38bdf8"), false);
-
-    mark = harness.canvasOps.length;
-    harness.notifyHostTheme("dark");
-    fresh = opStyles(harness.canvasOps.slice(mark));
-    assert.ok(fresh.includes("#070b12") && fresh.includes("#38bdf8") && fresh.includes("#182130"));
-    assert.equal(fresh.includes("#f1ece1"), false);
-    assert.equal(fresh.includes("#0284c7"), false);
-  });
-
-  it("falls back to DESIGN.md canvas tokens when getComputedStyle returns empty values", async () => {
-    const harness = createPanelTestHarness({
-      initTheme: "light",
-      debrief: complexExplainerDebrief,
-      emptyComputedStyles: true
-    });
-    await harness.flush();
-
-    const styles = opStyles(harness.canvasOps);
-    assert.ok(styles.includes("#f1ece1"), "light stage fallback must apply");
-    assert.ok(styles.includes("#0284c7"), "light accent fallback must apply");
-    assert.ok(styles.includes("rgba(2, 132, 199, 0.08)"), "light grid fallback must apply");
-  });
-});
-
-describe("Story 7.1 — Stage 1 104px micro-visual theme parity", () => {
-  const conceptDebrief = {
-    id: "turn-stage1-theme",
-    responseType: "implementation",
-    tldrHeadline: "Added SSE concept drawer.",
-    touchedFiles: [{ path: "src/sse.mjs", shortName: "sse.mjs", role: "Logic", risk: "low" }],
-    complexity: { level: "simple", score: 2, reason: "Focused turn" },
-    waitingOnYou: { state: "none", label: "All Clear", prompt: "Ready.", chips: [] },
-    microBlocks: ["diagram", "proof-audit", "concepts"],
-    concepts: [
-      {
-        slug: "sse-stream",
-        label: "SSE Stream",
-        techSymbol: "EventSource",
-        targetPlugin: "visualize",
-        stage1: {
-          definition: "Server pushes chunks over one open connection.",
-          analogy: "Like a live radio feed.",
-          microVisualSpec: { type: "loop-3node", nodes: ["Client", "Stream", "Chunk"] }
-        }
-      }
-    ]
-  };
-
-  it("renders the 104px stage1 micro-visual in Dark HUD and Field Desk Light and re-renders on host-context-changed", async () => {
-    const harness = createPanelTestHarness({ initTheme: "dark", debrief: conceptDebrief });
-    await harness.flush();
-
-    const block = harness.microBlockConcepts;
-    const pill = block.querySelectorAll(".concept-pill")[0];
-    assert.ok(pill, "concept-pill must render");
-    pill.dispatchEvent({ type: "click" });
-
-    assert.ok(block.innerHTML.includes('id="stage1MicroSvg"'), "stage1MicroSvg must render");
-    assert.ok(block.innerHTML.includes('data-theme="dark"'), "dark micro-visual must tag dark theme");
-    assert.ok(block.innerHTML.includes("#121924"), "dark micro-visual must use Dark HUD --bg-panel");
-    assert.ok(block.innerHTML.includes("#38bdf8"), "dark micro-visual must use Dark HUD --accent");
-
-    harness.notifyHostTheme("light");
-    assert.ok(block.innerHTML.includes('id="stage1MicroSvg"'), "stage1MicroSvg must remain open after theme toggle");
-    assert.ok(block.innerHTML.includes('data-theme="light"'), "light micro-visual must tag light theme");
-    assert.ok(block.innerHTML.includes("#fbf9f4"), "light micro-visual must use Field Desk Light --bg-panel");
-    assert.ok(block.innerHTML.includes("#0284c7"), "light micro-visual must use Field Desk Light --accent");
-    assert.equal(block.innerHTML.includes("#121924"), false, "dark-only bg-panel must not leak into light micro-visual");
-    assert.equal(block.innerHTML.includes("#38bdf8"), false, "dark-only accent must not leak into light micro-visual");
+    assert.equal(harness.body.classList.contains("theme-light"), true);
+    assert.equal(harness.documentElement.getAttribute("data-theme"), "light");
   });
 });
 
@@ -1005,7 +695,7 @@ describe("Story 9.3 — freshness-pulse dual-theme parity", () => {
     styleText,
     /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/
   );
-  const pulseRendererSource = extractFunctionSource(scriptText, "renderFreshnessPulse");
+  const pulseRendererSource = extractFunctionSource(scriptText, "renderFreshnessPulseInto");
 
   const liveDebrief = () => buildDebriefFixture({ freshness: buildFreshnessStatusFixture() });
   const staleDebrief = () =>
@@ -1197,3 +887,644 @@ describe("Story 9.3 — freshness-pulse dual-theme parity", () => {
     assert.equal(pill.classList.contains("is-degraded"), false);
   });
 });
+
+describe("Story 13.4 — calm-ambient-strip & milestone-banner dual-theme parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const stripRendererSource = extractFunctionSource(scriptText, "renderCalmAmbientStrip");
+  const bannerRendererSource = extractFunctionSource(scriptText, "renderMilestoneBanner");
+
+  it("maps .calm-ambient-strip to DESIGN.md tokens and Epic 9 pulse strokes with zero CSS transitions", () => {
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\s*\{[^}]*background:\s*var\(--bg-card\)[^}]*color:\s*var\(--text-secondary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\s*\{[^}]*border-radius:\s*var\(--rounded-full\)/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\.is-live\s*\{[^}]*border-style:\s*solid[^}]*border-color:\s*var\(--fresh-stroke\)/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\.is-stale\s*\{[^}]*border-style:\s*dashed[^}]*border-color:\s*var\(--stale-stroke\)[^}]*opacity:\s*0\.78/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\.is-degraded\s*\{[^}]*border-style:\s*dashed[^}]*border-color:\s*var\(--risk-border\)/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\.is-live \.ambient-badge\s*\{[^}]*background:\s*var\(--fresh-soft\)/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\.is-stale \.ambient-badge\s*\{[^}]*background:\s*var\(--stale-soft\)/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip\.is-degraded \.ambient-badge\s*\{[^}]*background:\s*var\(--risk-soft\)/s
+    );
+    assert.match(
+      styleText,
+      /\.calm-ambient-strip \.ambient-badge\s*\{[^}]*color:\s*var\(--text-primary\)/s
+    );
+    assert.equal(
+      /\.calm-ambient-strip[^{]*\{[^}]*transition/.test(styleText),
+      false,
+      "calm-ambient-strip must not declare CSS transitions so pulse swaps remain synchronous"
+    );
+  });
+
+  it("maps .milestone-banner to DESIGN.md sky border and surface tokens", () => {
+    assert.match(
+      styleText,
+      /\.milestone-banner\s*\{[^}]*background:\s*var\(--bg-card\)[^}]*border:\s*1px\s+solid\s+var\(--accent-border\)[^}]*border-radius:\s*var\(--rounded-md\)[^}]*padding:\s*var\(--space-3\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.milestone-scope\s*\{[^}]*color:\s*var\(--text-secondary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.milestone-cta-btn\s*\{[^}]*border:\s*1px\s+solid\s+var\(--accent-border\)[^}]*background:\s*var\(--accent-soft\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+  });
+
+  it("keeps strip and banner renderers free of hardcoded color literals", () => {
+    for (const [fnName, src] of [
+      ["renderCalmAmbientStrip", stripRendererSource],
+      ["renderMilestoneBanner", bannerRendererSource]
+    ]) {
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(src), false, `${fnName} must not hardcode hex colors`);
+      assert.equal(/rgba?\(/.test(src), false, `${fnName} must not hardcode rgb/rgba colors`);
+    }
+  });
+
+  it("preserves ambient strip pulse classes and milestone banner across Dark HUD and Field Desk Light host toggles", async () => {
+    for (const theme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({
+        initTheme: theme,
+        debrief: buildDebriefFixture({ freshness: buildFreshnessStatusFixture() })
+      });
+      await harness.flush();
+
+      harness.pushState({
+        turnCount: 1,
+        rhythm: { mode: "quiet", activeSignal: null }
+      });
+      const strip = harness.elements.get("calmAmbientStrip");
+      assert.equal(strip.style.display, "flex", `${theme}: calmAmbientStrip must display on routine turn`);
+      assert.equal(strip.classList.contains("is-live"), true);
+
+      harness.pushState({
+        turnCount: 1,
+        rhythm: { mode: "quiet", activeSignal: null },
+        currentDebrief: buildDebriefFixture({
+          freshness: buildFreshnessStatusFixture({ status: "stale", stale: true, changed: ["src/a.mjs"] })
+        })
+      });
+      assert.equal(strip.classList.contains("is-stale"), true);
+      assert.equal(strip.classList.contains("is-live"), false);
+
+      harness.notifyHostTheme(theme === "dark" ? "light" : "dark");
+      assert.equal(strip.classList.contains("is-stale"), true);
+      assert.equal(
+        harness.documentElement.getAttribute("data-theme"),
+        theme === "dark" ? "light" : "dark"
+      );
+
+      harness.pushState({
+        turnCount: 2,
+        rhythm: {
+          mode: "milestone",
+          activeSignal: {
+            id: "ms-theme-1",
+            kind: "milestone",
+            scopeSummary: "3 files updated in src"
+          }
+        }
+      });
+      const banner = harness.elements.get("milestoneBanner");
+      assert.equal(banner.style.display, "flex");
+      assert.equal(strip.style.display, "none");
+      harness.notifyHostTheme(theme);
+      assert.equal(banner.style.display, "flex");
+      assert.equal(harness.documentElement.getAttribute("data-theme"), theme);
+    }
+  });
+});
+
+describe("Story 14.2 — zoom-dial & change-inspector dual-theme parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
+  const lightVars = resolveCssAliases({
+    ...darkVars,
+    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
+  });
+
+  it("maps .change-inspector, .zoom-dial, and .inspector-bullet to canonical DESIGN.md tokens", () => {
+    assert.match(
+      styleText,
+      /\.change-inspector\s*\{[^}]*background:\s*var\(--bg-panel\)[^}]*border:\s*1px\s+solid\s+var\(--border\)[^}]*border-radius:\s*var\(--rounded-md\)[^}]*padding:\s*var\(--card-padding\)[^}]*gap:\s*var\(--space-3\)/s
+    );
+    assert.match(
+      styleText,
+      /\.zoom-dial\s*\{[^}]*background:\s*var\(--bg-elevated\)[^}]*border:\s*1px\s+solid\s+var\(--border\)[^}]*border-radius:\s*var\(--rounded-full\)/s
+    );
+    assert.match(
+      styleText,
+      /\.zoom-dial-notch\s*\{[^}]*border-radius:\s*var\(--rounded-full\)[^}]*color:\s*var\(--text-secondary\)[^}]*font-family:\s*var\(--font-sans\)[^}]*font-size:\s*12px[^}]*font-weight:\s*600[^}]*line-height:\s*1\.3/s
+    );
+    assert.match(
+      styleText,
+      /\.zoom-dial-notch\[aria-checked="true"\]\s*\{[^}]*background:\s*var\(--bg-card\)[^}]*border-color:\s*var\(--accent-border\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.inspector-bullet\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border\)[^}]*background:\s*var\(--bg-card\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.inspector-bullet\.is-selected\s*\{[^}]*background:\s*var\(--accent-soft\)[^}]*border-color:\s*var\(--accent-border\)/s
+    );
+  });
+
+  it("keeps Story 14.2 CSS block and inspector script functions free of hardcoded color literals", () => {
+    const marker = "/* STORY 14.2 — Live Change Inspector & 3-Notch Zoom Dial (DESIGN.md) */";
+    const blockStart = styleText.indexOf(marker);
+    assert.ok(blockStart !== -1, "Story 14.2 CSS block marker must exist");
+    const inspectorCss = styleText.slice(blockStart);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(inspectorCss), false, "Story 14.2 CSS must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(inspectorCss), false, "Story 14.2 CSS must not hardcode rgb/rgba colors");
+
+    for (const fnName of [
+      "zoomDialNotchIds",
+      "cycleZoomDialNotch",
+      "inspectorSelectionExists",
+      "resolveInspectorViewState",
+      "applyZoomDialDom",
+      "setActiveZoomNotch",
+      "renderChangeInspector"
+    ]) {
+      const fnSrc = extractFunctionSource(scriptText, fnName);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(fnSrc), false, `${fnName} must not hardcode hex colors`);
+      assert.equal(/rgba?\(/.test(fnSrc), false, `${fnName} must not hardcode rgb/rgba colors`);
+    }
+  });
+
+  it("satisfies WCAG AA contrast floors for zoom-dial and change-inspector in Night-Watch Dark and Field Desk Light", () => {
+    for (const [label, palette] of [
+      ["Dark HUD", darkVars],
+      ["Field Desk Light", lightVars]
+    ]) {
+      const activeText = contrastRatio(palette["--text-primary"], palette["--bg-card"]);
+      assert.ok(activeText >= 4.5, `${label} active notch text contrast ${activeText.toFixed(2)} < 4.5`);
+
+      const inactiveText = contrastRatio(palette["--text-secondary"], palette["--bg-elevated"]);
+      assert.ok(inactiveText >= 4.5, `${label} inactive notch text contrast ${inactiveText.toFixed(2)} < 4.5`);
+
+      const panelText = contrastRatio(palette["--text-primary"], palette["--bg-panel"]);
+      assert.ok(panelText >= 4.5, `${label} inspector panel text contrast ${panelText.toFixed(2)} < 4.5`);
+
+      const activeRing = contrastRatio(palette["--accent"], palette["--bg-elevated"]);
+      assert.ok(activeRing >= 3.0, `${label} active notch accent vs track contrast ${activeRing.toFixed(2)} < 3.0`);
+    }
+  });
+
+  it("preserves zoom-dial checked state, pulse state, and selected bullet across Dark HUD and Field Desk Light host toggles", async () => {
+    for (const theme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({ initTheme: theme });
+      await harness.flush();
+
+      harness.pushState({
+        changeInspector: {
+          schemaVersion: 1,
+          mode: "working-tree",
+          badge: { kind: "working-tree", label: "Working tree · 2 files" },
+          freshness: buildFreshnessStatusFixture({ status: "stale", stale: true, changed: ["src/a.mjs"] }),
+          defaultSelection: { filePath: "src/a.mjs", nodeId: "n1" },
+          notches: {
+            plainWhy: {
+              label: "Plain Why",
+              headline: "2 files change around src/a.mjs.",
+              bullets: [
+                {
+                  id: "b1",
+                  kind: "change",
+                  label: "a.mjs",
+                  text: "src/a.mjs updates boot (+2 lines).",
+                  anchor: { filePath: "src/a.mjs", line: 1, ref: "src/a.mjs:1" },
+                  relatedFiles: ["src/a.mjs"],
+                  relatedNodeIds: ["n1"]
+                }
+              ]
+            },
+            concreteFlow: { label: "Concrete Flow", nodes: [{ id: "n1", filePath: "src/a.mjs" }], edges: [] },
+            exactCode: { label: "Exact Code", files: [{ filePath: "src/a.mjs", nodeId: "n1", existsOnDisk: true }] }
+          }
+        }
+      });
+
+      harness.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      harness.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+
+      assert.equal(harness.elements.get("changeInspectorView").style.display, "flex");
+      assert.equal(harness.elements.get("zoomNotchConcreteFlow").getAttribute("aria-checked"), "true");
+      assert.equal(harness.elements.get("inspectorFreshnessPulse").classList.contains("is-stale"), true);
+      assert.equal(harness.elements.get("inspectorBullet0").classList.contains("is-selected"), true);
+
+      const flipped = theme === "dark" ? "light" : "dark";
+      harness.notifyHostTheme(flipped);
+      assert.equal(harness.documentElement.getAttribute("data-theme"), flipped);
+      assert.equal(harness.elements.get("zoomNotchConcreteFlow").getAttribute("aria-checked"), "true");
+      assert.equal(harness.elements.get("inspectorFreshnessPulse").classList.contains("is-stale"), true);
+      assert.equal(harness.elements.get("inspectorBullet0").classList.contains("is-selected"), true);
+
+      harness.notifyHostTheme(theme);
+      assert.equal(harness.documentElement.getAttribute("data-theme"), theme);
+      assert.equal(harness.elements.get("zoomNotchConcreteFlow").getAttribute("aria-checked"), "true");
+    }
+  });
+});
+
+describe("Story 14.3 — flow-canvas dual-theme token parity & focus-ring contrast", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
+  const lightVars = resolveCssAliases({
+    ...darkVars,
+    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
+  });
+
+  it("maps .flow-canvas, frame states, focus rings, and tray controls to canonical DESIGN.md tokens", () => {
+    assert.match(
+      styleText,
+      /\.flow-canvas\s*\{[^}]*background:\s*var\(--bg-elevated\)[^}]*border-radius:\s*var\(--rounded-md\)/s
+    );
+    assert.match(
+      styleText,
+      /\.flow-canvas\.is-live\s+\.flow-canvas-frame-ring\s*\{[^}]*stroke:\s*var\(--fresh-stroke\)/s
+    );
+    assert.match(
+      styleText,
+      /\.flow-canvas\.is-stale\s+\.flow-canvas-svg\s*\{[^}]*opacity:\s*0\.78/s
+    );
+    assert.match(
+      styleText,
+      /\.flow-canvas\.is-stale\s+\.flow-canvas-frame-ring\s*\{[^}]*stroke:\s*var\(--stale-stroke\)[^}]*stroke-dasharray:\s*6\s+4/s
+    );
+    assert.match(
+      styleText,
+      /\.flow-canvas\.is-degraded\s+\.flow-canvas-frame-ring\s*\{[^}]*stroke:\s*var\(--risk-border\)[^}]*stroke-dasharray:\s*6\s+4/s
+    );
+    assert.match(
+      styleText,
+      /\.flow-node:focus-visible,\s*\.flow-edge:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--accent\)/s
+    );
+    assert.match(
+      styleText,
+      /\.flow-selection-tray\s*\{[^}]*border:\s*1px\s+solid\s+var\(--border-strong\)[^}]*background:\s*var\(--bg-card\)/s
+    );
+  });
+
+  it("keeps Story 14.3 CSS, JS builders, and rendered SVGs (normal & muteLabels) free of hardcoded color literals", () => {
+    const marker = "/* STORY 14.3 — Visuals-First flow-canvas (DESIGN.md) */";
+    const blockStart = styleText.indexOf(marker);
+    assert.ok(blockStart !== -1, "Story 14.3 CSS block marker must exist");
+    const canvasCss = styleText.slice(blockStart);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(canvasCss), false, "Story 14.3 CSS must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(canvasCss), false, "Story 14.3 CSS must not hardcode rgb/rgba colors");
+
+    const extracted = [];
+    for (const fnName of [
+      "escapeHtml",
+      "sanitizeFlowDomId",
+      "truncateFlowText",
+      "resolveFlowFreshnessState",
+      "computeFlowCanvasLayout",
+      "computeFlowHighlight",
+      "buildFlowCanvasSvg"
+    ]) {
+      const fnSrc = extractFunctionSource(scriptText, fnName);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(fnSrc), false, `${fnName} must not hardcode hex colors`);
+      assert.equal(/rgba?\(/.test(fnSrc), false, `${fnName} must not hardcode rgb/rgba colors`);
+      extracted.push(fnSrc);
+    }
+
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      `const FLOW_CANVAS_SIDEBAR_WIDTH = 460;\nconst FLOW_CANVAS_MAX_SIDEBAR_NODES = 6;\n${extracted.join("\n")}\nthis.buildFlowCanvasSvg = buildFlowCanvasSvg;`,
+      ctx
+    );
+    const sampleFlow = {
+      nodes: [
+        { id: "n1", index: 1, label: "a.mjs", sublabel: "src", filePath: "src/a.mjs", risk: "low" },
+        { id: "n2", index: 2, label: "auth.mjs", sublabel: "src", filePath: "src/auth.mjs", risk: "high" }
+      ],
+      edges: [{ id: "e1", stepNumber: 1, from: "n2", to: "n1", verb: "imports" }]
+    };
+    for (const muteLabels of [false, true]) {
+      for (const status of ["live", "stale", "degraded"]) {
+        const svg = ctx.buildFlowCanvasSvg(sampleFlow, {
+          freshness: { status, stale: status !== "live" },
+          muteLabels
+        });
+        assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(svg), false, `SVG (${status}, muted=${muteLabels}) must not hardcode hex`);
+        assert.equal(/rgba?\(/.test(svg), false, `SVG (${status}, muted=${muteLabels}) must not hardcode rgb/rgba`);
+      }
+    }
+  });
+
+  it("satisfies WCAG AA contrast floors for flow-canvas text, step badges, risk strokes, and focus rings in both themes", () => {
+    for (const [label, palette] of [
+      ["Dark HUD", darkVars],
+      ["Field Desk Light", lightVars]
+    ]) {
+      const focusVsElevated = contrastRatio(palette["--accent"], palette["--bg-elevated"]);
+      assert.ok(focusVsElevated >= 3.0, `${label} focus ring vs bg-elevated ${focusVsElevated.toFixed(2)} < 3.0`);
+
+      const focusVsCard = contrastRatio(palette["--accent"], palette["--bg-card"]);
+      assert.ok(focusVsCard >= 3.0, `${label} focus ring vs bg-card ${focusVsCard.toFixed(2)} < 3.0`);
+
+      const riskVsElevated = contrastRatio(palette["--risk"], palette["--bg-elevated"]);
+      assert.ok(riskVsElevated >= 3.0, `${label} risk stroke vs bg-elevated ${riskVsElevated.toFixed(2)} < 3.0`);
+
+      const nodeTitle = contrastRatio(palette["--text-primary"], palette["--bg-card"]);
+      assert.ok(nodeTitle >= 4.5, `${label} node label contrast ${nodeTitle.toFixed(2)} < 4.5`);
+
+      const nodeSub = contrastRatio(palette["--text-secondary"], palette["--bg-card"]);
+      assert.ok(nodeSub >= 4.5, `${label} node sublabel contrast ${nodeSub.toFixed(2)} < 4.5`);
+
+      const activeBadgeText = contrastRatio(palette["--text-on-accent"], palette["--accent"]);
+      assert.ok(activeBadgeText >= 4.5, `${label} highlighted step badge contrast ${activeBadgeText.toFixed(2)} < 4.5`);
+    }
+  });
+
+  it("preserves flow-canvas freshness state and SVG structure across Dark HUD and Field Desk Light host toggles", async () => {
+    for (const theme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({ initTheme: theme });
+      await harness.flush();
+
+      harness.pushState({
+        changeInspector: {
+          schemaVersion: 1,
+          mode: "working-tree",
+          badge: { kind: "working-tree", label: "Working tree · 2 files" },
+          freshness: buildFreshnessStatusFixture({ status: "stale", stale: true, changed: ["src/a.mjs"] }),
+          defaultSelection: { filePath: "src/a.mjs", nodeId: "n1" },
+          notches: {
+            plainWhy: { label: "Plain Why", headline: "2 files", bullets: [] },
+            concreteFlow: {
+              label: "Concrete Flow",
+              nodes: [
+                { id: "n1", index: 1, label: "a.mjs", sublabel: "src", filePath: "src/a.mjs", risk: "low" },
+                { id: "n2", index: 2, label: "auth.mjs", sublabel: "src", filePath: "src/auth.mjs", risk: "high" }
+              ],
+              edges: [{ id: "e1", stepNumber: 1, from: "n2", to: "n1", verb: "imports" }]
+            },
+            exactCode: { label: "Exact Code", files: [{ filePath: "src/a.mjs", nodeId: "n1", existsOnDisk: true }] }
+          }
+        }
+      });
+
+      harness.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      harness.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+
+      const stage = harness.elements.get("flowCanvasStage");
+      assert.equal(stage.classList.contains("is-stale"), true);
+      assert.match(stage.innerHTML, /stroke="var\(--stale-stroke\)"/);
+
+      const flipped = theme === "dark" ? "light" : "dark";
+      harness.notifyHostTheme(flipped);
+      assert.equal(harness.documentElement.getAttribute("data-theme"), flipped);
+      assert.equal(stage.classList.contains("is-stale"), true);
+      assert.match(stage.innerHTML, /stroke="var\(--stale-stroke\)"/);
+    }
+  });
+});
+
+describe("Story 14.4 — code-proof-pane & file-line-link dual-theme token parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
+  const lightVars = resolveCssAliases({
+    ...darkVars,
+    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
+  });
+
+  function parseRgbOrHex(color) {
+    const c = String(color || "").trim();
+    if (c.startsWith("#")) {
+      const hex = c.slice(1);
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+        1
+      ];
+    }
+    const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) throw new Error(`Unsupported color: ${c}`);
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  }
+
+  function compositeRgba(fgStr, bgStr) {
+    const [fr, fg, fb, fa] = parseRgbOrHex(fgStr);
+    const [br, bg, bb] = parseRgbOrHex(bgStr);
+    const r = Math.round(fr * fa + br * (1 - fa));
+    const g = Math.round(fg * fa + bg * (1 - fa));
+    const b = Math.round(fb * fa + bb * (1 - fa));
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  it("maps .code-proof-pane, .code-proof-line washes, and .file-line-link to canonical DESIGN.md tokens", () => {
+    assert.match(
+      styleText,
+      /\.code-proof-pane\s*\{[^}]*background:\s*var\(--bg-elevated\)[^}]*border:\s*1px\s+solid\s+var\(--border\)[^}]*border-radius:\s*var\(--rounded-md\)[^}]*font-family:\s*var\(--font-mono\)[^}]*font-size:\s*11\.5px/s
+    );
+    assert.match(
+      styleText,
+      /\.code-proof-line\.is-added\s*\{[^}]*background:\s*var\(--fresh-soft\)[^}]*border-left-color:\s*var\(--fresh\)/s
+    );
+    assert.match(
+      styleText,
+      /\.code-proof-line\.is-removed\s*\{[^}]*background:\s*var\(--risk-soft\)[^}]*border-left-color:\s*var\(--risk\)/s
+    );
+    assert.match(
+      styleText,
+      /\.file-line-link\s*\{[^}]*background:\s*var\(--bg-card\)[^}]*border:\s*1px\s+solid\s+var\(--border-strong\)[^}]*border-radius:\s*var\(--rounded-xs\)[^}]*font-family:\s*var\(--font-mono\)[^}]*font-size:\s*11px[^}]*overflow-wrap:\s*anywhere/s
+    );
+    assert.match(
+      styleText,
+      /\.file-line-link:hover\s*\{[^}]*background:\s*var\(--accent-soft\)[^}]*border-color:\s*var\(--accent-border\)/s
+    );
+    assert.match(
+      styleText,
+      /\.file-line-link:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--accent\)/s
+    );
+  });
+
+  it("keeps Story 14.4 CSS, JS helpers, and rendered code-proof HTML free of hardcoded color literals", () => {
+    const marker = "/* STORY 14.4 — code-proof-pane & file-line-link (DESIGN.md) */";
+    const blockStart = styleText.indexOf(marker);
+    assert.ok(blockStart !== -1, "Story 14.4 CSS block marker must exist");
+    const proofCss = styleText.slice(blockStart);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(proofCss), false, "Story 14.4 CSS must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(proofCss), false, "Story 14.4 CSS must not hardcode rgb/rgba colors");
+
+    const extracted = [];
+    for (const fnName of [
+      "escapeHtml",
+      "formatFileLineRef",
+      "buildFileLineLinkHtml",
+      "orderExactCodeFiles",
+      "buildCodeProofPaneHtml",
+      "activateFileLineLink"
+    ]) {
+      const fnSrc = extractFunctionSource(scriptText, fnName);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(fnSrc), false, `${fnName} must not hardcode hex colors`);
+      assert.equal(/rgba?\(/.test(fnSrc), false, `${fnName} must not hardcode rgb/rgba colors`);
+      extracted.push(fnName === "activateFileLineLink" ? `async ${fnSrc}` : fnSrc);
+    }
+
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        "const CODE_PROOF_MAX_FILES = 24;",
+        "const CODE_PROOF_MAX_HUNKS_PER_FILE = 6;",
+        "const CODE_PROOF_MAX_LINES_PER_HUNK = 24;",
+        ...extracted
+      ].join("\n"),
+      ctx
+    );
+
+    const rendered = ctx.buildCodeProofPaneHtml(
+      {
+        files: [
+          {
+            filePath: "src/auth.mjs",
+            status: "modified",
+            existsOnDisk: true,
+            isBinary: false,
+            added: 1,
+            removed: 1,
+            anchor: { filePath: "src/auth.mjs", line: 4, ref: "src/auth.mjs:4" },
+            hunks: [
+              {
+                header: "@@ -3,2 +3,2 @@",
+                newStart: 3,
+                firstChangedLine: 4,
+                anchor: { filePath: "src/auth.mjs", line: 4, ref: "src/auth.mjs:4" },
+                lines: [
+                  { type: "del", oldLine: 4, text: "return false;" },
+                  { type: "add", newLine: 4, text: "return true;" }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      { selectedFilePath: "src/auth.mjs" }
+    );
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(rendered), false, "rendered HTML must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(rendered), false, "rendered HTML must not hardcode rgb/rgba colors");
+  });
+
+  it("satisfies WCAG AA contrast floors for washes, chips, line numbers, and focus rings in both themes", () => {
+    for (const [label, palette] of [
+      ["Dark HUD", darkVars],
+      ["Field Desk Light", lightVars]
+    ]) {
+      const codeOnElevated = contrastRatio(palette["--text-primary"], palette["--bg-elevated"]);
+      assert.ok(codeOnElevated >= 4.5, `${label} code on bg-elevated ${codeOnElevated.toFixed(2)} < 4.5`);
+
+      const addedBg = compositeRgba(palette["--fresh-soft"], palette["--bg-elevated"]);
+      const codeOnAdded = contrastRatio(palette["--text-primary"], addedBg);
+      assert.ok(codeOnAdded >= 4.5, `${label} code on --fresh-soft ${codeOnAdded.toFixed(2)} < 4.5`);
+
+      const removedBg = compositeRgba(palette["--risk-soft"], palette["--bg-elevated"]);
+      const codeOnRemoved = contrastRatio(palette["--text-primary"], removedBg);
+      assert.ok(codeOnRemoved >= 4.5, `${label} code on --risk-soft ${codeOnRemoved.toFixed(2)} < 4.5`);
+
+      const lineNumOnElevated = contrastRatio(palette["--text-secondary"], palette["--bg-elevated"]);
+      assert.ok(lineNumOnElevated >= 4.5, `${label} line num on bg-elevated ${lineNumOnElevated.toFixed(2)} < 4.5`);
+
+      const chipOnCard = contrastRatio(palette["--text-primary"], palette["--bg-card"]);
+      assert.ok(chipOnCard >= 4.5, `${label} chip on bg-card ${chipOnCard.toFixed(2)} < 4.5`);
+
+      const chipHoverBg = compositeRgba(palette["--accent-soft"], palette["--bg-card"]);
+      const chipOnHover = contrastRatio(palette["--text-primary"], chipHoverBg);
+      assert.ok(chipOnHover >= 4.5, `${label} chip on hover ${chipOnHover.toFixed(2)} < 4.5`);
+
+      const focusVsCard = contrastRatio(palette["--accent"], palette["--bg-card"]);
+      assert.ok(focusVsCard >= 3.0, `${label} focus ring vs bg-card ${focusVsCard.toFixed(2)} < 3.0`);
+    }
+  });
+
+  it("preserves open Exact Code pane and selection across Dark HUD and Field Desk Light host toggles", async () => {
+    for (const theme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({ initTheme: theme });
+      await harness.flush();
+
+      harness.pushState({
+        changeInspector: {
+          schemaVersion: 1,
+          mode: "working-tree",
+          badge: { kind: "working-tree", label: "Working tree · 1 file" },
+          freshness: buildFreshnessStatusFixture({ status: "live", stale: false }),
+          defaultSelection: { filePath: "src/a.mjs", nodeId: "n1" },
+          notches: {
+            plainWhy: { label: "Plain Why", headline: "1 file", bullets: [] },
+            concreteFlow: {
+              label: "Concrete Flow",
+              nodes: [{ id: "n1", index: 1, label: "a.mjs", sublabel: "src", filePath: "src/a.mjs", risk: "low", anchor: { filePath: "src/a.mjs", line: 2, ref: "src/a.mjs:2" } }],
+              edges: []
+            },
+            exactCode: {
+              label: "Exact Code",
+              files: [
+                {
+                  filePath: "src/a.mjs",
+                  nodeId: "n1",
+                  status: "modified",
+                  existsOnDisk: true,
+                  isBinary: false,
+                  added: 1,
+                  removed: 0,
+                  anchor: { filePath: "src/a.mjs", line: 2, ref: "src/a.mjs:2" },
+                  hunks: [
+                    {
+                      header: "@@ -1,1 +1,2 @@",
+                      newStart: 1,
+                      firstChangedLine: 2,
+                      anchor: { filePath: "src/a.mjs", line: 2, ref: "src/a.mjs:2" },
+                      lines: [{ type: "add", newLine: 2, text: "export const ok = true;" }]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      });
+
+      harness.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      harness.elements.get("zoomNotchExactCode").dispatchEvent({ type: "click" });
+
+      const pane = harness.elements.get("codeProofPane");
+      assert.equal(pane.style.display, "flex");
+      assert.match(pane.innerHTML, /class="code-proof-file is-selected"/);
+
+      const flipped = theme === "dark" ? "light" : "dark";
+      harness.notifyHostTheme(flipped);
+      assert.equal(harness.documentElement.getAttribute("data-theme"), flipped);
+      assert.equal(pane.style.display, "flex");
+      assert.match(pane.innerHTML, /class="code-proof-file is-selected"/);
+    }
+  });
+});
+

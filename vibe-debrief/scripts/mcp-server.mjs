@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  acknowledgeRhythmSignal,
   applySte100Polish,
   assessWorkflowComplexity,
   buildDefaultDiagram,
@@ -10,10 +11,12 @@ import {
   buildExplainerScenesForDebrief,
   buildExplainerScenesIfComplex,
   buildFullPanelState,
+  CALM_HUD_PUBLISH_CONTRACT,
   classifyFileRole,
   computeSte100Metrics,
   confirmAndSaveLessonToZCodeMemory,
   ensureDebriefEnriched,
+  evaluatePublishRhythm,
   loadPersistedState,
   PERSONAS,
   savePersistedState,
@@ -187,19 +190,19 @@ const TOOLS = [
   {
     name: "vibe_debrief_open",
     description:
-      "Open the Vibe Debrief (Visual ELI5) right-side panel to simplify the last AI response using STE-80 clarity, an always-on interactive SVG diagram, proof & uncertainty checks, and ZCode Memory saving.",
+      "Open the VibeCompass right-side panel showing the zero-setup Day-1 repo overview, live freshness status, and the three plain-language actions.",
     inputSchema: {
       type: "object",
       properties: {
         persona: {
           type: "string",
           enum: ["vibe-mentor", "visual-mapper", "indie-founder", "eli5-storyteller"],
-          description: "Optional persona voice to use for the visual explanation."
+          description: "Legacy optional parameter kept for schema compatibility; ignored by the Calm HUD."
         },
         responseType: {
           type: "string",
           enum: ["bug", "implementation"],
-          description: "Optional override to display Bug Fix view or Implementation view."
+          description: "Optional view hint ('bug' or 'implementation') kept for backward compatibility."
         }
       },
       additionalProperties: false
@@ -217,13 +220,21 @@ const TOOLS = [
   {
     name: "vibe_debrief_get_state",
     description:
-      "Get the current Vibe Debrief right-side panel state, including freshness status against git/disk, the latest STE-80 breakdown, SVG diagram, proof & uncertainty audit, verification checklist, complex explainer scenes, turn history, and ZCode Memory lessons.",
+      "Get the current VibeCompass right-side panel state, including repo overview, freshness lock against git/disk, quiet-by-default rhythm signals, cold-start resume recap, turn history, and saved ZCode Memory lessons.",
     inputSchema: {
       type: "object",
       properties: {
         refresh: {
           type: "boolean",
           description: "Whether to reload the persisted state from disk."
+        },
+        acknowledgeSignal: {
+          type: "boolean",
+          description: "When true, consume and clear the active milestone or cold-start rhythm signal."
+        },
+        signalId: {
+          type: "string",
+          description: "Optional signal id guard when acknowledging an active rhythm signal."
         }
       },
       additionalProperties: false
@@ -240,19 +251,48 @@ const TOOLS = [
   {
     name: "vibe_debrief_publish",
     description:
-      "Publish a simplified, visual debrief of the last AI response into the right-side Vibe Debrief panel using 80% ASD-STE100 clarity (short active sentences, plain verbs, zero fluff), an always-on node-and-arrow diagram, ground-truth proof & uncertainty audit, and animated explainer scenes for complex workflows only.",
+      "Publish a plain-language update to the VibeCompass right-side panel. Quiet by default on routine turns; pass moment='milestone' (or milestone=true) at multi-file checkpoints, moment='cold-start' for session recaps, or moment='user-pull' when the user explicitly asks for an explanation.",
     inputSchema: {
       type: "object",
       properties: {
         responseType: {
           type: "string",
           enum: ["bug", "implementation"],
-          description: "Choose 'bug' for shared bugs/errors, or 'implementation' for features/changes/refactors."
+          description: "Choose 'bug' for bug/error fixes, or 'implementation' for features/changes/refactors."
+        },
+        moment: {
+          type: "string",
+          enum: ["routine", "milestone", "cold-start", "user-pull"],
+          description: "Rhythm moment for this publish. 'routine' (default) and 'user-pull' keep the Calm HUD quiet; 'milestone' and 'cold-start' surface at most one calm non-blocking banner or recap."
+        },
+        milestone: {
+          type: "boolean",
+          description: "Shorthand flag equivalent to moment='milestone' when true."
+        },
+        scopeSummary: {
+          type: "string",
+          description: "Plain one-line scope summary for the milestone banner (for example: '3 files updated in auth')."
+        },
+        touchedFiles: {
+          type: "array",
+          description: "Optional list of workspace-relative file paths (or { path } objects) changed in this milestone. Escaping paths and .zcode/ entries are ignored.",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  path: { type: "string" },
+                  file: { type: "string" }
+                }
+              }
+            ]
+          }
         },
         persona: {
           type: "string",
           enum: ["vibe-mentor", "visual-mapper", "indie-founder", "eli5-storyteller"],
-          description: "Persona tone for the explanation (default: vibe-mentor)."
+          description: "Legacy schema-compatible field; ignored by the Calm HUD."
         },
         ste100Mode: {
           type: "boolean",
@@ -669,7 +709,7 @@ const TOOLS = [
   {
     name: "vibe_debrief_set_persona",
     description:
-      "Switch the active persona, view mode (bug vs implementation), STE-80 clarity toggle, language, preferred clarification model, or surface theme preference in the Vibe Debrief panel.",
+      "Update persisted VibeCompass workspace settings (themePreference, language, preferredModel). Legacy persona/responseType/ste100Enabled parameters remain schema-compatible but are not rendered in the Calm HUD.",
     inputSchema: {
       type: "object",
       properties: {
@@ -766,7 +806,7 @@ const TOOLS = [
   {
     name: "vibe_debrief_generate_explainer",
     description:
-      "On-demand trigger to synthesize animated 3b1b-style explainer scenes and plain-text narration script for the active debrief.",
+      "Legacy soft-deprecated tool preserved for AD-6 schema compatibility: synthesizes animated explainer scenes for the stored debrief when invoked directly (unadvertised in Calm HUD v1).",
     inputSchema: {
       type: "object",
       properties: {},
@@ -868,7 +908,8 @@ const TOOLS = [
             anchorPath: { type: "string" },
             anchorSymbol: { type: "string" },
             rule: { type: "string" }
-          }
+          },
+          required: ["anchorPath", "anchorSymbol", "rule"]
         },
         destination: {
           type: "string",
@@ -917,6 +958,11 @@ async function handleToolCall(name, args = {}) {
         currentDebrief: updatedDebrief
       });
     }
+    if (name === "vibe_debrief_get_state" && args.acknowledgeSignal === true) {
+      acknowledgeRhythmSignal(workspaceRoot, {
+        signalId: typeof args.signalId === "string" && args.signalId.trim() ? args.signalId.trim() : undefined
+      });
+    }
 
     const panelState = buildFullPanelState(workspaceRoot);
     return {
@@ -931,7 +977,36 @@ async function handleToolCall(name, args = {}) {
     const responseType = args.responseType === "bug" ? "bug" : "implementation";
     const ste100Enabled = args.ste100Mode !== undefined ? Boolean(args.ste100Mode) : state.ste100Enabled !== false;
     const polish = (txt) => (ste100Enabled ? applySte100Polish(txt) : String(txt || "").trim());
-    const touchedFiles = (state.recentTouchedFiles || []).map(classifyFileRole);
+
+    const containedRelPaths = [];
+    const seenRelPaths = new Set();
+    const addContainedPath = (rawCandidate) => {
+      const candidate =
+        typeof rawCandidate === "string"
+          ? rawCandidate
+          : rawCandidate && typeof rawCandidate === "object"
+          ? typeof rawCandidate.path === "string"
+            ? rawCandidate.path
+            : typeof rawCandidate.file === "string"
+            ? rawCandidate.file
+            : null
+          : null;
+      if (!candidate || !candidate.trim()) return;
+      const resolved = resolveWorkspacePath(workspaceRoot, candidate, { allowAbsolute: true });
+      if (!resolved?.rel) return;
+      if (resolved.rel === ".zcode" || resolved.rel.startsWith(".zcode/")) return;
+      if (seenRelPaths.has(resolved.rel)) return;
+      seenRelPaths.add(resolved.rel);
+      containedRelPaths.push(resolved.rel);
+    };
+
+    if (Array.isArray(args.touchedFiles)) {
+      for (const item of args.touchedFiles) addContainedPath(item);
+    }
+    for (const item of state.recentTouchedFiles || []) {
+      addContainedPath(item);
+    }
+    const touchedFiles = containedRelPaths.map(classifyFileRole);
 
     const defaultFlow =
       responseType === "bug"
@@ -1069,13 +1144,31 @@ async function handleToolCall(name, args = {}) {
     const enriched = ensureDebriefEnriched(draftDebrief, state);
     const newDebrief = withFreshnessLock(workspaceRoot, enriched);
 
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const publishRhythm = evaluatePublishRhythm({
+      moment: args.moment,
+      milestone: args.milestone,
+      scopeSummary: args.scopeSummary,
+      tldrHeadline: newDebrief.tldrHeadline,
+      touchedFiles: containedRelPaths,
+      turnCount: state.turnCount,
+      rhythm: state.rhythm,
+      resumeRecap: state.resumeRecap,
+      lastSessionAt: state.lastSessionAt,
+      nowMs
+    });
+
     const prevHistory = Array.isArray(state.history) ? state.history : [];
     savePersistedState(workspaceRoot, {
       activePersona,
       ste100Enabled,
       currentDebrief: newDebrief,
       history: [newDebrief, ...prevHistory].slice(0, 15),
-      agentPublishedThisTurn: true
+      agentPublishedThisTurn: true,
+      lastSessionAt: nowIso,
+      rhythm: publishRhythm.rhythm,
+      ...(publishRhythm.clearResumeRecap ? { resumeRecap: null } : {})
     });
 
     for (const lesson of normalizedLessons) {
@@ -1087,7 +1180,10 @@ async function handleToolCall(name, args = {}) {
     const panelState = buildFullPanelState(workspaceRoot);
     return {
       content: [{ type: "text", text: formatDebriefMarkdown(panelState) }],
-      structuredContent: panelState
+      structuredContent: {
+        ...panelState,
+        publishContract: CALM_HUD_PUBLISH_CONTRACT
+      }
     };
   }
 
@@ -1296,7 +1392,6 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "vibe_debrief_guardrail_action") {
     const action = args.action;
-    const panelState = buildFullPanelState(workspaceRoot);
     let resultText = "";
     let details = {};
 
@@ -1316,9 +1411,24 @@ async function handleToolCall(name, args = {}) {
       resultText = `✅ Ratified \`${filePath}\` as Human-Decided. Fog cleared.`;
       details = { action, filePath, blobSha, status: "ratified" };
     } else if (action === "dismiss-twin") {
-      const fileA = args.twinFileA;
-      const fileB = args.twinFileB;
-      if (!fileA || !fileB) throw new Error("twinFileA and twinFileB required for dismiss-twin action");
+      if (
+        typeof args.twinFileA !== "string" ||
+        !args.twinFileA.trim() ||
+        typeof args.twinFileB !== "string" ||
+        !args.twinFileB.trim()
+      ) {
+        throw new Error("twinFileA and twinFileB required as non-empty strings for dismiss-twin action");
+      }
+      const targetA = resolveWorkspacePath(workspaceRoot, args.twinFileA);
+      const targetB = resolveWorkspacePath(workspaceRoot, args.twinFileB);
+      if (!targetA || !targetB) {
+        throw new Error("twinFileA and twinFileB must stay within the workspace root.");
+      }
+      if (args.whyNote !== undefined && args.whyNote !== null && typeof args.whyNote !== "string") {
+        throw new Error("whyNote must be a string when provided.");
+      }
+      const fileA = targetA.rel;
+      const fileB = targetB.rel;
       const pairHash = hashStructuralPair(fileA, fileB);
       recordImmuneTolerance(workspaceRoot, pairHash, args.whyNote || "");
       resultText = `🔇 Dismissed duplicate pair \`${fileA}\` ↔ \`${fileB}\`. This pair will not be flagged again.`;
@@ -1328,20 +1438,42 @@ async function handleToolCall(name, args = {}) {
       if (destination !== "memory" && destination !== "agents") {
         throw new Error(`Invalid destination "${String(destination)}": expected memory or agents.`);
       }
-      const rule = args.guardrailRule || synthesizeGuardrailRule({ newFile: args.twinFileA, existingFile: args.twinFileB });
-      if (
-        !rule ||
-        typeof rule !== "object" ||
-        Array.isArray(rule) ||
-        typeof rule.anchorPath !== "string" ||
-        !resolveWorkspacePath(workspaceRoot, rule.anchorPath) ||
-        typeof rule.rule !== "string" ||
-        !rule.rule.trim()
-      ) {
-        throw new Error("Invalid guardrailRule: anchorPath (inside the workspace) and rule text are required.");
+      let rawRule;
+      if (args.guardrailRule !== undefined) {
+        if (!args.guardrailRule || typeof args.guardrailRule !== "object" || Array.isArray(args.guardrailRule)) {
+          throw new Error("Invalid guardrailRule: anchorPath (inside the workspace), anchorSymbol, and rule text are required.");
+        }
+        rawRule = args.guardrailRule;
+      } else {
+        if (
+          typeof args.twinFileA !== "string" ||
+          !args.twinFileA.trim() ||
+          typeof args.twinFileB !== "string" ||
+          !args.twinFileB.trim()
+        ) {
+          throw new Error("Invalid guardrailRule: provide guardrailRule or valid workspace-contained twinFileA and twinFileB.");
+        }
+        const targetA = resolveWorkspacePath(workspaceRoot, args.twinFileA);
+        const targetB = resolveWorkspacePath(workspaceRoot, args.twinFileB);
+        if (!targetA || !targetB) {
+          throw new Error("twinFileA and twinFileB must stay within the workspace root.");
+        }
+        rawRule = synthesizeGuardrailRule({ newFile: targetA.rel, existingFile: targetB.rel });
       }
-      rule.anchorPath = resolveWorkspacePath(workspaceRoot, rule.anchorPath).rel;
-      const savedRule = saveGuardrailRule(workspaceRoot, rule, destination);
+      const anchorTarget =
+        typeof rawRule.anchorPath === "string" ? resolveWorkspacePath(workspaceRoot, rawRule.anchorPath) : null;
+      const anchorSymbol = typeof rawRule.anchorSymbol === "string" ? rawRule.anchorSymbol.trim() : "";
+      const ruleText = typeof rawRule.rule === "string" ? rawRule.rule.trim() : "";
+      if (!anchorTarget || !anchorSymbol || !ruleText) {
+        throw new Error("Invalid guardrailRule: anchorPath (inside the workspace), anchorSymbol, and rule text are required.");
+      }
+      const normalizedRule = {
+        ...rawRule,
+        anchorPath: anchorTarget.rel,
+        anchorSymbol,
+        rule: ruleText
+      };
+      const savedRule = saveGuardrailRule(workspaceRoot, normalizedRule, destination);
       resultText = `🛡️ Guardrail saved: \`${savedRule.rule}\``;
       details = { action, guardrail: savedRule, destination, status: "saved" };
     } else if (action === "clear-fog") {
@@ -1353,6 +1485,7 @@ async function handleToolCall(name, args = {}) {
       throw new Error(`Unknown guardrail action: ${action}`);
     }
 
+    const panelState = buildFullPanelState(workspaceRoot);
     return {
       content: [{ type: "text", text: resultText }],
       structuredContent: { ...panelState, guardrailAction: details }

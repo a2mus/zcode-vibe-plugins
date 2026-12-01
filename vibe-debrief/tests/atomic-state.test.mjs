@@ -13,6 +13,7 @@ import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 
 import {
+  evaluateStopRhythm,
   loadPersistedState,
   savePersistedState,
   synthesizeHeuristicDebrief
@@ -377,6 +378,59 @@ describe("atomic savePersistedState", () => {
       workspace.cleanup();
     }
   });
+
+  it("preserves Story 13.3 rhythm/resumeRecap bounds (15/5) and coerces corrupt rhythm fields atomically", () => {
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-atomic-rhythm-" });
+
+    try {
+      const saved = savePersistedState(workspace.root, {
+        lastSessionAt: "2026-11-28T10:00:00.000Z",
+        rhythm: {
+          mode: "milestone",
+          activeSignal: {
+            id: "milestone-99",
+            kind: "milestone",
+            createdAt: "2026-12-01T10:00:00.000Z",
+            turnCount: 99,
+            fileCount: 25,
+            touchedFiles: Array.from({ length: 25 }, (_, i) => `src/file-${i}.mjs`),
+            scopeSummary: "25 files updated in src"
+          },
+          lastMilestoneTurn: 99
+        },
+        resumeRecap: {
+          headline: "Welcome back — 12 new commits",
+          summary: "Showing the 5 newest of 12 commits merged while you were away.",
+          commitCount: 12,
+          commits: Array.from({ length: 12 }, (_, i) => ({
+            hash: `${String(i).padStart(7, "a")}${"0".repeat(33)}`,
+            shortHash: String(i).padStart(7, "a"),
+            subject: `Commit ${i}`,
+            date: "2026-11-29T10:00:00.000Z"
+          }))
+        }
+      });
+
+      assert.equal(saved.rhythm.activeSignal.touchedFiles.length, 15);
+      assert.equal(saved.resumeRecap.commits.length, 5);
+      assert.equal(saved.resumeRecap.commitCount, 12);
+      assert.deepEqual(listTempFiles(workspace), []);
+
+      // Corrupt rhythm & resumeRecap fields degrade cleanly
+      const coerced = savePersistedState(workspace.root, {
+        lastSessionAt: "not-a-timestamp",
+        rhythm: "corrupt-rhythm",
+        resumeRecap: ["corrupt-recap"]
+      });
+      assert.equal(coerced.lastSessionAt, null);
+      assert.equal(coerced.rhythm.mode, "quiet");
+      assert.equal(coerced.rhythm.activeSignal, null);
+      assert.equal(coerced.resumeRecap, null);
+      assert.deepEqual(listTempFiles(workspace), []);
+    } finally {
+      workspace.cleanup();
+    }
+  });
 });
 
 function validateParsedStateSnapshot(parsed) {
@@ -626,6 +680,13 @@ describe("concurrent MCP + Hook race stress & Stop latency", () => {
 
       const runStopHeuristicCycle = () => {
         const state = loadPersistedState(workspace.root);
+        const nextTurnCount = (state.turnCount || 0) + 1;
+        const nowMs = Date.now();
+        const stopDecision = evaluateStopRhythm(workspace.root, state, {
+          nextTurnCount,
+          nowMs
+        });
+        assert.equal(stopDecision.shouldSynthesize, true);
         const steOn = state.ste100Enabled !== false;
         const touchedRaw = state.recentTouchedFiles || [];
         const heuristic = synthesizeHeuristicDebrief({
@@ -640,7 +701,11 @@ describe("concurrent MCP + Hook race stress & Stop latency", () => {
         const prevHistory = Array.isArray(state.history) ? state.history : [];
         savePersistedState(workspace.root, {
           lastAssistantMessage: assistantMessage,
-          turnCount: (state.turnCount || 0) + 1,
+          turnCount: nextTurnCount,
+          agentPublishedThisTurn: false,
+          lastSessionAt: new Date(nowMs).toISOString(),
+          rhythm: stopDecision.rhythm,
+          ...stopDecision.resumeRecapPatch,
           currentDebrief: heuristic,
           history: [heuristic, ...prevHistory.filter((h) => h.id !== heuristic.id)].slice(0, 15)
         });
@@ -669,9 +734,54 @@ describe("concurrent MCP + Hook race stress & Stop latency", () => {
           .join(", ")}`
       );
 
+      // Routine bookkeeping-only Stop-hook cycle (1 touched file, recent lastSessionAt)
+      savePersistedState(workspace.root, {
+        recentTouchedFiles: ["scripts/debrief-engine.mjs"],
+        lastSessionAt: new Date().toISOString()
+      });
+      const runStopRoutineCycle = () => {
+        const state = loadPersistedState(workspace.root);
+        const nextTurnCount = (state.turnCount || 0) + 1;
+        const nowMs = Date.now();
+        const stopDecision = evaluateStopRhythm(workspace.root, state, {
+          nextTurnCount,
+          nowMs
+        });
+        assert.equal(stopDecision.shouldSynthesize, false);
+        assert.equal(stopDecision.reason, "routine");
+        savePersistedState(workspace.root, {
+          lastAssistantMessage: assistantMessage,
+          turnCount: nextTurnCount,
+          agentPublishedThisTurn: false,
+          lastSessionAt: new Date(nowMs).toISOString(),
+          rhythm: stopDecision.rhythm,
+          ...stopDecision.resumeRecapPatch
+        });
+      };
+
+      const routineDurationsMs = [];
+      for (let i = 0; i < runs; i++) {
+        const start = performance.now();
+        runStopRoutineCycle();
+        routineDurationsMs.push(performance.now() - start);
+      }
+
+      const routineSorted = [...routineDurationsMs].sort((a, b) => a - b);
+      const routineP95 = routineSorted[Math.ceil(routineSorted.length * 0.95) - 1];
+      const routineMax = routineSorted[routineSorted.length - 1];
+
+      assert.ok(
+        routineP95 <= 50,
+        `Stop-hook routine p95 latency exceeded 50ms: p95=${routineP95.toFixed(2)}ms, max=${routineMax.toFixed(2)}ms`
+      );
+      assert.ok(
+        routineMax <= 50,
+        `Stop-hook routine max latency exceeded 50ms: max=${routineMax.toFixed(2)}ms`
+      );
+
       const finalState = readJsonFile(workspace.statePath);
       validateParsedStateSnapshot(finalState);
-      assert.equal(finalState.turnCount, 15 + runs);
+      assert.equal(finalState.turnCount, 15 + runs * 2);
       assert.equal(finalState.history.length, 15);
       assert.deepEqual(listTempFiles(workspace), []);
     } finally {

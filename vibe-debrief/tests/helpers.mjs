@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TESTS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -532,4 +532,235 @@ export function runHookRunner(
     },
     timeoutMs
   });
+}
+
+// ---------------------------------------------------------------------------
+// Story 14.1 — changeInspector fluff lint (RULE-2) & anchor resolver (FR-7)
+//
+// Pure helpers, deliberately free of node:test registration so any suite
+// (change-inspector, transports-and-sync, Epic 18 acceptance) can import and
+// re-export them without double-running tests.
+// ---------------------------------------------------------------------------
+
+const CI_LINT_FILLER = [
+  { name: "generic-filler", re: /\bvarious\s+(?:changes|updates|improvements|fixes)\b/i },
+  { name: "generic-filler", re: /\bimproves?\s+overall\s+(?:code\s+)?quality\b/i },
+  { name: "generic-filler", re: /\bupdates?\s+the\s+codebase\s+accordingly\b/i },
+  { name: "generic-filler", re: /\bas\s+discussed\s+(?:in\s+chat|earlier|previously)\b/i },
+  { name: "generic-filler", re: /\bwork\s+in\s+progress\b/i },
+  { name: "generic-filler", re: /\bplaceholder\b/i },
+  { name: "generic-filler", re: /\brefactored?\s+(?:the\s+)?logic\s+cleanly\b/i },
+  { name: "generic-filler", re: /\bcleanly\s+refactored?\b/i },
+  { name: "generic-filler", re: /\bmisc(?:ellaneous)?\s+(?:fixes|changes|updates)\b/i },
+  { name: "generic-filler", re: /\bmade\s+(?:various|some)\s+updates\b/i }
+];
+
+const CI_LINT_JARGON = [
+  { name: "c3-jargon", re: /\bste[-\s]?80\b/i },
+  { name: "c3-jargon", re: /\b(?:asd-)?ste[-\s]?100\b/i },
+  { name: "c3-jargon", re: /\brungs?\b/i },
+  { name: "c3-jargon", re: /\bdecoder\b/i },
+  { name: "c3-jargon", re: /\bdebrief\b/i },
+  { name: "c3-jargon", re: /\bflowdiff\b/i },
+  { name: "c3-jargon", re: /\beli5\b/i },
+  { name: "persona", re: /\bvibe[-\s]?mentor\b/i },
+  { name: "persona", re: /\bvisual[-\s]?mapper\b/i },
+  { name: "persona", re: /\bindie[-\s]?founder\b/i },
+  { name: "persona", re: /\bvisual\s+thinker\b/i },
+  { name: "persona", re: /\bvibe-?coder\s+buddy\b/i },
+  { name: "persona", re: /\bship\s*&\s*scale\b/i },
+  { name: "persona", re: /\beveryday\s+analogy\b/i }
+];
+
+/** "Diff"-as-label is banned in label/verb copy, not in quoted repo content. */
+const CI_LINT_LABEL_JARGON = [{ name: "diff-as-label", re: /\bdiffs?\b/i }];
+
+/**
+ * RULE-2 fluff lint for the changeInspector payload. Scans every non-code
+ * copy field (badge label, notch labels, Plain Why headline and bullet
+ * label/text, Concrete Flow node label/sublabel and edge verb) against:
+ * (1) banned generic filler regexes, (2) C3 banned jargon and persona
+ * names, (3) "Diff"-as-label in label/verb fields, and (4) a structural
+ * repo-noun grounding check requiring every Plain Why bullet on a non-empty
+ * payload to mention at least one concrete file path, basename, directory
+ * segment, or changed symbol present in the change.
+ *
+ * Returns a list of violations ({ rule, field, excerpt }); an empty list
+ * means all notch copy passed.
+ *
+ * @param {object} payload
+ * @returns {Array<{ rule: string, field: string, excerpt: string }>}
+ */
+export function lintChangeInspectorCopy(payload) {
+  const violations = [];
+  const p = payload && typeof payload === "object" ? payload : {};
+  const notches = p.notches && typeof p.notches === "object" ? p.notches : {};
+  const plainWhy = notches.plainWhy && typeof notches.plainWhy === "object" ? notches.plainWhy : {};
+  const concreteFlow =
+    notches.concreteFlow && typeof notches.concreteFlow === "object" ? notches.concreteFlow : {};
+  const exactCode = notches.exactCode && typeof notches.exactCode === "object" ? notches.exactCode : {};
+  const badge = p.badge && typeof p.badge === "object" ? p.badge : {};
+
+  const textFields = [];
+  const labelFields = [];
+  if (typeof badge.label === "string") labelFields.push(["badge.label", badge.label]);
+  for (const [key, notch] of [
+    ["plainWhy", plainWhy],
+    ["concreteFlow", concreteFlow],
+    ["exactCode", exactCode]
+  ]) {
+    if (typeof notch.label === "string") labelFields.push([`notches.${key}.label`, notch.label]);
+  }
+  if (typeof plainWhy.headline === "string") {
+    textFields.push(["notches.plainWhy.headline", plainWhy.headline]);
+  }
+  (Array.isArray(plainWhy.bullets) ? plainWhy.bullets : []).forEach((b, i) => {
+    if (b && typeof b.label === "string") labelFields.push([`notches.plainWhy.bullets[${i}].label`, b.label]);
+    if (b && typeof b.text === "string") textFields.push([`notches.plainWhy.bullets[${i}].text`, b.text]);
+  });
+  (Array.isArray(concreteFlow.nodes) ? concreteFlow.nodes : []).forEach((n, i) => {
+    if (n && typeof n.label === "string") labelFields.push([`notches.concreteFlow.nodes[${i}].label`, n.label]);
+    if (n && typeof n.sublabel === "string") labelFields.push([`notches.concreteFlow.nodes[${i}].sublabel`, n.sublabel]);
+  });
+  (Array.isArray(concreteFlow.edges) ? concreteFlow.edges : []).forEach((e, i) => {
+    if (e && typeof e.verb === "string") labelFields.push([`notches.concreteFlow.edges[${i}].verb`, e.verb]);
+  });
+
+  const patterns = [...CI_LINT_FILLER, ...CI_LINT_JARGON];
+  const scan = (fields, extraPatterns) => {
+    for (const [field, value] of fields) {
+      for (const { name, re } of extraPatterns ? [...patterns, ...extraPatterns] : patterns) {
+        const m = value.match(re);
+        if (m) {
+          const start = Math.max(0, (m.index || 0) - 20);
+          violations.push({
+            rule: name,
+            field,
+            excerpt: value.slice(start, (m.index || 0) + m[0].length + 20)
+          });
+        }
+      }
+    }
+  };
+  scan(textFields);
+  scan(labelFields, CI_LINT_LABEL_JARGON);
+
+  // Structural grounding: bullets must name a concrete repo noun from the
+  // change set (file path, basename, basename-without-extension, directory
+  // segment, or changed symbol). Empty payloads have nothing to ground.
+  const nouns = new Set();
+  const addNoun = (v) => {
+    const s = String(v === undefined || v === null ? "" : v).trim().toLowerCase();
+    if (s) nouns.add(s);
+  };
+  for (const f of Array.isArray(exactCode.files) ? exactCode.files : []) {
+    if (!f || typeof f.filePath !== "string") continue;
+    addNoun(f.filePath);
+    const base = f.filePath.split("/").pop();
+    addNoun(base);
+    addNoun(base.replace(/\.[^.]+$/, ""));
+    for (const seg of f.filePath.split("/")) addNoun(seg);
+    if (typeof f.origPath === "string" && f.origPath) {
+      addNoun(f.origPath);
+      addNoun(f.origPath.split("/").pop());
+    }
+  }
+  for (const n of Array.isArray(concreteFlow.nodes) ? concreteFlow.nodes : []) {
+    if (n && typeof n.symbol === "string") addNoun(n.symbol);
+  }
+  const hasContent =
+    (Array.isArray(plainWhy.bullets) && plainWhy.bullets.length > 0) ||
+    (Array.isArray(exactCode.files) && exactCode.files.length > 0) ||
+    (Array.isArray(concreteFlow.nodes) && concreteFlow.nodes.length > 0);
+  if (hasContent && nouns.size > 0) {
+    (Array.isArray(plainWhy.bullets) ? plainWhy.bullets : []).forEach((b, i) => {
+      const text = String(b && b.text ? b.text : "").toLowerCase();
+      const grounded = [...nouns].some((noun) => text.includes(noun));
+      if (!grounded) {
+        violations.push({
+          rule: "ungrounded-bullet",
+          field: `notches.plainWhy.bullets[${i}].text`,
+          excerpt: String(b && b.text ? b.text : "")
+        });
+      }
+    });
+  }
+  return violations;
+}
+
+/** On-disk 1-based line count, tolerating CRLF and a trailing newline. */
+export function onDiskLineCount(content) {
+  const raw = String(content).split(/\r?\n/);
+  return String(content).endsWith("\n")
+    ? Math.max(1, raw.length - 1)
+    : Math.max(1, raw.length);
+}
+
+/**
+ * FR-7 assertion used by the inspector suites: collect every anchor object in
+ * a changeInspector payload (bullets, nodes, edges, exactCode files and hunks,
+ * top-level registry) and fail unless each one names a workspace-contained
+ * file whose on-disk line count covers the 1-based line.
+ */
+export function assertChangeInspectorAnchorsResolve(root, payload, label = "changeInspector") {
+  const found = [];
+  const requireAnchor = (a, where) => {
+    assert.ok(
+      a && typeof a === "object" && !Array.isArray(a),
+      `${label}: ${where} must carry a non-null anchor object`
+    );
+    found.push({ anchor: a, where });
+  };
+  const notches = payload.notches || {};
+  const plainWhy = notches.plainWhy || {};
+  const concreteFlow = notches.concreteFlow || {};
+  const exactCode = notches.exactCode || {};
+  for (const b of plainWhy.bullets || []) requireAnchor(b.anchor, `bullet ${b.id}`);
+  for (const n of concreteFlow.nodes || []) requireAnchor(n.anchor, `node ${n.id}`);
+  for (const e of concreteFlow.edges || []) requireAnchor(e.anchor, `edge ${e.id}`);
+  for (const f of exactCode.files || []) {
+    if (f.existsOnDisk !== false && !f.isBinary) {
+      requireAnchor(f.anchor, `file ${f.filePath}`);
+      for (const h of f.hunks || []) requireAnchor(h.anchor, `hunk ${f.filePath} ${h.header}`);
+    } else if (f.anchor && typeof f.anchor === "object") {
+      found.push({ anchor: f.anchor, where: `file ${f.filePath}` });
+    }
+  }
+  (payload.anchors || []).forEach((a, i) => requireAnchor(a, `anchors[${i}]`));
+
+  assert.ok(found.length > 0, `${label}: payload must carry at least one anchor`);
+  const resolvedRoot = resolve(root);
+  for (const { anchor, where } of found) {
+    assert.equal(typeof anchor.filePath, "string", `${label}: ${where} anchor.filePath must be a string`);
+    assert.ok(anchor.filePath.length > 0, `${label}: ${where} anchor.filePath must be non-empty`);
+    assert.ok(!anchor.filePath.includes("\0"), `${label}: ${where} anchor.filePath must not contain NUL`);
+    assert.ok(!isAbsolute(anchor.filePath), `${label}: ${where} anchor.filePath must be relative`);
+    const resolvedTarget = resolve(resolvedRoot, anchor.filePath);
+    const rel = relative(resolvedRoot, resolvedTarget);
+    assert.ok(
+      rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel),
+      `${label}: ${where} anchor.filePath ${anchor.filePath} must stay inside workspace`
+    );
+    const posixRel = rel.replace(/\\/g, "/");
+    assert.ok(
+      posixRel !== ".zcode" && !posixRel.startsWith(".zcode/"),
+      `${label}: ${where} anchor.filePath ${anchor.filePath} must not target .zcode/`
+    );
+    assert.equal(typeof anchor.ref, "string", `${label}: ${where} anchor.ref must be a string`);
+    assert.ok(Number.isSafeInteger(anchor.line) && anchor.line >= 1, `${label}: ${where} anchor.line must be >= 1`);
+    assert.equal(
+      anchor.ref,
+      `${anchor.filePath}:${anchor.line}`,
+      `${label}: ${where} anchor.ref must match filePath:line`
+    );
+    const content = readFileSync(resolvedTarget, "utf8");
+    const lineCount = onDiskLineCount(content);
+    assert.ok(
+      anchor.line <= lineCount,
+      `${label}: ${where} anchor ${anchor.ref} must be within the ${lineCount} on-disk lines`
+    );
+    const lineText = content.split(/\r?\n/)[anchor.line - 1];
+    assert.notEqual(lineText, undefined, `${label}: ${where} anchor ${anchor.ref} must exist on disk`);
+  }
+  return found.length;
 }
