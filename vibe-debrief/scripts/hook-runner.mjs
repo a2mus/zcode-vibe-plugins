@@ -182,7 +182,7 @@ async function main() {
       "new-provider/gemini-3.8-flash";
 
     const additionalContext = [
-      `[Vibe Debrief v0.4.0 — VibeCompass Calm HUD Active]`,
+      `[VibeCompass v0.5.0 — Calm HUD Active]`,
       `Quiet-by-Default Rhythm: Stay quiet on routine turns. Do not auto-publish after routine single-file edits or repeat chat prose.`,
       `Publish only at Milestone Checkpoints (\`moment: "milestone"\`, with \`scopeSummary\` and \`touchedFiles\`), Cold-Start recaps (\`moment: "cold-start"\`), or explicit user-pull requests (\`moment: "user-pull"\`).`,
       `Plain-Copy Rule: Write short active sentences (<= 22 words) with concrete verbs and real \`<file>:<line>\` / symbol anchors untouched.`,
@@ -235,7 +235,7 @@ async function main() {
 
       const additionalContext = [
         "MANDATORY COST-AWARE ACTION FOR [Vibe Debrief — Clarify]:",
-        "The user clicked 'Clarify' in the right-side Vibe Debrief panel due to low heuristic confidence.",
+        "The user clicked 'Clarify' in the right-side VibeCompass panel due to low heuristic confidence.",
         delegationInstructions
       ].join("\n");
 

@@ -1,14 +1,14 @@
 {
   "name": "vibe-debrief",
-  "version": "0.4.0",
-  "description": "Comprehension-first right-side panel for vibe-coders: fuses 80% STE-100 clarity, always-on interactive SVG diagrams, inline proof & uncertainty checks, standalone HTML export, complex-only 3b1b animated explainers, and 1-click ZCode Memory saving.",
+  "version": "0.5.0",
+  "description": "Calm right-side comprehension HUD for ZCode: zero-setup repo overview, live file-grounded change inspector, interactive flow canvas, auto-derived study guide, isolated side-channel Q&A, standalone HTML export, and ZCode Memory saving.",
   "description_i18n": {
-    "en": "Comprehension-first right-side panel for vibe-coders: fuses 80% STE-100 clarity, always-on interactive SVG diagrams, inline proof & uncertainty checks, standalone HTML export, complex-only 3b1b animated explainers, and 1-click ZCode Memory saving.",
-    "fr": "Panneau latéral droit axé sur la compréhension : combine clarté STE-80, diagrammes SVG interactifs systématiques, preuves et audit d'incertitude intégrés, export HTML autonome, lecteur animé pour workflows complexes et sauvegarde 1 clic dans la mémoire ZCode.",
-    "zh-CN": "面向视觉学习者与多项目 Vibe 编程开发者的极简理解面板：融合 STE-80 清晰表达、全回合交互式 SVG 流程图、内置证据与不确定性审计、独立 HTML 导出、仅面向复杂流程的动画解说器以及一键写入 ZCode 记忆库。"
+    "en": "Calm right-side comprehension HUD for ZCode: zero-setup repo overview, live file-grounded change inspector, interactive flow canvas, auto-derived study guide, isolated side-channel Q&A, standalone HTML export, and ZCode Memory saving.",
+    "fr": "Panneau latéral droit calme pour ZCode : aperçu immédiat du dépôt, inspecteur de changements ancré aux fichiers, graphe interactif, guide d'étude automatique, questions-réponses isolées, export HTML autonome et sauvegarde dans la mémoire ZCode.",
+    "zh-CN": "面向 ZCode 的静默右侧理解面板：开箱即用的仓库概览、实时文件级变更检查器、交互式流程图、自动生成学习指南、隔离侧栏问答、独立 HTML 导出与 ZCode 记忆保存。"
   },
   "author": {
-    "name": "Vibe Debrief"
+    "name": "VibeCompass"
   },
   "license": "MIT",
   "skills": "./skills",
@@ -20,9 +20,9 @@
       {
         "id": "vibe-debrief",
         "title": {
-          "en-US": "Vibe Debrief (ELI5)",
-          "fr-FR": "Vibe Debrief (ELI5)",
-          "zh-CN": "Vibe 极简解读 (ELI5)"
+          "en-US": "VibeCompass",
+          "fr-FR": "VibeCompass",
+          "zh-CN": "VibeCompass"
         },
         "icon": "sparkles",
         "server": "vibe-debrief",

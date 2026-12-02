@@ -10,9 +10,9 @@ The **BMAD Companion** plugin provides a live right-side panel (`ui://bmad-compa
 ## Core Principles
 
 1. **Never suggest bare BMAD skill names**:
-   - Do **not** suggest just `/bmad-ux` or `/bmad-build`.
+   - Do **not** suggest just `/bmad-code-review` or `/bmad-build`. Take skill names from `skillsCatalog` in `bmad_get_state`; in a v7 workspace only installed skills exist.
    - Always format every recommendation with a concrete, workspace-specific quoted prompt AND a dynamically selected AI model (`providerId/modelId`) from `ListModels` that matches the user's active providers, subscription state, and capability requirements:
-     - `/bmad-ux "Enhance the UI/UX of <project> by refining key user workflows and aligning DESIGN.md and EXPERIENCE.md"` — pick the highest-ranked vision/design-capable enabled model
+     - `/bmad-agent-ux-designer "Enhance the UI/UX of <project> by refining key user workflows and aligning DESIGN.md and EXPERIENCE.md"` (only when installed) — pick the highest-ranked vision/design-capable enabled model
      - `/bmad-code-review "Review the recent implementation changes in <module> for edge cases, architectural boundaries, and test coverage"` — pick the highest-ranked deep-reasoning enabled model
      - `/bmad-build "Implement and verify story <id> (<title>) with unit and integration tests"` — pick the highest-ranked coding/tool-capable enabled model
    - Whenever you inspect `ListModels`, pass the **full** live `models` array in `bmad_update_advisor({ ..., hostModels: models })` so the panel sees every accessible model. A partial array merges with the stored catalog; it never replaces it.

@@ -345,6 +345,7 @@
       .main-scroll {
         flex: 1;
         overflow-y: auto;
+        overflow-x: hidden;
         padding: 10px 12px 24px;
       }
 
@@ -370,6 +371,8 @@
         display: flex;
         align-items: center;
         gap: 6px;
+        min-width: 0;
+        overflow-wrap: anywhere;
       }
 
       .pill {
@@ -420,11 +423,13 @@
         font-weight: 600;
         color: var(--text-primary);
         margin-bottom: 4px;
+        overflow-wrap: anywhere;
       }
 
       .turn-summary {
         color: var(--text-secondary);
         font-size: 12.5px;
+        overflow-wrap: anywhere;
       }
 
       .rec-card {
@@ -883,6 +888,7 @@
         align-items: flex-start;
         justify-content: space-between;
         gap: 6px;
+        flex-wrap: wrap;
       }
 
       .story-title {
@@ -1062,6 +1068,7 @@
         color: var(--text-secondary);
         font-size: 12.5px;
         margin-bottom: 10px;
+        overflow-wrap: anywhere;
       }
 
       .queue-cb {
@@ -1281,6 +1288,79 @@
       .queue-item-controls-grid .model-select {
         min-width: 0;
         width: 100%;
+      }
+
+      /* E04 Guarded BMAD v7 script bridge & context notices (Palette C vars only, closed type ramp). */
+      .v7-notice-box {
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-left: 3px solid var(--warning);
+        border-radius: 0 6px 6px 0;
+        padding: 8px 10px;
+        margin-top: 7px;
+        font-size: 12.5px;
+        color: var(--text-primary);
+        overflow-wrap: anywhere;
+      }
+
+      .v7-notice-box.is-danger {
+        border-left-color: var(--danger);
+      }
+
+      .v7-notice-box.is-accent {
+        border-left-color: var(--accent);
+      }
+
+      .v7-script-actions {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+        align-items: center;
+      }
+
+      .v7-tier1-output {
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        padding: 8px 10px;
+        margin-top: 8px;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+      }
+
+      .v7-tier1-pre {
+        margin: 5px 0 0;
+        max-height: 160px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        color: var(--text-primary);
+      }
+
+      .overlay-script-command {
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-family: var(--font-mono);
+        font-size: var(--overlay-command-size);
+        line-height: 1.5;
+        color: var(--accent);
+        overflow-wrap: anywhere;
+        margin-bottom: 10px;
+      }
+
+      .overlay-script-targets {
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        padding: 8px 10px;
+        max-height: 140px;
+        overflow-y: auto;
+        margin-bottom: 10px;
       }
     </style>
   </head>
@@ -1508,6 +1588,37 @@
           <div class="tab-collapse-bar">
             <button type="button" class="btn tab-collapse-all-btn" id="btnCollapseAllProject" data-collapse-all-tab="project" title="Collapse or expand all cards on Project">▸ Collapse All</button>
           </div>
+          <div class="section-card" id="v7ContextCard" style="display: none;">
+            <div class="section-header" style="flex-wrap: wrap; gap: 6px;">
+              <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
+                <button type="button" class="btn card-collapse-btn" id="btnToggleV7Context" data-card-collapse="project-v7-context" aria-expanded="true" aria-controls="v7ContextBody" aria-label="Collapse Workspace and Scripts" title="Collapse or expand BMAD v7 workspace and scripts">▾</button>
+                <div style="min-width:0;">
+                  <div class="section-title">🧭 Workspace &amp; Scripts</div>
+                  <div class="text-caption" id="v7ContextSubtitle">BMAD v7 workspace &amp; guarded script bridge</div>
+                </div>
+              </div>
+              <span class="pill pill-accent" id="v7ModePill">v7</span>
+            </div>
+            <div id="v7ContextBody">
+              <div id="v7NoticeBox" class="v7-notice-box" style="display: none;"></div>
+              <div id="v7ScriptActions" class="v7-script-actions">
+                <button type="button" class="btn" id="btnV7TicketStatus" data-v7-script="tickets-status" data-v7-tier="1" title="Run read-only tickets.py status">📊 Ticket Status</button>
+                <button type="button" class="btn" id="btnV7SetupStatus" data-v7-script="setup-status" data-v7-tier="1" title="Run read-only setup.py --status">🔍 Check Setup</button>
+                <button type="button" class="btn" id="btnV7MigrateCheck" data-v7-script="migrate-check" data-v7-tier="1" title="Run read-only migrate_v6.py report">🔎 Check Migration</button>
+                <button type="button" class="btn" id="btnV7SetupRefresh" data-v7-script="setup-refresh" data-v7-tier="2" title="Preview and confirm refreshing _bmad/ scripts and config">🛠️ Refresh Setup…</button>
+                <button type="button" class="btn" id="btnV7MigrateClean" data-v7-script="migrate-clean" data-v7-tier="2" title="Preview and confirm cleaning legacy v6 traces (.bak backup first)">🧹 Clean &amp; Migrate v6…</button>
+                <button type="button" class="btn" id="btnV7TicketsMirror" data-v7-script="tickets-mirror" data-v7-tier="2" title="Preview and confirm syncing external tracker status into local ticket files">🔄 Sync Tracker…</button>
+              </div>
+              <div id="v7UvHint" class="text-micro" style="display: none; color: var(--text-secondary); margin-top: 6px;"></div>
+              <div id="v7Tier1Output" class="v7-tier1-output" style="display: none;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                  <span id="v7Tier1Title" class="text-caption" style="font-weight:600;color:var(--text-primary);">Script Output</span>
+                  <button type="button" class="btn" id="btnDismissV7Tier1Output" style="padding: 1px 6px;" aria-label="Dismiss script output">✕ Dismiss</button>
+                </div>
+                <pre id="v7Tier1Pre" class="v7-tier1-pre"></pre>
+              </div>
+            </div>
+          </div>
           <div class="section-card" id="projectReconcileCard">
             <div class="section-header" style="flex-wrap: wrap; gap: 6px;">
               <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
@@ -1646,6 +1757,8 @@
         let activeOverlay = null;
         let overlayFocusableIds = [];
         let suppressNextOverlayMissingToast = false;
+        let lastV7Tier1Output = null;
+        let lastTier1TriggerEl = null;
         let activeTabId = "work";
         const lastSectionSignatures = {
           providerBar: "",
@@ -2029,7 +2142,7 @@
         }
 
         const PANEL_BMAD_JARGON_RE =
-          /\/bmad-[a-z0-9-]+|\$bmad(?:-[a-z0-9-]+)?\b|\bbmad(?:-[a-z0-9-]+)?\b|\b[1-4]-(?:analysis|planning|solutioning|implementation)\b|\bsprint-status\.ya?ml\b|\btickets\.toml\b|\bskills-lock\.json\b|\b[a-z0-9-]+#[a-z0-9.]+\b/gi;
+          /\/bmad-[a-z0-9-]+(?![\/\w-]|\.\w)|\$bmad(?:-[a-z0-9-]+)?\b|(?<![\w\-./\\])(?!bmad-companion\b)bmad(?:-[a-z0-9-]+)?\b|(?<![\w\-./\\])[1-4]-(?:analysis|planning|solutioning|implementation)\b|\bsprint-status\.ya?ml\b|\btickets\.toml\b|\bskills-lock\.json\b|\b[a-z0-9-]+#[a-z0-9.]+\b/gi;
 
         function stripPanelMarkdown(text) {
           return String(text || "")
@@ -2294,16 +2407,33 @@
           await sendPromptToCurrentSession(auditPrompt);
         }
 
+        function resolvePanelV7Command(...candidates) {
+          const cat = currentState?.moduleCatalog;
+          if (!cat?.isV7) return candidates[0] ? (candidates[0].startsWith("/") ? candidates[0] : "/" + candidates[0]) : "";
+          const installed = Array.isArray(cat.installedSkills) ? cat.installedSkills : [];
+          const installedSet = new Set(installed);
+          for (const candidate of candidates) {
+            const clean = String(candidate || "").replace(/^\//, "");
+            if (clean && installedSet.has(clean)) return "/" + clean;
+          }
+          return installed[0] ? "/" + installed[0] : "";
+        }
+
         async function launchArtifactReview(relPath) {
           if (!relPath) return;
+          const reviewSkill = resolvePanelV7Command("bmad-review", "bmad-code-review", "bmad-build", "bmad");
+          if (!reviewSkill) {
+            showToast("No installed BMAD skill found to launch a review.");
+            return;
+          }
           const reviewModel =
-            currentState?.recommendations?.find((r) => r.skill === "/bmad-code-review")?.recommendedModel?.modelId ||
+            currentState?.recommendations?.find((r) => r.skill === "/bmad-code-review" || r.skill === reviewSkill)?.recommendedModel?.modelId ||
             currentState?.recommendations?.[0]?.recommendedModel?.modelId ||
             getFallbackModelId();
           await launchPromptInNewSession(
-            `/bmad-review "Review the BMAD artifact ${relPath} for completeness, consistency with codebase reality, and verification gaps"`,
+            `${reviewSkill} "Review the BMAD artifact ${relPath} for completeness, consistency with codebase reality, and verification gaps"`,
             reviewModel,
-            "/bmad-review",
+            reviewSkill,
             `Review ${relPath}`
           );
         }
@@ -2350,6 +2480,7 @@
           { key: "focus-hero", btnId: "btnToggleFocusHero", bodyId: "currentFocusBody", label: "Current focus" },
           { key: "queue-controls", btnId: "btnToggleQueueControls", bodyId: "queueControlsBody", label: "Queued tasks" },
           { key: "queue-spotlight", btnId: "btnToggleQueueSpotlight", bodyId: "queueSpotlightBody", label: "Active task" },
+          { key: "project-v7-context", btnId: "btnToggleV7Context", bodyId: "v7ContextBody", label: "Workspace and Scripts" },
           { key: "project-reconcile", btnId: "btnToggleProjectReconcile", bodyId: "projectReconcileBody", label: "Line up your tickets with the code" },
           { key: "project-artifact-preview", btnId: "btnToggleArtifactPreview", bodyId: "artifactPreviewBody", label: "Artifact Preview" },
           { key: "project-files", btnId: "btnToggleProjectFiles", bodyId: "projectFilesBody", label: "Recently changed files" }
@@ -2385,6 +2516,10 @@
             return false;
           }
           if (tabId === "project") {
+            const v7Card = document.getElementById("v7ContextCard");
+            if (v7Card && v7Card.style.display !== "none" && !collapsedCards.has("project-v7-context")) {
+              return true;
+            }
             if (!collapsedCards.has("project-reconcile")) return true;
             if (!collapsedCards.has("project-files")) return true;
             const previewCard = document.getElementById("artifactPreviewCard");
@@ -2424,6 +2559,7 @@
 
         function toggleCardCollapse(cardKey) {
           if (!cardKey) return false;
+          const hadSpotlightFocus = cardKey === "queue-spotlight" && document.activeElement?.id === "btnToggleQueueSpotlight";
           if (collapsedCards.has(cardKey)) {
             collapsedCards.delete(cardKey);
           } else {
@@ -2431,7 +2567,9 @@
           }
           if (cardKey === "queue-spotlight" && currentState) {
             renderLiveQueueBannerAndTab(true);
-            document.getElementById("btnToggleQueueSpotlight")?.focus?.();
+            if (hadSpotlightFocus) {
+              document.getElementById("btnToggleQueueSpotlight")?.focus?.();
+            }
           } else {
             syncAllCardCollapses();
           }
@@ -2480,13 +2618,17 @@
           if (tabId === "project") {
             const phases = currentState?.phases || [];
             const epics = currentState?.epics || [];
+            const v7Card = document.getElementById("v7ContextCard");
+            const v7Visible = Boolean(v7Card && v7Card.style.display !== "none");
             if (anyOpen) {
+              if (v7Visible) collapsedCards.add("project-v7-context");
               collapsedCards.add("project-reconcile");
               collapsedCards.add("project-artifact-preview");
               collapsedCards.add("project-files");
               phases.forEach((p) => expandedPhases.delete(p.id));
               epics.forEach((e) => expandedEpics.delete(e.id));
             } else {
+              if (v7Visible) collapsedCards.delete("project-v7-context");
               collapsedCards.delete("project-reconcile");
               collapsedCards.delete("project-artifact-preview");
               collapsedCards.delete("project-files");
@@ -2610,8 +2752,9 @@
 
           document.getElementById("projectTitle").textContent =
             (state.projectName || "Workspace") + " · BMAD Companion v0.6.0";
+          const activeInit = state.v7Context?.activeInitiative ? `🎯 ${state.v7Context.activeInitiative} · ` : "";
           document.getElementById("projectSubtitle").textContent =
-            `${state.techStack || "Workspace"} · ${m.totalEpics || 0} Epics · ${m.smartDoneStories || 0}/${m.totalStories || 0} Stories · ${state.git?.branch || "main"}`;
+            `${activeInit}${state.techStack || "Workspace"} · ${m.totalEpics || 0} Epics · ${m.smartDoneStories || 0}/${m.totalStories || 0} Stories · ${state.git?.branch || "main"}`;
 
           const provBar = document.getElementById("providerStateBar");
           if (provBar) {
@@ -2649,6 +2792,7 @@
             turn.lastAssistantSummary || "";
 
           renderLiveQueueBannerAndTab();
+          renderV7ContextCard(state);
           renderRecommendations(state.recommendations || []);
           renderInsights(state.smartInsights || []);
           syncWorkDisclosures(state);
@@ -2659,6 +2803,278 @@
 
           if (isOverlayOpen()) {
             reconcileActiveOverlay(state);
+          }
+        }
+
+        function renderV7Tier1Output() {
+          const box = document.getElementById("v7Tier1Output");
+          const titleEl = document.getElementById("v7Tier1Title");
+          const preEl = document.getElementById("v7Tier1Pre");
+          if (!box || !titleEl || !preEl) return;
+          if (!lastV7Tier1Output) {
+            box.style.display = "none";
+            titleEl.textContent = "Script Output";
+            preEl.textContent = "";
+            return;
+          }
+          box.style.display = "block";
+          titleEl.textContent = lastV7Tier1Output.title || "Script Output";
+          preEl.textContent = lastV7Tier1Output.text || "";
+        }
+
+        function renderV7ContextCard(state = currentState) {
+          const card = document.getElementById("v7ContextCard");
+          if (!card) return;
+          const v7 = state?.v7Context;
+          const linkBroken = Boolean(v7?.workspaceLink && v7.workspaceLink.status && v7.workspaceLink.status !== "ok");
+          const showV7 = Boolean(
+            v7 &&
+              (v7.workspaceMode === "v7-configured" ||
+                v7.workspaceMode === "v7-stale" ||
+                v7.migrationCandidate === true ||
+                linkBroken)
+          );
+          if (!showV7) {
+            card.style.display = "none";
+            return;
+          }
+          card.style.display = "block";
+
+          const pill = document.getElementById("v7ModePill");
+          if (pill) {
+            if (linkBroken) {
+              pill.className = "pill pill-danger";
+              pill.textContent = "⚠️ Link Error";
+            } else if (v7.workspaceMode === "v7-stale") {
+              pill.className = "pill pill-warning";
+              pill.textContent = "⚠️ Setup Needed";
+            } else if (v7.migrationCandidate) {
+              pill.className = "pill pill-warning";
+              pill.textContent = "📦 v6 Migration";
+            } else {
+              pill.className = "pill pill-accent";
+              pill.textContent = "v7";
+            }
+          }
+
+          const subtitle = document.getElementById("v7ContextSubtitle");
+          if (subtitle) {
+            const initPart = v7.activeInitiative ? `Active: ${v7.activeInitiative}` : "All containers";
+            const uvPart = v7.uvAvailable === false ? "Pure-Node mode (uv not detected)" : "uv ready";
+            subtitle.textContent = `${initPart} · ${uvPart}`;
+          }
+
+          const noticeBox = document.getElementById("v7NoticeBox");
+          if (noticeBox) {
+            noticeBox.className = "v7-notice-box";
+            if (linkBroken) {
+              noticeBox.classList.add("is-danger");
+              noticeBox.style.display = "block";
+              noticeBox.textContent = `⚠️ Workspace link (${v7.workspaceLink.status}): ${v7.workspaceLink.target || v7.workspaceLink.raw || ""}`;
+            } else if (v7.workspaceMode === "v7-stale") {
+              noticeBox.style.display = "block";
+              const staleCount = Array.isArray(v7.staleScripts) ? v7.staleScripts.length : 0;
+              const qCount = Array.isArray(v7.unansweredQuestions) ? v7.unansweredQuestions.length : 0;
+              const parts = [];
+              if (staleCount > 0) parts.push(`${staleCount} _bmad/ script(s) differ from installed skills`);
+              if (qCount > 0) parts.push(`${qCount} setup question(s) unanswered`);
+              noticeBox.textContent = `⚠️ ${parts.join(" · ") || "BMAD setup needs attention"}`;
+            } else if (v7.migrationCandidate) {
+              noticeBox.style.display = "block";
+              noticeBox.textContent = "📦 Legacy v6 _bmad/ traces detected — run Check Migration or Clean & Migrate v6… (.bak backup first).";
+            } else {
+              noticeBox.style.display = "none";
+              noticeBox.textContent = "";
+            }
+          }
+
+          const uvHint = document.getElementById("v7UvHint");
+          if (uvHint) {
+            if (v7.uvAvailable === false) {
+              uvHint.style.display = "block";
+              uvHint.textContent = "ℹ️ uv not detected — pure-Node scanning active; Python script actions require uv.";
+            } else {
+              uvHint.style.display = "none";
+              uvHint.textContent = "";
+            }
+          }
+
+          renderV7Tier1Output();
+        }
+
+        const V7_TIER2_ACTIONS = new Set([
+          "setup-refresh",
+          "migrate-clean",
+          "tickets-mark",
+          "tickets-pull",
+          "tickets-mirror",
+          "tickets-move",
+          "tickets-add",
+          "tickets-note"
+        ]);
+
+        async function triggerV7ScriptAction(actionId, opts = {}) {
+          const cleanId = String(actionId || "").trim();
+          if (!cleanId) return null;
+          const args = Array.isArray(opts.args) ? opts.args.map(String) : [];
+          const triggerEl = opts.triggerEl || null;
+          const isTier2 = opts.tier === 2 || opts.tier === "2" || V7_TIER2_ACTIONS.has(cleanId);
+
+          if (!isTier2) {
+            lastTier1TriggerEl = triggerEl;
+            lastV7Tier1Output = {
+              actionId: cleanId,
+              title: `⏳ Running ${cleanId}…`,
+              status: "running",
+              text: "Executing read-only BMAD script…",
+              isError: false
+            };
+            renderV7Tier1Output();
+            try {
+              const res = await callServerTool("bmad_v7_action", {
+                action: "run-script",
+                actionId: cleanId,
+                args
+              });
+              const r = res?.structuredContent?.v7ActionResult || {};
+              if (res?.structuredContent) {
+                stateRenderEpoch++;
+                pendingWorkspaceState = null;
+                if (!isOverlayOpen()) {
+                  renderWorkspaceState(res.structuredContent);
+                } else {
+                  currentState = res.structuredContent;
+                }
+              }
+              if (r.status === "unavailable-uv") {
+                const msg = r.fallbackMessage || r.error || "uv is not available; no process was started.";
+                lastV7Tier1Output = {
+                  actionId: cleanId,
+                  title: `ℹ️ ${cleanId} — uv required`,
+                  status: "unavailable-uv",
+                  text: msg,
+                  isError: false
+                };
+                renderV7Tier1Output();
+                showToast("ℹ️ " + msg, "warning");
+                return r;
+              }
+              if (r.status === "timeout") {
+                const msg = r.error || `Timed out after ${r.timeoutMs || 8000}ms.`;
+                const out = [msg, r.stdout, r.stderr].filter(Boolean).join("\n\n");
+                lastV7Tier1Output = {
+                  actionId: cleanId,
+                  title: `⏱️ ${cleanId} — timed out`,
+                  status: "timeout",
+                  text: out,
+                  isError: true
+                };
+                renderV7Tier1Output();
+                showToast("⏱️ " + msg, "error");
+                return r;
+              }
+              if (!r.ok) {
+                const msg = r.error || `Script ${cleanId} failed.`;
+                const out = [msg, r.stdout, r.stderr].filter(Boolean).join("\n\n");
+                lastV7Tier1Output = {
+                  actionId: cleanId,
+                  title: `❌ ${cleanId} (${r.status || "failed"})`,
+                  status: r.status || "failed",
+                  text: out,
+                  isError: true
+                };
+                renderV7Tier1Output();
+                showToast("❌ " + msg, "error");
+                return r;
+              }
+              const body = [r.stdout, r.stderr].filter((s) => s && String(s).trim()).join("\n") || "(completed with no output)";
+              lastV7Tier1Output = {
+                actionId: cleanId,
+                title: `✅ ${cleanId} output`,
+                status: "ok",
+                text: body,
+                isError: false
+              };
+              renderV7Tier1Output();
+              showToast(`✅ ${cleanId} completed`);
+              return r;
+            } catch (err) {
+              const msg = err?.message || String(err);
+              lastV7Tier1Output = {
+                actionId: cleanId,
+                title: `❌ ${cleanId} error`,
+                status: "error",
+                text: msg,
+                isError: true
+              };
+              renderV7Tier1Output();
+              showToast("❌ Script failed: " + msg, "error");
+              return null;
+            }
+          }
+
+          const scriptState = {
+            actionId: cleanId,
+            args,
+            phase: "loading",
+            preview: null,
+            result: null,
+            error: ""
+          };
+          const triggerSelector =
+            opts.triggerSelector ||
+            (triggerEl?.id ? `#${triggerEl.id}` : `[data-v7-script="${escapeAttrValue(cleanId)}"]`);
+          openOverlay({
+            kind: "script-confirm",
+            targetType: "v7-script",
+            targetKey: cleanId,
+            scriptState,
+            triggerEl,
+            triggerSelector
+          });
+
+          try {
+            const res = await callServerTool("bmad_v7_action", {
+              action: "preview-script",
+              actionId: cleanId,
+              args
+            });
+            if (!isOverlayOpen() || activeOverlay?.kind !== "script-confirm" || activeOverlay.scriptState !== scriptState) {
+              return null;
+            }
+            const preview = res?.structuredContent?.v7ActionResult || {};
+            if (res?.structuredContent) {
+              currentState = res.structuredContent;
+            }
+            scriptState.preview = preview;
+            if (preview.status === "preview") {
+              scriptState.phase = preview.uvAvailable === false ? "unavailable-uv" : "preview";
+            } else if (preview.status === "unavailable-uv") {
+              scriptState.phase = "unavailable-uv";
+              scriptState.error = preview.fallbackMessage || preview.error || "";
+            } else {
+              scriptState.phase = "error";
+              scriptState.error = preview.error || "Unable to prepare script preview.";
+            }
+            renderOverlayContent(currentState, activeOverlay);
+            const focusTarget =
+              document.getElementById("overlay-btn-script-confirm") ||
+              document.getElementById("overlay-btn-copy-uv") ||
+              document.getElementById("overlay-btn-script-cancel") ||
+              document.getElementById("overlayCloseBtn");
+            if (focusTarget && typeof focusTarget.focus === "function") {
+              focusTarget.focus();
+            }
+            return preview;
+          } catch (err) {
+            if (!isOverlayOpen() || activeOverlay?.kind !== "script-confirm" || activeOverlay.scriptState !== scriptState) {
+              return null;
+            }
+            scriptState.phase = "error";
+            scriptState.error = err?.message || String(err);
+            renderOverlayContent(currentState, activeOverlay);
+            document.getElementById("overlay-btn-script-cancel")?.focus?.();
+            return null;
           }
         }
 
@@ -2735,10 +3151,30 @@
           return String(s?.overrideKey || s?.id || "");
         }
 
+        function storyStatusPillClass(status) {
+          if (status === "done") return "pill-success";
+          if (status === "review" || status === "in-review" || status === "built") return "pill-warning";
+          if (status === "in-progress") return "pill-accent";
+          if (status === "blocked") return "pill-danger";
+          return "pill-purple";
+        }
+
+        function getStoryCommandSkill(s) {
+          return s?.smartStatus === "done"
+            ? resolvePanelV7Command("bmad-code-review", "bmad-review", "bmad-build", "bmad")
+            : resolvePanelV7Command("bmad-build-auto", "bmad-build", "bmad-agent-dev", "bmad");
+        }
+
         function getStoryBasePrompt(s, ep) {
-          return s.smartStatus === "done"
-            ? `/bmad-code-review "Verify story ${s.id} (${s.title}) implementation and acceptance criteria"`
-            : `/bmad-build-auto "Implement ticket ${s.id} (${s.title}) in ${ep.slug}: ${s.verify || s.description || "complete all acceptance criteria and unit tests"}"`;
+          const cmd = getStoryCommandSkill(s);
+          if (s.smartStatus === "done") {
+            return cmd
+              ? `${cmd} "Verify story ${s.id} (${s.title}) implementation and acceptance criteria"`
+              : `Verify story ${s.id} (${s.title}) implementation and acceptance criteria`;
+          }
+          return cmd
+            ? `${cmd} "Implement ticket ${s.id} (${s.title}) in ${ep.slug}: ${s.verify || s.description || "complete all acceptance criteria and unit tests"}"`
+            : `Implement ticket ${s.id} (${s.title}) in ${ep.slug}: ${s.verify || s.description || "complete all acceptance criteria and unit tests"}`;
         }
 
         function getStoryBaseModelId(s) {
@@ -2843,7 +3279,11 @@
         }
 
         function resolveOverlayTarget(state, overlay) {
-          if (!state || !overlay) return null;
+          if (!overlay) return null;
+          if (overlay.kind === "script-confirm" || overlay.targetType === "v7-script") {
+            return overlay.scriptState || { actionId: overlay.targetKey, phase: "loading" };
+          }
+          if (!state) return null;
           const { targetType, targetKey } = overlay;
           if (targetType === "recommendation") {
             return (state.recommendations || []).find((r) => getRecOverrideKey(r) === targetKey) || null;
@@ -3155,17 +3595,29 @@
 
             bindSingleListener(document.getElementById("overlay-btn-run-here"), "click", async () => {
               const cmd = String(resolveUserPrompt(recKey, serverCmd) || "").trim();
+              if (!cmd) {
+                showToast("⚠️ Prompt cannot be empty.");
+                return;
+              }
               await sendPromptToCurrentSession(cmd);
             });
 
             bindSingleListener(document.getElementById("overlay-btn-attach"), "click", async () => {
               const cmd = String(resolveUserPrompt(recKey, serverCmd) || "").trim();
+              if (!cmd) {
+                showToast("⚠️ Prompt cannot be empty.");
+                return;
+              }
               const chosenModel = resolveUserModel(recKey, serverModelId);
               await attachToChatContext(rec.title || rec.headline || plainTitle, cmd, rec.rationale || plainSummary, chosenModel);
             });
 
             bindSingleListener(document.getElementById("overlay-btn-copy"), "click", async () => {
               const cmd = String(resolveUserPrompt(recKey, serverCmd) || "").trim();
+              if (!cmd) {
+                showToast("⚠️ Prompt cannot be empty.");
+                return;
+              }
               await copyWithToast(cmd);
             });
             return;
@@ -3441,12 +3893,7 @@
                     ? stories
                         .map((s, idx) => {
                           const sKey = getStoryOverrideKey(s);
-                          const sPill =
-                            s.smartStatus === "done"
-                              ? "pill-success"
-                              : s.smartStatus === "review"
-                                ? "pill-warning"
-                                : "pill-purple";
+                          const sPill = storyStatusPillClass(s.smartStatus);
                           return `
                             <div class="overlay-item-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                               <div style="min-width:0;flex:1;">
@@ -3500,7 +3947,7 @@
             const baseModelId = getStoryBaseModelId(s);
             const displayModelId = resolveUserModel(draftKey, baseModelId);
             const qItem = isPromptOrStoryInQueue(null, s.overrideKey);
-            const skillTag = s.smartStatus === "done" ? "/bmad-code-review" : "/bmad-build-auto";
+            const skillTag = getStoryCommandSkill(s);
             titleEl.textContent = `${s.id} · ${s.title || "Story"}`;
             bodyEl.innerHTML = `
               <div class="overlay-meta-text" id="overlay-story-meta" style="margin-bottom:8px;">
@@ -3675,6 +4122,235 @@
             return;
           }
 
+          if ((overlay.kind === "script-confirm" || overlay.targetType === "v7-script") && target) {
+            const scriptState = target;
+            if (cardEl) cardEl.classList.add("is-action");
+            const closeBtn = document.getElementById("overlayCloseBtn");
+            if (closeBtn) closeBtn.setAttribute("aria-label", "Cancel and close confirmation");
+
+            const phase = scriptState.phase || "loading";
+            const p = scriptState.preview || {};
+
+            if (phase === "loading") {
+              titleEl.textContent = "Preparing Script Preview";
+              bodyEl.innerHTML = `
+                <div class="overlay-body-text" id="overlay-script-loading">
+                  🔍 Preparing guarded preview for <code>${escapeHtml(scriptState.actionId || overlay.targetKey)}</code>…
+                </div>
+                <div class="overlay-actions-row">
+                  <button type="button" class="btn" id="overlay-btn-script-cancel">✕ Cancel</button>
+                </div>
+              `;
+              overlayFocusableIds.push("overlay-btn-script-cancel");
+              bindSingleListener(document.getElementById("overlay-btn-script-cancel"), "click", () => {
+                closeOverlay();
+              });
+              return;
+            }
+
+            if (phase === "unavailable-uv") {
+              const fallbackMsg =
+                scriptState.error ||
+                p.fallbackMessage ||
+                "uv is required to run BMAD v7 Python scripts. Pure-Node scanning and initiative switching remain active.";
+              const uvUrl = "https://docs.astral.sh/uv/";
+              titleEl.textContent = `${p.title || scriptState.actionId || "BMAD Script"} — uv Required`;
+              bodyEl.innerHTML = `
+                <div class="v7-notice-box" id="overlay-uv-notice" role="status" style="margin-top:0;margin-bottom:10px;">
+                  ℹ️ ${escapeHtml(fallbackMsg)}
+                </div>
+                <div class="label-caps">Install uv</div>
+                <div class="overlay-script-command" id="overlay-uv-install-url">${escapeHtml(uvUrl)}</div>
+                <div class="overlay-actions-row">
+                  <button type="button" class="btn" id="overlay-btn-copy-uv">📋 Copy Install URL</button>
+                  <button type="button" class="btn" id="overlay-btn-script-cancel">Close</button>
+                </div>
+              `;
+              overlayFocusableIds.push("overlay-btn-copy-uv", "overlay-btn-script-cancel");
+              bindSingleListener(document.getElementById("overlay-btn-copy-uv"), "click", async () => {
+                await copyWithToast(uvUrl);
+              });
+              bindSingleListener(document.getElementById("overlay-btn-script-cancel"), "click", () => {
+                closeOverlay();
+              });
+              return;
+            }
+
+            if (phase === "done") {
+              const r = scriptState.result || {};
+              const outText = [r.stdout, r.stderr].filter((s) => s && String(s).trim()).join("\n") || "Script completed successfully.";
+              titleEl.textContent = `Completed: ${p.title || scriptState.actionId}`;
+              bodyEl.innerHTML = `
+                <div style="margin-bottom:8px;"><span class="pill pill-success">✓ Completed</span></div>
+                <div class="v7-tier1-output" style="margin-top:0;margin-bottom:10px;">
+                  <div class="label-caps" style="margin-bottom:4px;">Output</div>
+                  <pre class="v7-tier1-pre" id="overlay-script-output">${escapeHtml(outText)}</pre>
+                </div>
+                <div class="overlay-actions-row">
+                  <button type="button" class="btn btn-primary" id="overlay-btn-script-done">✓ Done</button>
+                </div>
+              `;
+              overlayFocusableIds.push("overlay-btn-script-done");
+              bindSingleListener(document.getElementById("overlay-btn-script-done"), "click", () => {
+                closeOverlay();
+              });
+              return;
+            }
+
+            if (phase === "error") {
+              const r = scriptState.result || {};
+              const errMsg = scriptState.error || r.error || "Script execution failed.";
+              const outText = [r.stdout, r.stderr].filter((s) => s && String(s).trim()).join("\n");
+              titleEl.textContent = `Error: ${p.title || scriptState.actionId}`;
+              bodyEl.innerHTML = `
+                <div class="queue-failure-box overlay-body-text" role="alert" id="overlay-script-error" style="margin-bottom:10px;">
+                  ❌ ${escapeHtml(errMsg)}
+                </div>
+                ${
+                  outText
+                    ? `<div class="v7-tier1-output" style="margin-top:0;margin-bottom:10px;"><pre class="v7-tier1-pre" id="overlay-script-output">${escapeHtml(outText)}</pre></div>`
+                    : ""
+                }
+                <div class="overlay-actions-row">
+                  <button type="button" class="btn" id="overlay-btn-script-cancel">Close</button>
+                </div>
+              `;
+              overlayFocusableIds.push("overlay-btn-script-cancel");
+              bindSingleListener(document.getElementById("overlay-btn-script-cancel"), "click", () => {
+                closeOverlay();
+              });
+              return;
+            }
+
+            const isRunning = phase === "running";
+            const safetyBadge = p.externalSync
+              ? `<span class="pill pill-warning">🌐 External Tracker Sync</span>`
+              : `<span class="pill pill-warning">⚠️ Mutates Workspace Files</span>`;
+            const targets = Array.isArray(p.targetPaths) ? p.targetPaths : [];
+            const effects = Array.isArray(p.sideEffects) ? p.sideEffects : [];
+            titleEl.textContent = `Confirm: ${p.title || scriptState.actionId}`;
+            bodyEl.innerHTML = `
+              <div style="margin-bottom:8px;">${safetyBadge}</div>
+              <div class="overlay-body-text" id="overlay-script-summary">${escapeHtml(p.summary || "Review the command and targets before running.")}</div>
+              <div class="label-caps">Command to Execute</div>
+              <div class="overlay-script-command" id="overlay-script-command">
+                <div>${escapeHtml(p.commandDisplay || `uv run --no-cache ${p.script || ""}`)}</div>
+                <div class="overlay-meta-text" style="margin-top:4px;">Working dir: ${escapeHtml(p.cwd || "")}</div>
+              </div>
+              <div class="label-caps">Targets &amp; Side Effects</div>
+              <div class="overlay-script-targets" id="overlay-script-targets">
+                ${
+                  targets.length
+                    ? `<div class="overlay-meta-text" style="margin-bottom:4px;">${targets.map((t) => `• ${escapeHtml(t)}`).join("<br/>")}</div>`
+                    : ""
+                }
+                ${
+                  effects.length
+                    ? `<div class="text-caption" style="margin-bottom:4px;">${effects.map((ef) => `– ${escapeHtml(ef)}`).join("<br/>")}</div>`
+                    : ""
+                }
+                <div class="overlay-meta-text" style="color:var(--success);">
+                  🛡️ Pre-mutation .bak snapshots will be saved before writing tracker or config files.
+                </div>
+              </div>
+              <div class="overlay-actions-row">
+                <button type="button" class="btn btn-primary" id="overlay-btn-script-confirm" ${isRunning ? "disabled" : ""}>
+                  ${isRunning ? "⏳ Running…" : "✓ Confirm & Run"}
+                </button>
+                <button type="button" class="btn" id="overlay-btn-script-cancel" ${isRunning ? "disabled" : ""}>✕ Cancel</button>
+              </div>
+            `;
+            if (!isRunning) {
+              overlayFocusableIds.push("overlay-btn-script-confirm", "overlay-btn-script-cancel");
+            }
+
+            bindSingleListener(document.getElementById("overlay-btn-script-cancel"), "click", () => {
+              if (scriptState.phase === "running") return;
+              closeOverlay();
+            });
+
+            bindSingleListener(document.getElementById("overlay-btn-script-confirm"), "click", async () => {
+              if (scriptState.phase === "running") return;
+              scriptState.phase = "running";
+              renderOverlayContent(currentState, overlay);
+              try {
+                const res = await callServerTool("bmad_v7_action", {
+                  action: "run-script",
+                  actionId: scriptState.actionId,
+                  args: scriptState.args || [],
+                  confirmed: true,
+                  confirmationToken: p.confirmationToken || "",
+                  backup: true
+                });
+                const r = res?.structuredContent?.v7ActionResult || {};
+                const freshScan = res?.structuredContent || null;
+                if (freshScan) {
+                  stateRenderEpoch++;
+                  pendingWorkspaceState = null;
+                  currentState = freshScan;
+                }
+                const stillOpen =
+                  isOverlayOpen() &&
+                  activeOverlay?.kind === "script-confirm" &&
+                  activeOverlay?.scriptState === scriptState;
+
+                if (r.status === "unavailable-uv") {
+                  if (stillOpen) {
+                    scriptState.phase = "unavailable-uv";
+                    scriptState.error = r.fallbackMessage || r.error || "";
+                    renderOverlayContent(currentState, activeOverlay);
+                    document.getElementById("overlay-btn-script-cancel")?.focus?.();
+                  } else {
+                    showToast("ℹ️ " + (r.fallbackMessage || r.error || "uv is required."), "warning");
+                  }
+                  return;
+                }
+                if (!r.ok) {
+                  if (stillOpen) {
+                    scriptState.phase = "error";
+                    scriptState.result = r;
+                    scriptState.error = r.error || `Script failed (${r.status || "failed"})`;
+                    renderOverlayContent(currentState, activeOverlay);
+                    document.getElementById("overlay-btn-script-cancel")?.focus?.();
+                  } else {
+                    showToast("❌ " + (r.error || "Script failed"), "error");
+                  }
+                  return;
+                }
+
+                if (stillOpen) {
+                  if (r.stdout && String(r.stdout).trim()) {
+                    scriptState.phase = "done";
+                    scriptState.result = r;
+                    renderOverlayContent(currentState, activeOverlay);
+                    if (freshScan) renderWorkspaceState(freshScan);
+                    document.getElementById("overlay-btn-script-done")?.focus?.();
+                  } else {
+                    closeOverlay();
+                    if (freshScan) renderWorkspaceState(freshScan);
+                    showToast(`✅ ${p.title || scriptState.actionId} completed`);
+                  }
+                } else if (freshScan && !isUserInteractingWithForm()) {
+                  renderWorkspaceState(freshScan);
+                }
+              } catch (err) {
+                if (
+                  isOverlayOpen() &&
+                  activeOverlay?.kind === "script-confirm" &&
+                  activeOverlay?.scriptState === scriptState
+                ) {
+                  scriptState.phase = "error";
+                  scriptState.error = err?.message || String(err);
+                  renderOverlayContent(currentState, activeOverlay);
+                  document.getElementById("overlay-btn-script-cancel")?.focus?.();
+                } else {
+                  showToast("❌ Script failed: " + (err?.message || String(err)), "error");
+                }
+              }
+            });
+            return;
+          }
+
           titleEl.textContent =
             target?.title ||
             target?.story?.title ||
@@ -3700,6 +4376,7 @@
             kind,
             targetType,
             targetKey,
+            scriptState: spec.scriptState || null,
             triggerEl,
             triggerSelector,
             parentOverlay: spec.parentOverlay || null
@@ -3726,8 +4403,17 @@
         function closeOverlay(options = {}) {
           if (!activeOverlay) return;
           const prevOverlay = activeOverlay;
+          if (prevOverlay.scriptState) {
+            if (prevOverlay.scriptState.preview) {
+              prevOverlay.scriptState.preview.confirmationToken = "";
+            }
+            prevOverlay.scriptState = null;
+          }
           activeOverlay = null;
           selectOpenUntil = 0;
+
+          const closeBtn = document.getElementById("overlayCloseBtn");
+          if (closeBtn) closeBtn.setAttribute("aria-label", "Close overlay");
 
           if (document.activeElement && typeof document.activeElement.blur === "function") {
             const activeTag = tagOf(document.activeElement);
@@ -3955,7 +4641,8 @@
               `;
 
               document.getElementById("bannerBtnOpenQueue")?.addEventListener("click", () => switchTab("queue"));
-              document.getElementById("bannerBtnCompleteActive")?.addEventListener("click", async () => {
+              document.getElementById("bannerBtnCompleteActive")?.addEventListener("click", async (e) => {
+                const hadFocus = document.activeElement === e.currentTarget;
                 await completeTaskAndContinue(
                   active.id,
                   active.taskPhase === "plan"
@@ -3964,15 +4651,31 @@
                   q.executionMode,
                   active.taskPhase
                 );
+                if (hadFocus) {
+                  (
+                    document.getElementById("bannerBtnCompleteActive") ||
+                    document.getElementById("bannerBtnRunWorkflow") ||
+                    document.getElementById("bannerBtnRetryFailed") ||
+                    document.getElementById("bannerBtnOpenQueue")
+                  )?.focus?.();
+                }
               });
               document.getElementById("bannerBtnRunWorkflow")?.addEventListener("click", async () => {
                 await launchQueueExecution(q.executionMode || "dynamic-workflow");
               });
-              document.getElementById("bannerBtnRetryFailed")?.addEventListener("click", async () => {
+              document.getElementById("bannerBtnRetryFailed")?.addEventListener("click", async (e) => {
+                const hadFocus = document.activeElement === e.currentTarget;
                 await manageQueue(
                   { action: "retry-failed" },
                   `↻ Reset ${counts.failed} failed task(s) to Queued — pick a model or click Run Workflow to retry.`
                 );
+                if (hadFocus) {
+                  (
+                    document.getElementById("bannerBtnRunWorkflow") ||
+                    document.getElementById("bannerBtnCompleteActive") ||
+                    document.getElementById("bannerBtnOpenQueue")
+                  )?.focus?.();
+                }
               });
             }
           }
@@ -4240,60 +4943,109 @@
           listEl.querySelectorAll("[data-q-model]").forEach((sel) => {
             sel.addEventListener("change", async () => {
               const taskId = sel.getAttribute("data-q-model");
+              const hadFocus = document.activeElement === sel;
               await manageQueue(
                 { action: "update-item", taskId, model: sel.value },
                 `🤖 Updated task model to ${sel.value.split("/").pop()}`
               );
+              if (hadFocus && taskId) {
+                listEl.querySelector(`[data-q-model="${escapeAttrValue(taskId)}"]`)?.focus?.();
+              }
             });
           });
 
           listEl.querySelectorAll("[data-q-review]").forEach((sel) => {
             sel.addEventListener("change", async () => {
               const taskId = sel.getAttribute("data-q-review");
+              const hadFocus = document.activeElement === sel;
               await manageQueue(
                 { action: "update-item", taskId, reviewMode: sel.value },
                 `🛡️ Updated task review mode to '${sel.value}'`
               );
+              if (hadFocus && taskId) {
+                listEl.querySelector(`[data-q-review="${escapeAttrValue(taskId)}"]`)?.focus?.();
+              }
             });
           });
 
           listEl.querySelectorAll("[data-q-move]").forEach((btn) => {
             btn.addEventListener("click", async () => {
+              const taskId = btn.getAttribute("data-q-id");
+              const dir = btn.getAttribute("data-q-move");
+              const hadFocus = document.activeElement === btn;
               await manageQueue({
                 action: "reorder",
-                taskId: btn.getAttribute("data-q-id"),
-                direction: btn.getAttribute("data-q-move")
+                taskId,
+                direction: dir
               });
+              if (hadFocus && taskId) {
+                const escId = escapeAttrValue(taskId);
+                const oppDir = dir === "up" ? "down" : "up";
+                const moveBtns = Array.from(listEl.querySelectorAll(`[data-q-id="${escId}"]`));
+                const sameBtn = moveBtns.find((b) => b.getAttribute("data-q-move") === dir);
+                const oppBtn = moveBtns.find((b) => b.getAttribute("data-q-move") === oppDir);
+                const targetBtn =
+                  (sameBtn && !sameBtn.disabled ? sameBtn : null) ||
+                  (oppBtn && !oppBtn.disabled ? oppBtn : null) ||
+                  listEl.querySelector(`[data-queue-item-collapse="${escId}"]`);
+                targetBtn?.focus?.();
+              }
             });
           });
 
           listEl.querySelectorAll("[data-q-activate]").forEach((btn) => {
             btn.addEventListener("click", async () => {
+              const taskId = btn.getAttribute("data-q-activate");
+              const hadFocus = document.activeElement === btn;
               await manageQueue(
-                { action: "start-task", taskId: btn.getAttribute("data-q-activate") },
+                { action: "start-task", taskId },
                 "🟢 Task set as Active"
               );
+              if (hadFocus && taskId) {
+                const escId = escapeAttrValue(taskId);
+                (
+                  listEl.querySelector(`[data-queue-item-collapse="${escId}"]`) ||
+                  listEl.querySelector(`[data-focus-expand="queue-item:${escId}"]`)
+                )?.focus?.();
+              }
             });
           });
 
           listEl.querySelectorAll("[data-q-retry]").forEach((btn) => {
             btn.addEventListener("click", async () => {
+              const taskId = btn.getAttribute("data-q-retry");
+              const hadFocus = document.activeElement === btn;
               await manageQueue(
-                { action: "retry-failed", taskId: btn.getAttribute("data-q-retry") },
+                { action: "retry-failed", taskId },
                 "↻ Task reset to Queued — pick a model or run the queue to retry."
               );
+              if (hadFocus && taskId) {
+                const escId = escapeAttrValue(taskId);
+                (
+                  listEl.querySelector(`[data-q-activate="${escId}"]`) ||
+                  listEl.querySelector(`[data-queue-item-collapse="${escId}"]`)
+                )?.focus?.();
+              }
             });
           });
 
           listEl.querySelectorAll("[data-q-done]").forEach((btn) => {
             btn.addEventListener("click", async () => {
               const taskId = btn.getAttribute("data-q-done");
+              const hadFocus = document.activeElement === btn;
               const item = (currentState?.taskQueue?.items || []).find((i) => i.id === taskId);
               const isPlanStep = item?.taskPhase === "plan";
               await manageQueue(
                 { action: "complete-task", taskId, storyStatus: isPlanStep ? "in-progress" : "done" },
                 isPlanStep ? "✓ Plan marked Done — ready for Build step" : "✓ Task marked Done & next task promoted"
               );
+              if (hadFocus && taskId) {
+                const escId = escapeAttrValue(taskId);
+                (
+                  listEl.querySelector(`[data-queue-item-collapse="${escId}"]`) ||
+                  listEl.querySelector(`[data-focus-expand="queue-item:${escId}"]`)
+                )?.focus?.();
+              }
             });
           });
 
@@ -4309,10 +5061,23 @@
 
           listEl.querySelectorAll("[data-q-remove]").forEach((btn) => {
             btn.addEventListener("click", async () => {
+              const taskId = btn.getAttribute("data-q-remove");
+              const hadFocus = document.activeElement === btn;
+              const prevItems = currentState?.taskQueue?.items || [];
+              const prevIdx = prevItems.findIndex((i) => i.id === taskId);
               await manageQueue(
-                { action: "remove", taskId: btn.getAttribute("data-q-remove") },
+                { action: "remove", taskId },
                 "🗑️ Removed task from queue"
               );
+              if (hadFocus) {
+                const nextItems = currentState?.taskQueue?.items || [];
+                if (nextItems.length > 0) {
+                  const targetItem = nextItems[Math.min(Math.max(0, prevIdx), nextItems.length - 1)];
+                  listEl.querySelector(`[data-q-remove="${escapeAttrValue(targetItem.id)}"]`)?.focus?.();
+                } else {
+                  document.getElementById("queueTabHeading")?.focus?.();
+                }
+              }
             });
           });
 
@@ -4509,6 +5274,10 @@
               const chosenModel = resolveUserModel(recKey, baseModelId);
               const itemTitle = rec.title || rec.headline || plainTitle || "Task";
               const action = btn.getAttribute("data-action");
+              if (!cmd) {
+                showToast("⚠️ Prompt cannot be empty.");
+                return;
+              }
               if (action === "queue-rec") {
                 await manageQueue(
                   {
@@ -4942,12 +5711,7 @@
               ? `<div class="epic-stories">
                   ${filteredStories
                     .map((s) => {
-                      const sPill =
-                        s.smartStatus === "done"
-                          ? "pill-success"
-                          : s.smartStatus === "review"
-                            ? "pill-warning"
-                            : "pill-purple";
+                      const sPill = storyStatusPillClass(s.smartStatus);
                       const storyKey = getStoryOverrideKey(s);
                       const draftKey = "story:" + storyKey;
                       const basePrompt = getStoryBasePrompt(s, epic);
@@ -4959,7 +5723,7 @@
                           ? s.recommendedModel.shortName
                           : shortModelName(stModel);
                       const hasStoryDraft = smartPrompt !== basePrompt || stModel !== baseModel;
-                      const storySkill = s.smartStatus === "done" ? "/bmad-code-review" : "/bmad-build-auto";
+                      const storySkill = getStoryCommandSkill(s);
                       const qItem = isPromptOrStoryInQueue(null, s.overrideKey);
                       return `
                         <div class="story-row" data-overlay-trigger="story:${escapeHtml(storyKey)}" tabindex="-1">
@@ -5021,9 +5785,10 @@
             `);
           }
 
+          const emptyPoCmd = currentState?.moduleCatalog?.isV7 ? resolvePanelV7Command("bmad-agent-po", "bmad") : "";
           container.innerHTML =
             htmlParts.join("") ||
-            `<div class="empty-state-card">${epics.length === 0 ? "No epics or stories found yet. Run <b>/bmad-pm</b> or <b>/bmad-build</b> to create stories." : `No matching stories found. Try clearing the search or status filter.<div style="margin-top:8px;"><button type="button" class="btn" id="btnClearStoryFilters">✕ Clear Filters</button></div>`}</div>`;
+            `<div class="empty-state-card">${epics.length === 0 ? `No epics or stories found yet. ${currentState?.moduleCatalog?.isV7 ? (emptyPoCmd ? `Run <b>${escapeHtml(emptyPoCmd)}</b> to create stories.` : "Install BMAD skills to create stories.") : "Create stories to get started."}` : `No matching stories found. Try clearing the search or status filter.<div style="margin-top:8px;"><button type="button" class="btn" id="btnClearStoryFilters">✕ Clear Filters</button></div>`}</div>`;
 
           document.getElementById("btnClearStoryFilters")?.addEventListener("click", () => {
             const searchEl = document.getElementById("storySearch");
@@ -5052,27 +5817,41 @@
             btn.addEventListener("click", async (e) => {
               e.stopPropagation();
               const slug = btn.getAttribute("data-queue-epic-slug");
+              const hadFocus = document.activeElement === btn;
+              const matchedEpic = (currentState?.epics || []).find((ep) => ep.slug === slug);
               await manageQueue(
                 { action: "add-epic", epicSlug: slug, includeDone: false },
                 `➕ Queued all open stories of ${slug} in build order!`
               );
+              if (hadFocus && slug) {
+                const escSlug = escapeAttrValue(slug);
+                const sameBtn = container.querySelector(`[data-queue-epic-slug="${escSlug}"]`);
+                if (sameBtn && !sameBtn.disabled) {
+                  sameBtn.focus?.();
+                } else if (matchedEpic?.id !== undefined) {
+                  container.querySelector(`[data-epic-toggle="${escapeAttrValue(matchedEpic.id)}"]`)?.focus?.();
+                }
+              }
             });
           });
 
           container.querySelectorAll("[data-queue-story-id]").forEach((btn) => {
             btn.addEventListener("click", async (e) => {
               e.stopPropagation();
+              const overrideKey = btn.getAttribute("data-queue-story-override");
+              const storyId = btn.getAttribute("data-queue-story-id");
+              const hadFocus = document.activeElement === btn;
               await manageQueue(
                 {
                   action: "add",
                   items: [
                     {
                       title: btn.getAttribute("data-queue-story-title"),
-                      skill: btn.getAttribute("data-queue-story-skill") || "/bmad-build-auto",
+                      skill: btn.getAttribute("data-queue-story-skill") || resolvePanelV7Command("bmad-build-auto", "bmad-build", "bmad-agent-dev", "bmad"),
                       prompt: btn.getAttribute("data-queue-story-prompt"),
                       model: btn.getAttribute("data-queue-story-model"),
-                      storyId: btn.getAttribute("data-queue-story-id"),
-                      overrideKey: btn.getAttribute("data-queue-story-override"),
+                      storyId,
+                      overrideKey,
                       epicSlug: btn.getAttribute("data-queue-story-epic"),
                       verifyCommand: btn.getAttribute("data-queue-story-verify")
                     }
@@ -5080,6 +5859,12 @@
                 },
                 `➕ Added ${btn.getAttribute("data-queue-story-title")} to Queue`
               );
+              if (hadFocus) {
+                const targetBtn =
+                  (overrideKey ? container.querySelector(`[data-queue-story-override="${escapeAttrValue(overrideKey)}"]`) : null) ||
+                  (storyId ? container.querySelector(`[data-queue-story-id="${escapeAttrValue(storyId)}"]`) : null);
+                targetBtn?.focus?.();
+              }
             });
           });
 
@@ -5555,24 +6340,51 @@
           );
         });
 
-        document.getElementById("btnPauseQueue")?.addEventListener("click", async () => {
+        document.getElementById("btnPauseQueue")?.addEventListener("click", async (e) => {
+          const btn = e.currentTarget;
+          const hadFocus = document.activeElement === btn;
           await manageQueue({ action: "pause-queue" }, "⏸ Queue paused");
+          if (hadFocus && btn?.disabled) {
+            (
+              document.getElementById("btnRunQueueWorkflow") ||
+              document.getElementById("queueTabHeading")
+            )?.focus?.();
+          }
         });
 
-        document.getElementById("btnRetryFailedQueue")?.addEventListener("click", async () => {
+        document.getElementById("btnRetryFailedQueue")?.addEventListener("click", async (e) => {
+          const btn = e.currentTarget;
+          const hadFocus = document.activeElement === btn;
           const failedCount = currentState?.taskQueue?.counts?.failed || 0;
           await manageQueue(
             { action: "retry-failed" },
             `↻ Reset ${failedCount} failed task(s) to Queued — pick a model or click Run Queue to retry.`
           );
+          if (hadFocus && btn?.style?.display === "none") {
+            (
+              document.getElementById("btnRunQueueWorkflow") ||
+              document.getElementById("queueTabHeading")
+            )?.focus?.();
+          }
         });
 
-        document.getElementById("btnClearDoneQueue")?.addEventListener("click", async () => {
+        document.getElementById("btnClearDoneQueue")?.addEventListener("click", async (e) => {
+          const btn = e.currentTarget;
+          const hadFocus = document.activeElement === btn;
           await manageQueue({ action: "clear", onlyCompleted: true }, "🧹 Cleared completed tasks from queue");
+          if (hadFocus && btn?.disabled) {
+            const clearAll = document.getElementById("btnClearAllQueue");
+            (clearAll && !clearAll.disabled ? clearAll : document.getElementById("queueTabHeading"))?.focus?.();
+          }
         });
 
-        document.getElementById("btnClearAllQueue")?.addEventListener("click", async () => {
+        document.getElementById("btnClearAllQueue")?.addEventListener("click", async (e) => {
+          const btn = e.currentTarget;
+          const hadFocus = document.activeElement === btn;
           await manageQueue({ action: "clear", onlyCompleted: false }, "🗑️ Cleared entire task queue");
+          if (hadFocus && btn?.disabled) {
+            (document.getElementById("queueEpicPicker") || document.getElementById("queueTabHeading"))?.focus?.();
+          }
         });
 
         document.getElementById("btnRefresh").addEventListener("click", syncWorkspaceNow);
@@ -5638,6 +6450,24 @@
 
         document.getElementById("btnReviewArtifact").addEventListener("click", async () => {
           await launchArtifactReview(selectedArtifactPath);
+        });
+
+        document.querySelectorAll("[data-v7-script]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const actionId = btn.getAttribute("data-v7-script");
+            const tier = Number(btn.getAttribute("data-v7-tier") || "1");
+            await triggerV7ScriptAction(actionId, { tier, triggerEl: btn, triggerSelector: btn.id ? `#${btn.id}` : "" });
+          });
+        });
+
+        document.getElementById("btnDismissV7Tier1Output")?.addEventListener("click", () => {
+          lastV7Tier1Output = null;
+          renderV7Tier1Output();
+          const target =
+            lastTier1TriggerEl && lastTier1TriggerEl.isConnected !== false
+              ? lastTier1TriggerEl
+              : document.getElementById("btnV7TicketStatus");
+          target?.focus?.();
         });
 
         function isPanelVisible() {
@@ -5729,7 +6559,14 @@
             getSuppressNextOverlayMissingToast: () => suppressNextOverlayMissingToast,
             getStateRenderEpoch: () => stateRenderEpoch,
             buildModelSelectOptions,
-            buildSplitRoleSelectOptions
+            buildSplitRoleSelectOptions,
+            renderV7ContextCard,
+            triggerV7ScriptAction,
+            getV7Tier1OutputState: () => ({
+              visible: document.getElementById("v7Tier1Output")?.style?.display !== "none",
+              title: document.getElementById("v7Tier1Title")?.textContent || "",
+              text: document.getElementById("v7Tier1Pre")?.textContent || ""
+            })
           };
         }
 

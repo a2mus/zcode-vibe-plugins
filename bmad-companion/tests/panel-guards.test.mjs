@@ -370,7 +370,7 @@ function createStubbedDomEnvironment(initialOptions = {}) {
             continue;
           }
 
-          const idMatch = attrStr.match(/\bid="([^"]+)"/i);
+          const idMatch = attrStr.match(/(?:^|\s)id="([^"]+)"/i);
           const nodeId = idMatch ? idMatch[1] : "";
           const childEl = makeElement(nodeId, tagNameRaw);
           childEl.tagName = tagUpper;
@@ -5020,6 +5020,146 @@ describe("Epic 8 Story 8.7: Refactor sweep & verified review finding regression 
     assert.equal(env.elements.get("projectFilesBody").style.display, "block");
     assert.equal(hooks.getExpandedPhases().has("1-analysis"), true);
     assert.equal(btnProjectAll.textContent, "▸ Collapse All");
+  });
+
+  it("guards empty prompts on Work card & Action Window actions and retains keyboard focus across Queue and Project re-renders", async () => {
+    const env = createStubbedDomEnvironment();
+    await env.flushMicrotasks();
+    const hooks = env.getTestHooks();
+
+    let queueItems = [
+      { id: "q1", title: "Task 1", status: "queued", model: "prov/m1", reviewMode: "none", effectivePrompt: '/bmad-build "T1"', prompt: '/bmad-build "T1"' },
+      { id: "q2", title: "Task 2", status: "queued", model: "prov/m1", reviewMode: "none", effectivePrompt: '/bmad-build "T2"', prompt: '/bmad-build "T2"' }
+    ];
+    let queueStatus = "idle";
+
+    const buildQueueState = () =>
+      env.buildSampleState({
+        availableModels: [
+          { id: "prov/m1", modelId: "m1", providerName: "Prov", current: true },
+          { id: "prov/m2", modelId: "m2", providerName: "Prov" }
+        ],
+        epics: [
+          {
+            id: "e1",
+            number: 1,
+            slug: "epic-1",
+            title: "Epic One",
+            smartProgressPct: 0,
+            declaredProgressPct: 0,
+            stories: [{ id: "1.1", title: "Story 1", smartStatus: "in-progress", overrideKey: "epic-1#1", recommendedModel: { modelId: "prov/m1" } }]
+          }
+        ],
+        recommendations: [
+          {
+            title: "Draft Task",
+            plainTitle: "Finish draft task",
+            plainSummary: "Complete draft task.",
+            skill: "/bmad-build",
+            fullCommand: '/bmad-build "Draft Task"',
+            recommendedModel: { modelId: "prov/m1", tier: "💻", reason: "Fit" }
+          }
+        ],
+        taskQueue: {
+          status: queueStatus,
+          executionMode: "separate-sessions",
+          defaultReviewMode: "none",
+          counts: {
+            total: queueItems.length,
+            running: queueItems.filter((i) => i.status === "running").length,
+            queued: queueItems.filter((i) => i.status === "queued").length,
+            done: queueItems.filter((i) => i.status === "done").length,
+            failed: 0,
+            progressPct: 0
+          },
+          activeTask: queueItems.find((i) => i.status === "running") || null,
+          items: queueItems
+        }
+      });
+
+    env.setQueueManageHandler((args) => {
+      if (args.action === "reorder" && args.taskId === "q2" && args.direction === "up") {
+        queueItems = [queueItems[1], queueItems[0]];
+      } else if (args.action === "update-item" && args.taskId) {
+        queueItems = queueItems.map((it) => (it.id === args.taskId ? { ...it, model: args.model || it.model, reviewMode: args.reviewMode || it.reviewMode } : it));
+      } else if (args.action === "remove" && args.taskId) {
+        queueItems = queueItems.filter((it) => it.id !== args.taskId);
+      } else if (args.action === "pause-queue") {
+        queueStatus = "paused";
+      } else if (args.action === "clear" && args.onlyCompleted === false) {
+        queueItems = [];
+      } else if (args.action === "add" && Array.isArray(args.items)) {
+        queueItems = [...queueItems, ...args.items.map((it, i) => ({ ...it, id: `added-${i}`, status: "queued", effectivePrompt: it.prompt }))];
+      }
+      return buildQueueState();
+    });
+
+    hooks.renderWorkspaceState(buildQueueState());
+
+    // 1. Empty-prompt guard on Work card & Action Window secondary actions
+    const recKey = "rec:/bmad-build:Draft Task";
+    hooks.openOverlay({ kind: "action", targetType: "recommendation", targetKey: recKey });
+    const ta = env.elements.get("overlay-rec-cmd");
+    ta.value = "   ";
+    ta.dispatchEvent({ type: "input" });
+    const callsBeforeEmpty = env.toolCalls.length;
+    const msgsBeforeEmpty = env.outboundMessages.length;
+    env.elements.get("overlay-btn-run-here").dispatchEvent({ type: "click" });
+    env.elements.get("overlay-btn-attach").dispatchEvent({ type: "click" });
+    env.elements.get("overlay-btn-copy").dispatchEvent({ type: "click" });
+    assert.equal(env.toolCalls.length, callsBeforeEmpty);
+    assert.equal(env.outboundMessages.length, msgsBeforeEmpty);
+    assert.match(env.elements.get("toastText").textContent, /Prompt cannot be empty/);
+    hooks.closeOverlay();
+
+    env.elements.get("rec-queue-0").dispatchEvent({ type: "click", target: env.elements.get("rec-queue-0"), bubbles: true });
+    assert.equal(env.toolCalls.length, callsBeforeEmpty, "Empty prompt on Work card Add to Queue must not dispatch bmad_queue_manage");
+
+    // 2. Queue item focus retention across model change, reorder (disabled Up falls back to Down), and remove
+    const qList = env.elements.get("queueItemsList");
+    const modelSel = qList.querySelector('[data-q-model="q1"]');
+    modelSel.focus();
+    modelSel.value = "prov/m2";
+    modelSel.dispatchEvent({ type: "change" });
+    await env.flushMicrotasks();
+    assert.equal(env.getActiveElement()?.getAttribute("data-q-model"), "q1", "Focus remains on task model select after update-item");
+
+    const q2Els = qList.querySelectorAll('[data-q-id="q2"]');
+    const upBtn = q2Els.find((b) => b.getAttribute("data-q-move") === "up");
+    assert.ok(upBtn, "Up reorder button must exist for q2");
+    upBtn.focus();
+    upBtn.dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(env.getActiveElement()?.getAttribute("data-q-move"), "down", "When moved to top (Up disabled), focus shifts to Down on same task");
+    assert.equal(env.getActiveElement()?.getAttribute("data-q-id"), "q2");
+
+    const removeBtn = qList.querySelector('[data-q-remove="q2"]');
+    removeBtn.focus();
+    removeBtn.dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(env.getActiveElement()?.getAttribute("data-q-remove"), "q1", "After removing a queue item, focus moves to remaining item's remove button");
+
+    // 3. Project story queue button retains focus across re-render
+    env.elements.get("epicsList").querySelector('[data-epic-toggle="e1"]')?.dispatchEvent({ type: "click" });
+    const storyQueueBtn = env.elements.get("epicsList").querySelector('[data-queue-story-override="epic-1#1"]');
+    assert.ok(storyQueueBtn, "Story queue button must render after expanding epic");
+    storyQueueBtn.focus();
+    storyQueueBtn.dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(env.getActiveElement()?.getAttribute("data-queue-story-override"), "epic-1#1", "Project story Queue button retains focus across re-render");
+
+    // 4. Queue control bar disabled button handoff
+    const pauseBtn = env.elements.get("btnPauseQueue");
+    pauseBtn.focus();
+    pauseBtn.dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(env.getActiveElement()?.id, "btnRunQueueWorkflow", "Disabled Pause button hands focus cleanly to #btnRunQueueWorkflow");
+
+    const clearAllBtn = env.elements.get("btnClearAllQueue");
+    clearAllBtn.focus();
+    clearAllBtn.dispatchEvent({ type: "click" });
+    await env.flushMicrotasks();
+    assert.equal(env.getActiveElement()?.id, "queueEpicPicker", "Disabled Clear All hands focus cleanly to #queueEpicPicker");
   });
 });
 

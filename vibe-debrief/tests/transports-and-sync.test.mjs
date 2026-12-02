@@ -870,7 +870,7 @@ describe("hook runner stdout isolation", () => {
         env: mcpEnv(workspace, home)
       });
       const sessionFrame = parseHookFrame(session, "session-start");
-      assert.match(sessionFrame.additionalContext, /Vibe Debrief v0\.4\.0/);
+      assert.match(sessionFrame.additionalContext, /VibeCompass v0\.5\.0/);
       assert.match(sessionFrame.additionalContext, /Quiet-by-Default Rhythm/i);
       assert.match(sessionFrame.additionalContext, /moment:\s*"milestone"/);
       assert.match(sessionFrame.additionalContext, /new-provider\/gemini-3\.8-flash/);
@@ -1299,7 +1299,7 @@ describe("hook runner stdout isolation", () => {
         env: mcpEnv(workspace, home)
       });
       const frame = parseHookFrame(result, "session-start (malformed stdin)");
-      assert.match(frame.additionalContext, /Vibe Debrief v0\.4\.0/);
+      assert.match(frame.additionalContext, /VibeCompass v0\.5\.0/);
     } finally {
       cleanup();
     }
@@ -1307,33 +1307,33 @@ describe("hook runner stdout isolation", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4-file version sync gate (Story 4.3 / epic-panel-a11y R3 & Story 7.5 v0.4.0)
+// 4-file version sync gate (Story 4.3 / epic-panel-a11y R3 & Story 18.2 v0.5.0)
 // ---------------------------------------------------------------------------
 
 describe("4-file version sync gate", () => {
-  it("collects a 0.4.0 declaration from every canonical version location", () => {
+  it("collects a 0.5.0 declaration from every canonical version location", () => {
     const declarations = collectVersionDeclarations(REPO_ROOT);
     assert.equal(declarations.length, 4, "the gate must cover all four version locations");
     for (const entry of declarations) {
       assert.equal(entry.error, null, `${entry.label} must be readable`);
-      assert.equal(entry.version, "0.4.0", `${entry.label} must declare 0.4.0`);
+      assert.equal(entry.version, "0.5.0", `${entry.label} must declare 0.5.0`);
     }
   });
 
-  it("passes the release gate for the real repository at 0.4.0", () => {
-    const result = checkVersionSync({ expectedVersion: "0.4.0" });
+  it("passes the release gate for the real repository at 0.5.0", () => {
+    const result = checkVersionSync({ expectedVersion: "0.5.0" });
     assert.deepEqual(result.problems, []);
     assert.equal(result.ok, true);
-    assert.equal(result.version, "0.4.0");
+    assert.equal(result.version, "0.5.0");
   });
 
   it("exits 0 as a CLI gate and reports all four locations synced", async () => {
     const result = await runNodeProcess({
-      args: [join(REPO_ROOT, "scripts", "check-version-sync.mjs"), "0.4.0"]
+      args: [join(REPO_ROOT, "scripts", "check-version-sync.mjs"), "0.5.0"]
     });
     assert.equal(result.exitCode, 0, `gate stderr: ${result.stderr}`);
     assert.equal(result.stderr, "", "a passing gate must keep stderr clean");
-    assert.match(result.stdout, /all 4 version locations synced to 0\.4\.0/);
+    assert.match(result.stdout, /all 4 version locations synced to 0\.5\.0/);
   });
 
   it("detects drift when one location disagrees with the others", () => {

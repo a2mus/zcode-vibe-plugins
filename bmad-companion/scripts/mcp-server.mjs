@@ -8,9 +8,13 @@ import {
   manageBmadTaskQueue,
   openWorkspaceArtifactExternally,
   prepareNewSession,
-  reconcileWorkspaceTrackers,
+  probeUvAvailability,
+  reconcileWorkspaceTrackersLocked,
   savePersistedState,
+  refreshKnowledgeDigest,
+  runBmadScriptAction,
   scanBmadWorkspace,
+  setActiveInitiative,
   updateAdvisorState
 } from "./bmad-engine.mjs";
 
@@ -151,10 +155,10 @@ const TOOLS = [
           items: {
             type: "object",
             properties: {
-              skill: { type: "string", description: "BMAD skill command, e.g. /bmad-ux" },
+              skill: { type: "string", description: "Installed BMAD skill command, e.g. /bmad-code-review" },
               fullCommand: {
                 type: "string",
-                description: "Full command with contextual quoted prompt, e.g. /bmad-ux \"Enhance the UI/UX of the application\""
+                description: "Full command with contextual quoted prompt, e.g. /bmad-code-review \"Review the recent changes for edge cases\""
               },
               title: { type: "string" },
               rationale: { type: "string" },
@@ -515,6 +519,61 @@ const TOOLS = [
         visibility: ["model", "app"]
       }
     }
+  },
+  {
+    name: "bmad_v7_action",
+    description:
+      "Execute a guarded BMAD v7 cockpit action: switch the active initiative in pure Node, preview a Tier-1/Tier-2 BMAD script without side effects, or run an allowlisted read-only (auto) or confirmed mutating/external-sync script.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["switch-initiative", "preview-script", "run-script"],
+          description: "v7 cockpit action to perform."
+        },
+        actionId: {
+          type: "string",
+          description: "Allowlisted script action ID from BMAD_SCRIPT_REGISTRY."
+        },
+        args: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional CLI arguments appended to the script invocation."
+        },
+        initiative: {
+          type: "string",
+          description: "Initiative path relative to output_folder when action='switch-initiative' (empty string clears)."
+        },
+        confirmed: {
+          type: "boolean",
+          description: "Explicit confirmation flag required for Tier-2 mutating or external-sync scripts."
+        },
+        confirmationToken: {
+          type: "string",
+          description: "Server-verified SHA-256 preview confirmation token required for Tier-2 execution."
+        },
+        backup: {
+          type: "boolean",
+          default: true,
+          description: "Create .bak pre-snapshots before Tier-2 mutations (default true)."
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Optional bounded execution timeout override (capped by tier limit)."
+        }
+      },
+      required: ["action"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false },
+    _meta: {
+      ui: {
+        resourceUri: PANEL_URI,
+        surface: SURFACE_ID,
+        visibility: ["model", "app"]
+      }
+    }
   }
 ];
 
@@ -545,6 +604,13 @@ async function handleToolCall(name, args = {}) {
       });
     }
     const scan = scanBmadWorkspace(workspaceRoot);
+    if (name === "bmad_get_state") {
+      refreshKnowledgeDigest(workspaceRoot, {
+        bmadRoots: scan.v7Context?.bmadRoots,
+        effectiveRoot: scan.v7Context?.effectiveRoot
+      }).catch(() => {});
+      probeUvAvailability().catch(() => {});
+    }
     return toolResult(formatStateMarkdown(scan), scan);
   }
 
@@ -569,7 +635,7 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "bmad_reconcile_trackers") {
-    const result = reconcileWorkspaceTrackers(workspaceRoot, args);
+    const result = await reconcileWorkspaceTrackersLocked(workspaceRoot, args);
     const modeStr = result.dryRun ? "[DRY RUN] " : "";
     const lines = [
       `# ${modeStr}BMAD Tracker Reconciliation`,
@@ -681,6 +747,58 @@ async function handleToolCall(name, args = {}) {
         generatedWorkflow: res.generatedWorkflow
       }
     });
+  }
+
+  if (name === "bmad_v7_action") {
+    const action = String(args.action || "");
+    if (action === "switch-initiative") {
+      const switchResult = setActiveInitiative(workspaceRoot, args.initiative ?? "");
+      if (!switchResult.ok) {
+        return toolErrorResult(switchResult.error || "Could not switch active initiative.");
+      }
+      const scan = scanBmadWorkspace(workspaceRoot);
+      return toolResult(
+        `Active initiative set to ${switchResult.activeInitiative || "(all containers)"}.\n\n${formatStateMarkdown(scan)}`,
+        {
+          ...scan,
+          v7ActionResult: {
+            action,
+            status: "ok",
+            ...switchResult
+          }
+        }
+      );
+    }
+
+    if (action === "preview-script" || action === "run-script") {
+      const mode = action === "preview-script" ? "preview" : "execute";
+      const v7ActionResult = await runBmadScriptAction(workspaceRoot, {
+        action: String(args.actionId || ""),
+        args: Array.isArray(args.args) ? args.args : [],
+        mode,
+        confirmed: args.confirmed === true,
+        confirmationToken: String(args.confirmationToken || ""),
+        backup: args.backup !== false,
+        timeoutMs: args.timeoutMs
+      });
+      const scan = scanBmadWorkspace(workspaceRoot);
+      const summary = [
+        `# BMAD v7 Script Action (${v7ActionResult.actionId || args.actionId || "unknown"})`,
+        `- **Mode:** \`${mode}\``,
+        `- **Status:** \`${v7ActionResult.status}\``,
+        v7ActionResult.commandDisplay ? `- **Command:** \`${v7ActionResult.commandDisplay}\`` : "",
+        v7ActionResult.error ? `- **Error:** ${v7ActionResult.error}` : "",
+        v7ActionResult.stdout ? `\n\`\`\`\n${v7ActionResult.stdout.slice(0, 2000)}\n\`\`\`` : ""
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return toolResult(summary, {
+        ...scan,
+        v7ActionResult
+      });
+    }
+
+    return toolErrorResult(`Unknown bmad_v7_action action: ${action}`);
   }
 
   throw new Error(`Unknown tool: ${name}`);

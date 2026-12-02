@@ -225,7 +225,7 @@ describe("spawned-process stdio runners", () => {
       assert.equal(result.stderr, "");
       const lines = parseJsonLines(result.stdout, "hook stdout");
       assert.equal(lines.length, 1);
-      assert.match(lines[0].additionalContext, /Vibe Debrief/);
+      assert.match(lines[0].additionalContext, /VibeCompass/);
     } finally {
       cleanup();
     }

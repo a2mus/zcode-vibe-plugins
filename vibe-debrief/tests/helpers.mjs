@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+import { PERSONAS, STUDY_GUIDE_LIMITS } from "../scripts/debrief-engine.mjs";
 
 const TESTS_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -764,3 +767,1244 @@ export function assertChangeInspectorAnchorsResolve(root, payload, label = "chan
   }
   return found.length;
 }
+
+const CURATOR_C3_BANNED_COPY = [
+  { name: "c3-jargon", re: /\bste[-\s]?80\b/i },
+  { name: "c3-jargon", re: /\b(?:asd-)?ste[-\s]?100\b/i },
+  { name: "c3-jargon", re: /\brungs?\b/i },
+  { name: "c3-jargon", re: /\bdecoder\b/i },
+  { name: "c3-jargon", re: /\bdebrief\b/i },
+  { name: "c3-jargon", re: /\bflowdiff\b/i },
+  { name: "c3-jargon", re: /\beli5\b/i },
+  { name: "c3-jargon", re: /\bdiffs?\b/i },
+  { name: "persona", re: /\bvibe[-\s]?mentor\b/i },
+  { name: "persona", re: /\bvisual[-\s]?mapper\b/i },
+  { name: "persona", re: /\bindie[-\s]?founder\b/i },
+  { name: "generic-filler", re: /\bvarious\s+(?:changes|updates|improvements|fixes)\b/i },
+  { name: "generic-filler", re: /\bplaceholder\b/i },
+  { name: "generic-filler", re: /\bas\s+discussed\s+(?:in\s+chat|earlier)\b/i }
+];
+
+/**
+ * SM-4 & C3 linter for buildCuratorStory payloads (Story 15.2 & Epic 18).
+ * Enforces 1..2 sentences per beat, <= 22 words/sentence, <= 66 total words,
+ * estimatedReadSeconds <= 22, zero C3 banned terms/filler outside real
+ * identifier tokens, and real Study Guide cardId cross-links.
+ */
+export function lintCuratorStory(story, guide = null) {
+  const violations = [];
+  if (!story || typeof story !== "object" || !story.beats || typeof story.beats !== "object") {
+    violations.push({ rule: "missing-beats", field: "beats", excerpt: "missing curator story beats" });
+    return violations;
+  }
+
+  const beats = story.beats;
+  const beatKeys = ["whyItExists", "conceptTechnique", "connectsTo"];
+
+  const identifierTokens = new Set();
+  const addToken = (v) => {
+    if (typeof v === "string" && v.trim()) {
+      identifierTokens.add(v.trim());
+      identifierTokens.add(basename(v.trim()));
+    }
+  };
+  addToken(story.target?.filePath);
+  addToken(story.target?.symbol);
+  for (const a of Array.isArray(story.anchors) ? story.anchors : []) {
+    addToken(a?.filePath);
+    addToken(a?.symbol);
+  }
+  for (const n of Array.isArray(beats.connectsTo?.neighbors) ? beats.connectsTo.neighbors : []) {
+    addToken(n?.filePath);
+    addToken(n?.label);
+  }
+  const matchedCard =
+    guide && Array.isArray(guide.cards) && beats.conceptTechnique?.cardId
+      ? guide.cards.find((c) => c && c.id === beats.conceptTechnique.cardId)
+      : null;
+  if (matchedCard) {
+    for (const s of matchedCard.symbols || []) addToken(s);
+    for (const f of matchedCard.relatedFiles || []) addToken(f);
+  }
+  const sortedTokens = [...identifierTokens].sort((a, b) => b.length - a.length);
+
+  let totalWords = 0;
+  for (const key of beatKeys) {
+    const beat = beats[key];
+    const text = String(beat?.text || "").trim();
+    const sentences = text
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (sentences.length < 1 || sentences.length > 2) {
+      violations.push({
+        rule: "beat-sentence-count",
+        field: `beats.${key}.text`,
+        excerpt: `${sentences.length} sentences: ${text}`
+      });
+    }
+    for (const s of sentences) {
+      const words = s.split(/\s+/).filter(Boolean).length;
+      if (words > 22) {
+        violations.push({
+          rule: "sentence-length",
+          field: `beats.${key}.text`,
+          excerpt: `${words} words: ${s}`
+        });
+      }
+    }
+    totalWords += text ? text.split(/\s+/).filter(Boolean).length : 0;
+
+    let scrubbed = text;
+    for (const tok of sortedTokens) {
+      scrubbed = scrubbed.split(tok).join(" ");
+    }
+    for (const { name, re } of CURATOR_C3_BANNED_COPY) {
+      if (re.test(scrubbed)) {
+        violations.push({ rule: name, field: `beats.${key}.text`, excerpt: text });
+      }
+    }
+  }
+
+  if (totalWords > 66) {
+    violations.push({
+      rule: "total-word-budget",
+      field: "metrics.totalWords",
+      excerpt: `${totalWords} total words exceeds 66`
+    });
+  }
+  if (!story.metrics || typeof story.metrics.estimatedReadSeconds !== "number" || story.metrics.estimatedReadSeconds > 22) {
+    violations.push({
+      rule: "read-seconds-budget",
+      field: "metrics.estimatedReadSeconds",
+      excerpt: `estimatedReadSeconds=${story.metrics?.estimatedReadSeconds}`
+    });
+  }
+  if (story.metrics?.withinBound !== true) {
+    violations.push({
+      rule: "within-bound-flag",
+      field: "metrics.withinBound",
+      excerpt: `withinBound=${story.metrics?.withinBound}`
+    });
+  }
+
+  const cardId = beats.conceptTechnique?.cardId ?? null;
+  if (cardId !== null && guide && Array.isArray(guide.cards)) {
+    const existsInGuide = guide.cards.some((c) => c && c.id === cardId);
+    if (!existsInGuide) {
+      violations.push({
+        rule: "invalid-card-link",
+        field: "beats.conceptTechnique.cardId",
+        excerpt: `cardId=${cardId} not present in guide.cards`
+      });
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * FR-11 / RULE-1 anchor resolver assertion for buildCuratorStory payloads.
+ * Verifies target.anchor, every beat's anchors[], every neighbor's anchor, and
+ * flat anchors[] resolve to workspace-contained non-.zcode files with valid
+ * 1-based line numbers on disk.
+ */
+export function assertCuratorStoryAnchorsResolve(root, story, label = "curatorStory") {
+  const found = [];
+  const collect = (a, where) => {
+    assert.ok(
+      a && typeof a === "object" && !Array.isArray(a),
+      `${label}: ${where} must carry a non-null anchor object`
+    );
+    found.push({ anchor: a, where });
+  };
+
+  if (story?.ok !== false) {
+    collect(story?.target?.anchor, "target.anchor");
+    for (const key of ["whyItExists", "conceptTechnique", "connectsTo"]) {
+      const list = story?.beats?.[key]?.anchors;
+      assert.ok(Array.isArray(list) && list.length >= 1, `${label}: beats.${key}.anchors must be non-empty`);
+      list.forEach((a, i) => collect(a, `beats.${key}.anchors[${i}]`));
+    }
+    for (const n of story?.beats?.connectsTo?.neighbors || []) {
+      collect(n?.anchor, `neighbor ${n?.filePath}`);
+    }
+  }
+  (story?.anchors || []).forEach((a, i) => collect(a, `anchors[${i}]`));
+
+  if (story?.ok !== false) {
+    assert.ok(found.length > 0, `${label}: story must carry at least one anchor`);
+  }
+
+  const resolvedRoot = resolve(root);
+  for (const { anchor, where } of found) {
+    assert.equal(typeof anchor.filePath, "string", `${label}: ${where} anchor.filePath must be string`);
+    assert.ok(anchor.filePath.length > 0 && !anchor.filePath.includes("\0"), `${label}: ${where} anchor.filePath invalid`);
+    assert.ok(!isAbsolute(anchor.filePath), `${label}: ${where} anchor.filePath must be relative`);
+    const resolvedTarget = resolve(resolvedRoot, anchor.filePath);
+    const rel = relative(resolvedRoot, resolvedTarget).replace(/\\/g, "/");
+    assert.ok(
+      rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel),
+      `${label}: ${where} anchor ${anchor.filePath} must stay inside workspace`
+    );
+    assert.ok(
+      rel !== ".zcode" && !rel.startsWith(".zcode/"),
+      `${label}: ${where} anchor ${anchor.filePath} must not target .zcode/`
+    );
+    assert.ok(Number.isSafeInteger(anchor.line) && anchor.line >= 1, `${label}: ${where} anchor.line must be >= 1`);
+    assert.equal(anchor.ref, `${anchor.filePath}:${anchor.line}`, `${label}: ${where} anchor.ref mismatch`);
+    assert.ok(existsSync(resolvedTarget), `${label}: ${where} anchor file missing on disk: ${anchor.filePath}`);
+    const content = readFileSync(resolvedTarget, "utf8");
+    const lineCount = onDiskLineCount(content);
+    assert.ok(
+      anchor.line <= lineCount,
+      `${label}: ${where} anchor ${anchor.ref} exceeds ${lineCount} on-disk lines`
+    );
+    const lineText = content.split(/\r?\n/)[anchor.line - 1];
+    assert.notEqual(lineText, undefined, `${label}: ${where} anchor ${anchor.ref} line undefined`);
+  }
+
+  return found.length;
+}
+
+// ---------------------------------------------------------------------------
+// Story 16.1 — FR-12 Main-Thread Byte-Identity & Side-Channel Anchor Helpers
+// ---------------------------------------------------------------------------
+
+export const MAIN_THREAD_STATE_KEYS = Object.freeze([
+  "lastAssistantMessage",
+  "lastUserPrompt",
+  "lastUserPromptAt",
+  "recentTouchedFiles",
+  "lastCommandExitZero",
+  "lastCommandSummary",
+  "agentPublishedThisTurn",
+  "turnCount",
+  "rhythm",
+  "resumeRecap",
+  "currentDebrief",
+  "history",
+  "confirmedLessons",
+  "lastSessionAt"
+]);
+
+function readRawZCodeFile(resolvedRoot, relPath) {
+  const abs = join(resolvedRoot, relPath);
+  if (!existsSync(abs)) {
+    return { exists: false, buffer: null };
+  }
+  return { exists: true, buffer: readFileSync(abs) };
+}
+
+/**
+ * Capture raw bytes of `.zcode/vibe-debrief-state.json`, index/atlas caches,
+ * directory entries under `.zcode/`, and the canonical JSON slice of the 14
+ * `MAIN_THREAD_STATE_KEYS` for FR-12 byte-identity assertions.
+ */
+export function snapshotMainThreadState(workspaceRoot) {
+  const resolvedRoot = resolve(workspaceRoot);
+  const zcodeDir = join(resolvedRoot, ".zcode");
+  const zcodeEntries = existsSync(zcodeDir) ? readdirSync(zcodeDir).sort() : [];
+  const stateFile = readRawZCodeFile(resolvedRoot, join(".zcode", "vibe-debrief-state.json"));
+  const indexFile = readRawZCodeFile(resolvedRoot, join(".zcode", "vibe-debrief-index.json"));
+  const atlasFile = readRawZCodeFile(resolvedRoot, join(".zcode", "vibe-debrief-atlas.json"));
+
+  let parsedState = {};
+  if (stateFile.exists && stateFile.buffer) {
+    parsedState = JSON.parse(stateFile.buffer.toString("utf8"));
+  }
+  const mainThreadSlice = {};
+  for (const key of MAIN_THREAD_STATE_KEYS) {
+    mainThreadSlice[key] = Object.hasOwn(parsedState, key) ? { present: true, value: parsedState[key] } : { present: false };
+  }
+
+  return {
+    workspaceRoot: resolvedRoot,
+    zcodeEntries,
+    stateFile,
+    indexFile,
+    atlasFile,
+    mainThreadSlice,
+    mainThreadJsonBytes: Buffer.from(JSON.stringify(mainThreadSlice), "utf8")
+  };
+}
+
+/**
+ * Assert that main-thread state remained 100% byte-identical between two
+ * `snapshotMainThreadState()` captures. With `strictStateFileBytes: true`
+ * (default for Story 16.1), also asserts `.zcode/vibe-debrief-state.json`
+ * and `.zcode/` directory entries are byte-identical.
+ */
+export function assertMainThreadStateByteIdentical(
+  before,
+  after,
+  label = "main-thread-state",
+  options = {}
+) {
+  const strictStateFileBytes = options?.strictStateFileBytes !== false;
+
+  assert.equal(
+    Buffer.compare(before.mainThreadJsonBytes, after.mainThreadJsonBytes),
+    0,
+    `${label}: canonical MAIN_THREAD_STATE_KEYS slice changed`
+  );
+
+  for (const [field, name] of [
+    ["indexFile", ".zcode/vibe-debrief-index.json"],
+    ["atlasFile", ".zcode/vibe-debrief-atlas.json"]
+  ]) {
+    assert.equal(
+      before[field].exists,
+      after[field].exists,
+      `${label}: ${name} existence changed`
+    );
+    if (before[field].exists) {
+      assert.equal(
+        Buffer.compare(before[field].buffer, after[field].buffer),
+        0,
+        `${label}: ${name} raw bytes changed`
+      );
+    }
+  }
+
+  if (strictStateFileBytes) {
+    assert.deepEqual(
+      before.zcodeEntries,
+      after.zcodeEntries,
+      `${label}: .zcode/ directory entries changed`
+    );
+    assert.equal(
+      before.stateFile.exists,
+      after.stateFile.exists,
+      `${label}: .zcode/vibe-debrief-state.json existence changed`
+    );
+    if (before.stateFile.exists) {
+      assert.equal(
+        Buffer.compare(before.stateFile.buffer, after.stateFile.buffer),
+        0,
+        `${label}: .zcode/vibe-debrief-state.json raw bytes changed`
+      );
+    }
+  }
+}
+
+/**
+ * FR-12 / RULE-1 anchor resolver assertion for side-channel payloads.
+ * Verifies every emitted anchor across `result.anchors`, `result.answer.anchors`,
+ * `result.scopedContext.artifact.anchor`, `result.scopedContext.facts.anchors`,
+ * and `result.scopedContext.facts.neighbors[].anchor` stays inside `root`,
+ * excludes `.zcode/`, and resolves to a real 1-based line on disk.
+ */
+export function assertSideChannelAnchorsResolve(root, result, label = "side-channel") {
+  const found = [];
+  const collect = (a, where) => {
+    assert.ok(
+      a && typeof a === "object" && !Array.isArray(a),
+      `${label}: ${where} must carry a non-null anchor object`
+    );
+    found.push({ anchor: a, where });
+  };
+
+  const hasResolvableTarget =
+    result?.ok !== false &&
+    result?.scopeFound !== false &&
+    result?.reason !== "empty-question" &&
+    (result?.scopedContext?.scopeKind !== "ai-reply" || Boolean(result?.scopedContext?.artifact?.filePath));
+
+  if (hasResolvableTarget) {
+    collect(result?.scopedContext?.artifact?.anchor, "scopedContext.artifact.anchor");
+    assert.ok(
+      Array.isArray(result?.anchors) && result.anchors.length >= 1,
+      `${label}: result.anchors must be non-empty`
+    );
+  }
+
+  (result?.anchors || []).forEach((a, i) => collect(a, `anchors[${i}]`));
+  (result?.answer?.anchors || []).forEach((a, i) => collect(a, `answer.anchors[${i}]`));
+  (result?.scopedContext?.facts?.anchors || []).forEach((a, i) => collect(a, `scopedContext.facts.anchors[${i}]`));
+  for (const n of result?.scopedContext?.facts?.neighbors || []) {
+    collect(n?.anchor, `neighbor ${n?.filePath}`);
+  }
+
+  const resolvedRoot = resolve(root);
+  for (const { anchor, where } of found) {
+    assert.equal(typeof anchor.filePath, "string", `${label}: ${where} anchor.filePath must be string`);
+    assert.ok(anchor.filePath.length > 0 && !anchor.filePath.includes("\0"), `${label}: ${where} anchor.filePath invalid`);
+    assert.ok(!isAbsolute(anchor.filePath), `${label}: ${where} anchor.filePath must be relative`);
+    const resolvedTarget = resolve(resolvedRoot, anchor.filePath);
+    const rel = relative(resolvedRoot, resolvedTarget).replace(/\\/g, "/");
+    assert.ok(
+      rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel),
+      `${label}: ${where} anchor ${anchor.filePath} must stay inside workspace`
+    );
+    assert.ok(
+      rel !== ".zcode" && !rel.startsWith(".zcode/"),
+      `${label}: ${where} anchor ${anchor.filePath} must not target .zcode/`
+    );
+    assert.ok(Number.isSafeInteger(anchor.line) && anchor.line >= 1, `${label}: ${where} anchor.line must be >= 1`);
+    assert.equal(anchor.ref, `${anchor.filePath}:${anchor.line}`, `${label}: ${where} anchor.ref mismatch`);
+    assert.ok(existsSync(resolvedTarget), `${label}: ${where} anchor file missing on disk: ${anchor.filePath}`);
+    const content = readFileSync(resolvedTarget, "utf8");
+    const lineCount = onDiskLineCount(content);
+    assert.ok(
+      anchor.line <= lineCount,
+      `${label}: ${where} anchor ${anchor.ref} exceeds ${lineCount} on-disk lines`
+    );
+    const lineText = content.split(/\r?\n/)[anchor.line - 1];
+    assert.notEqual(lineText, undefined, `${label}: ${where} anchor ${anchor.ref} line undefined`);
+  }
+
+  return found.length;
+}
+
+// ---------------------------------------------------------------------------
+// Story 13.1 — Panel shell C1 & C3 static lint (shared with Epic 18 acceptance)
+// ---------------------------------------------------------------------------
+
+const PANEL_SHELL_BANNED_JARGON = [
+  { name: "STE-80", pattern: /\bste-?80\b/i },
+  { name: "Rungs", pattern: /\brungs?\b/i },
+  { name: "Decoder", pattern: /\bdecoder\b/i },
+  { name: "Debrief", pattern: /\bdebrief\b/i },
+  { name: "FlowDiff", pattern: /\bflowdiff\b/i },
+  { name: "Diff-as-label", pattern: /\bdiff\b/i },
+  ...PERSONAS.flatMap((persona) => {
+    const cleanBadge = String(persona.badge || "")
+      .replace(/^[^\p{L}\p{N}]+/u, "")
+      .trim();
+    const entries = [
+      {
+        name: `Persona name (${persona.name})`,
+        pattern: new RegExp(`\\b${persona.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i")
+      }
+    ];
+    if (cleanBadge) {
+      entries.push({
+        name: `Persona badge (${cleanBadge})`,
+        pattern: new RegExp(`\\b${cleanBadge.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i")
+      });
+    }
+    return entries;
+  })
+];
+
+const PANEL_SHELL_C1_VIOLATIONS = [
+  { name: "eval()", pattern: /\beval\s*\(/ },
+  { name: "new Function", pattern: /\bnew\s+Function\b/ },
+  { name: "inline on*= handler", pattern: /<[a-z][^>]*\son[a-z]+\s*=/i },
+  { name: "external <script src>", pattern: /<script[^>]+src\s*=/i },
+  { name: "external <link href>", pattern: /<link[^>]+href\s*=/i },
+  { name: "CSS @import", pattern: /@import\b/i },
+  { name: "external url(http...)", pattern: /url\(\s*['"]?https?:/i },
+  { name: "fetch()", pattern: /\bfetch\s*\(/ },
+  { name: "XMLHttpRequest", pattern: /\bXMLHttpRequest\b/ },
+  { name: "WebSocket", pattern: /\bWebSocket\b/ },
+  { name: "window.zcode", pattern: /\bwindow\.zcode\b/ }
+];
+
+const PANEL_SHELL_REMOVED_LEGACY_IDS = [
+  "bugStoryboardSection",
+  "implStoryboardSection",
+  "activePersonaPill",
+  "gearPersonaSelect",
+  "gearSteToggleBtn",
+  "tabsNav",
+  "btnDistill",
+  "btnXrayToggle"
+];
+
+export function extractUserFacingCopy(html) {
+  const chunks = [];
+  const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
+  if (titleMatch) {
+    chunks.push({ source: "<title>", text: titleMatch[1].trim() });
+  }
+
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const bodyHtml = bodyMatch ? bodyMatch[1] : html;
+  const htmlWithoutBlocks = bodyHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+
+  for (const attrMatch of htmlWithoutBlocks.matchAll(
+    /\b(?:aria-label|title|placeholder|alt)\s*=\s*"([^"]*)"/gi
+  )) {
+    if (attrMatch[1].trim()) {
+      chunks.push({ source: "html-attr", text: attrMatch[1].trim() });
+    }
+  }
+
+  const visibleText = htmlWithoutBlocks
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (visibleText) {
+    chunks.push({ source: "visible-dom-text", text: visibleText });
+  }
+
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/i);
+  if (scriptMatch) {
+    const scriptText = scriptMatch[1];
+    const uiSinkPatterns = [
+      /showToast\(\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g,
+      /setButtonBusy\([^,]+,\s*true\s*,\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g,
+      /\.textContent\s*=\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g,
+      /\.innerHTML\s*=\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g,
+      /setAttribute\(\s*['"](?:aria-label|title|placeholder)['"]\s*,\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g,
+      /(?:visibleLabel|ariaLabel)\s*=\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g
+    ];
+    for (const re of uiSinkPatterns) {
+      for (const m of scriptText.matchAll(re)) {
+        if (m[2].trim()) {
+          chunks.push({ source: "script-ui-sink", text: m[2].trim() });
+        }
+      }
+    }
+  }
+
+  return chunks;
+}
+
+export function lintPanelShell(html, { checkLegacyIds = true } = {}) {
+  const violations = [];
+
+  for (const { name, pattern } of PANEL_SHELL_C1_VIOLATIONS) {
+    const match = html.match(pattern);
+    if (match) {
+      violations.push(`C1 violation (${name}): matched ${JSON.stringify(match[0])}`);
+    }
+  }
+
+  const copyChunks = extractUserFacingCopy(html);
+  for (const chunk of copyChunks) {
+    for (const { name, pattern } of PANEL_SHELL_BANNED_JARGON) {
+      const match = chunk.text.match(pattern);
+      if (match) {
+        violations.push(
+          `C3 jargon violation (${name}) in ${chunk.source}: matched ${JSON.stringify(match[0])}`
+        );
+      }
+    }
+  }
+
+  if (checkLegacyIds) {
+    for (const legacyId of PANEL_SHELL_REMOVED_LEGACY_IDS) {
+      if (new RegExp(`id\\s*=\\s*"${legacyId}"`, "i").test(html)) {
+        violations.push(`Legacy Won't-Do element still present: #${legacyId}`);
+      }
+    }
+  }
+
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Story 13.5 — Agent-contract markdown static lint (shared with Epic 18)
+// ---------------------------------------------------------------------------
+
+const AGENT_CONTRACT_HISTORY_HEADING_RE =
+  /^(#{1,6})\s+(?:documented\s+)?(?:history|changelog|legacy\s+history|migration\s+history)\b/i;
+
+const BANNED_AGENT_CONTRACT_PATTERNS = [
+  { name: "persona", pattern: /\bpersonas?\b/i },
+  { name: "proofClaims", pattern: /\bproofClaims\b/i },
+  { name: "uncertaintyAudit", pattern: /\buncertaintyAudit\b/i },
+  { name: "verificationChecklist", pattern: /\bverificationChecklist\b/i },
+  { name: "4 cards / 4-card", pattern: /\b(?:4|four)[\s-]+cards?\b/i },
+  { name: "STE-80 / STE-100 / ASD-STE100", pattern: /\b(?:asd-)?ste-?(?:80|100)\b/i },
+  { name: "Rungs / 4-Rung", pattern: /\b(?:4-)?rungs?\b/i },
+  { name: "Decoder", pattern: /\bdecoder\b/i },
+  { name: "bugReport", pattern: /\bbugReport\b/ },
+  { name: "implementationReport", pattern: /\bimplementationReport\b/ },
+  { name: "explainerScenes", pattern: /\bexplainerScenes\b/ },
+  {
+    name: "per-turn auto-publish directive",
+    pattern: /\b(?:every\s+single\s+`?vibe_debrief_publish`?|after\s+answering\s+a\s+bug\/error\s+or\s+completing\s+an\s+implementation)\b/i
+  },
+  ...PERSONAS.flatMap((persona) => {
+    const escapedId = persona.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escapedName = persona.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const cleanBadge = String(persona.badge || "")
+      .replace(/^[^\p{L}\p{N}]+/u, "")
+      .trim();
+    const list = [
+      { name: `persona id (${persona.id})`, pattern: new RegExp(`\\b${escapedId}\\b`, "i") },
+      { name: `persona name (${persona.name})`, pattern: new RegExp(`\\b${escapedName}\\b`, "i") }
+    ];
+    if (cleanBadge) {
+      const escapedBadge = cleanBadge.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      list.push({ name: `persona badge (${cleanBadge})`, pattern: new RegExp(`\\b${escapedBadge}\\b`, "i") });
+    }
+    return list;
+  })
+];
+
+export function stripDocumentedHistorySections(markdown) {
+  const lines = String(markdown || "").split(/\r?\n/);
+  const kept = [];
+  let skipLevel = null;
+
+  for (const line of lines) {
+    const headingMatch = line.match(/^(#{1,6})\s+/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      if (skipLevel !== null && level <= skipLevel) {
+        skipLevel = null;
+      }
+      if (skipLevel === null && AGENT_CONTRACT_HISTORY_HEADING_RE.test(line)) {
+        skipLevel = level;
+        continue;
+      }
+    }
+    if (skipLevel === null) {
+      kept.push(line);
+    }
+  }
+
+  return kept.join("\n");
+}
+
+export function lintAgentContractMarkdown(markdown, label = "<inline>") {
+  const activeBody = stripDocumentedHistorySections(markdown);
+  const violations = [];
+  for (const rule of BANNED_AGENT_CONTRACT_PATTERNS) {
+    const match = activeBody.match(rule.pattern);
+    if (match) {
+      violations.push({
+        label,
+        rule: rule.name,
+        matched: match[0]
+      });
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Story 15.1 — Study Guide C3 copy lint & anchor resolver (shared with Epic 18)
+// ---------------------------------------------------------------------------
+
+const STUDY_GUIDE_BANNED_COPY = [
+  { name: "c3-jargon", re: /\bste[-\s]?80\b/i },
+  { name: "c3-jargon", re: /\b(?:asd-)?ste[-\s]?100\b/i },
+  { name: "c3-jargon", re: /\brungs?\b/i },
+  { name: "c3-jargon", re: /\bdecoder\b/i },
+  { name: "c3-jargon", re: /\bdebrief\b/i },
+  { name: "c3-jargon", re: /\bflowdiff\b/i },
+  { name: "c3-jargon", re: /\beli5\b/i },
+  { name: "c3-jargon", re: /\bdiffs?\b/i },
+  { name: "persona", re: /\bvibe[-\s]?mentor\b/i },
+  { name: "persona", re: /\bvisual[-\s]?mapper\b/i },
+  { name: "persona", re: /\bindie[-\s]?founder\b/i },
+  { name: "generic-filler", re: /\bvarious\s+(?:changes|updates|improvements|fixes)\b/i },
+  { name: "generic-filler", re: /\bplaceholder\b/i },
+  { name: "generic-filler", re: /\bas\s+discussed\s+(?:in\s+chat|earlier)\b/i }
+];
+
+export function lintStudyGuideCopy(guide) {
+  const violations = [];
+  const cards = Array.isArray(guide?.cards) ? guide.cards : [];
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    const identifierTokens = [
+      ...(Array.isArray(c?.relatedFiles) ? c.relatedFiles : []),
+      ...(Array.isArray(c?.symbols) ? c.symbols : []),
+      ...(Array.isArray(c?.anchors) ? c.anchors.map((a) => a?.filePath).filter(Boolean) : [])
+    ]
+      .map((t) => String(t || "").trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+
+    for (const field of ["title", "category", "summary", "inThisRepo"]) {
+      let text = String(c?.[field] || "");
+      // Real file paths and symbol anchors are preserved untouched per EXPERIENCE.md
+      if (field === "inThisRepo") {
+        for (const tok of identifierTokens) {
+          text = text.split(tok).join(" ");
+        }
+      }
+      for (const { name, re } of STUDY_GUIDE_BANNED_COPY) {
+        if (re.test(text)) {
+          violations.push({ rule: name, field: `cards[${i}].${field}`, excerpt: String(c?.[field] || "") });
+        }
+      }
+    }
+    const sentences = String(c?.summary || "")
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const s of sentences) {
+      const words = s.split(/\s+/).filter(Boolean).length;
+      if (words > 22) {
+        violations.push({ rule: "sentence-length", field: `cards[${i}].summary`, excerpt: `${words} words: ${s}` });
+      }
+    }
+  }
+  return violations;
+}
+
+export function assertStudyGuideAnchorsResolve(root, guide, label = "studyGuide") {
+  const resolvedRoot = resolve(root);
+  const cards = Array.isArray(guide?.cards) ? guide.cards : [];
+  let total = 0;
+  for (const card of cards) {
+    assert.ok(
+      Array.isArray(card.anchors) && card.anchors.length >= 1 && card.anchors.length <= STUDY_GUIDE_LIMITS.maxAnchorsPerCard,
+      `${label}: card ${card.id} must carry 1..${STUDY_GUIDE_LIMITS.maxAnchorsPerCard} anchors, got ${card.anchors?.length}`
+    );
+    for (const anchor of card.anchors) {
+      total += 1;
+      assert.equal(typeof anchor.filePath, "string", `${label}: anchor.filePath must be string`);
+      assert.ok(anchor.filePath.length > 0 && !isAbsolute(anchor.filePath), `${label}: anchor.filePath must be relative`);
+      const target = resolve(resolvedRoot, anchor.filePath);
+      const rel = relative(resolvedRoot, target).replace(/\\/g, "/");
+      assert.ok(rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel), `${label}: anchor escapes root: ${anchor.filePath}`);
+      assert.ok(rel !== ".zcode" && !rel.startsWith(".zcode/"), `${label}: anchor must not target .zcode/`);
+      assert.ok(Number.isSafeInteger(anchor.line) && anchor.line >= 1, `${label}: anchor.line must be >= 1`);
+      assert.equal(anchor.ref, `${anchor.filePath}:${anchor.line}`, `${label}: anchor.ref mismatch`);
+      assert.ok(existsSync(target), `${label}: anchor file missing on disk: ${anchor.filePath}`);
+      const content = readFileSync(target, "utf8");
+      const lineCount = onDiskLineCount(content);
+      assert.ok(anchor.line <= lineCount, `${label}: anchor ${anchor.ref} exceeds ${lineCount} on-disk lines`);
+      const lineText = content.split(/\r?\n/)[anchor.line - 1];
+      assert.notEqual(lineText, undefined, `${label}: anchor ${anchor.ref} line undefined`);
+    }
+  }
+  return total;
+}
+
+// ---------------------------------------------------------------------------
+// Story 13.1 / Epic 18 — Real MCP Server & Cockpit E2E Panel Harness
+// ---------------------------------------------------------------------------
+
+export function mcpEnv(workspace, home, extra = {}) {
+  return {
+    ...home.env,
+    ZCODE_WORKSPACE_ROOT: workspace.root,
+    ZCODE_PROJECT_DIR: workspace.root,
+    ...extra
+  };
+}
+
+/**
+ * Call a real MCP tool on the spawned scripts/mcp-server.mjs stdio server
+ * against the isolated temp workspace & home.
+ */
+export async function callRealMcpTool(name, args, { workspace, home, env = {} }) {
+  const res = await runMcpServer({
+    messages: [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args }
+      }
+    ],
+    cwd: workspace.root,
+    env: mcpEnv(workspace, home, env)
+  });
+
+  assert.equal(res.exitCode, 0, `MCP ${name} failed: ${res.stderr}`);
+  assert.equal(res.stderr, "", `MCP ${name} wrote unexpected stderr: ${res.stderr}`);
+  const lines = res.stdout.trim().split("\n");
+  assert.equal(lines.length, 1, `MCP ${name} must emit 1 JSON-RPC frame`);
+  const frame = JSON.parse(lines[0]);
+  assert.equal(frame.jsonrpc, "2.0");
+  assert.equal(frame.id, 1);
+  assert.equal(frame.result?.isError, undefined, `MCP ${name} tool error: ${JSON.stringify(frame.result)}`);
+  return frame.result;
+}
+
+/**
+ * End-to-end Cockpit HUD harness: runs the real assets/panel.html inline script
+ * in a lightweight DOM + postMessage bridge backed by real spawned scripts/mcp-server.mjs
+ * processes reading and writing the isolated temp workspace & ZCODE_HOME_DIR.
+ */
+export function createCockpitE2eHarness({
+  workspace,
+  home,
+  initTheme = "dark",
+  pushToolResultAfterExport = false,
+  reducedMotion = false,
+  initialWidth = 460,
+  clipboardAvailable = true,
+  onToolCall = null,
+  extraEnv = {}
+}) {
+  const panelHtml = readFileSync(PANEL_HTML_PATH, "utf8");
+  const elements = new Map();
+  let activeElement = null;
+  const outboundMessages = [];
+  const toolCalls = [];
+  const pendingRpcPromises = [];
+  const canvasDrawOps = [];
+  const copiedTexts = [];
+  const spokenUtterances = [];
+  let speechCancelCount = 0;
+
+  function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (set.has(c)) {
+            set.delete(c);
+            return false;
+          }
+          set.add(c);
+          return true;
+        }
+        if (force) set.add(c);
+        else set.delete(c);
+        return Boolean(force);
+      },
+      contains: (c) => set.has(c),
+      toArray: () => Array.from(set)
+    };
+  }
+
+  function parseRenderedChildren(html) {
+    const children = [];
+    const tagRe = /<(g|div|button|input|span|article|section)\s+([^>]*class="[^"]*(?:diagram-node-group|flow-node|flow-edge|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|chk-verify-box|concept-pill|stage1-drawer|popout-btn|stage1-close|file-line-link|code-proof-file|code-proof-hunk|code-proof-line|concept-card|concept-card-pill|concept-mute-btn|concept-muted-pill|concept-card-anchor|curator-file-chip|symbol-chip|recent-change-row|curator-concept-jump|curator-neighbor-link|curator-beat|explain-answer-card|explain-scope-quote|explain-scope-anchor|explain-starter-chip|explain-retry-btn|explain-reply-trigger|explain-trigger-chip|explain-symbol-chip|explain-change-btn|explain-node-btn|explain-history-card)[^"]*"[^>]*)>/gi;
+    for (const m of html.matchAll(tagRe)) {
+      const idMatch = m[2].match(/\bid="([^"]+)"/);
+      const childId = idMatch ? idMatch[1] : "";
+      const child = makeElement(childId, m[1]);
+      const attrRe = /([a-z0-9-]+)="([^"]*)"/gi;
+      for (const a of m[2].matchAll(attrRe)) {
+        const val = a[2]
+          .replace(/&quot;/g, '"')
+          .replace(/&gt;/g, ">")
+          .replace(/&lt;/g, "<")
+          .replace(/&amp;/g, "&");
+        child.setAttribute(a[1], val);
+        if (a[1] === "class") {
+          val.split(/\s+/).filter(Boolean).forEach((c) => child.classList.add(c));
+        }
+      }
+      if (m[1].toLowerCase() === "input" && /\bchecked\b/i.test(m[2])) {
+        child.checked = true;
+      }
+      children.push(child);
+    }
+    return children;
+  }
+
+  function makeElement(id, tagName = "div") {
+    const attrs = new Map();
+    const el = {
+      id,
+      tagName,
+      style: {},
+      value: "",
+      checked: false,
+      disabled: false,
+      hidden: false,
+      textContent: "",
+      _innerHTML: "",
+      _children: [],
+      className: "",
+      classList: makeClassList(),
+      listeners: new Map(),
+      setAttribute(name, val) {
+        attrs.set(name, String(val));
+      },
+      getAttribute(name) {
+        return attrs.has(name) ? attrs.get(name) : null;
+      },
+      hasAttribute(name) {
+        return attrs.has(name);
+      },
+      removeAttribute(name) {
+        attrs.delete(name);
+      },
+      contains(target) {
+        return target === el;
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      },
+      dispatchEvent(event) {
+        const evt = {
+          target: el,
+          defaultPrevented: false,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {},
+          ...event
+        };
+        const fns = this.listeners.get(evt.type) || [];
+        for (const fn of fns) {
+          fn.call(this, evt);
+        }
+        return !evt.defaultPrevented;
+      },
+      focus() {
+        activeElement = el;
+      },
+      querySelectorAll(selector) {
+        if (selector.startsWith(".") && this._children.length > 0) {
+          const cls = selector.slice(1);
+          return this._children.filter((c) => c.classList.contains(cls));
+        }
+        return Array.from(elements.values()).filter((e) => {
+          if (selector.startsWith(".")) return e.classList.contains(selector.slice(1));
+          if (selector.startsWith("#")) return e.id === selector.slice(1);
+          return false;
+        });
+      },
+      scrollIntoView() {}
+    };
+    Object.defineProperty(el, "innerHTML", {
+      get() {
+        return el._innerHTML;
+      },
+      set(val) {
+        el._innerHTML = String(val ?? "");
+        el._children = parseRenderedChildren(el._innerHTML);
+      }
+    });
+    if (id) elements.set(id, el);
+    return el;
+  }
+
+  const documentElement = makeElement("__html__", "html");
+  const body = makeElement("__body__", "body");
+
+  const panelMarkup = panelHtml.replace(/<script>[\s\S]*?<\/script>/gi, "");
+  for (const match of panelMarkup.matchAll(/<([a-z0-9-]+)\s+([^>]*id="([^"]+)"[^>]*)>/gi)) {
+    const el = elements.get(match[3]) || makeElement(match[3], match[1]);
+    for (const attr of match[2].matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
+      el.setAttribute(attr[1], attr[2]);
+      if (attr[1] === "class") {
+        attr[2].split(/\s+/).filter(Boolean).forEach((c) => el.classList.add(c));
+      }
+    }
+    if (/\bhidden\b/i.test(match[2])) {
+      el.hidden = true;
+    }
+    const styleMatch = match[2].match(/style="([^"]*)"/i);
+    if (styleMatch && /display:\s*none/i.test(styleMatch[1])) {
+      el.style.display = "none";
+    }
+  }
+
+  const explainerCanvas = elements.get("explainerCanvas") || makeElement("explainerCanvas", "canvas");
+  explainerCanvas.width = 600;
+  explainerCanvas.height = 250;
+  explainerCanvas.getContext = () => ({
+    fillStyle: "",
+    strokeStyle: "",
+    clearRect() {},
+    fillRect() {
+      canvasDrawOps.push({ op: "fillRect", style: this.fillStyle });
+    },
+    strokeRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fill() {},
+    fillText(t) {
+      canvasDrawOps.push({ op: "fillText", text: String(t) });
+    },
+    arc() {
+      canvasDrawOps.push({ op: "arc", style: this.fillStyle });
+    },
+    roundRect() {}
+  });
+
+  const tabIds = ["tabBtnHud", "tabBtnVisual", "tabBtnMemory"];
+  const docListeners = new Map();
+  const windowListeners = new Map();
+  const dispatchWindowMessage = (data) => {
+    for (const fn of windowListeners.get("message") || []) fn({ data });
+  };
+
+  class MockSpeechSynthesisUtterance {
+    constructor(text) {
+      this.text = String(text ?? "");
+      this.onend = null;
+      this.onerror = null;
+    }
+  }
+
+  const sandbox = {
+    console: { warn() {}, error() {}, log() {} },
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    performance,
+    SpeechSynthesisUtterance: MockSpeechSynthesisUtterance,
+    navigator: clipboardAvailable
+      ? {
+          clipboard: {
+            writeText: async (text) => {
+              copiedTexts.push(text);
+            }
+          }
+        }
+      : {},
+    document: {
+      documentElement,
+      body,
+      getElementById: (id) => elements.get(id) || makeElement(id),
+      querySelectorAll(selector) {
+        if (selector === ".view-tab") return tabIds.map((id) => elements.get(id));
+        if (selector === ".scene-pill") {
+          return Array.from(elements.values()).filter((e) => e.classList.contains("scene-pill"));
+        }
+        return [];
+      },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      get activeElement() {
+        return activeElement;
+      }
+    },
+    getComputedStyle: () => ({ display: "inline-flex", getPropertyValue: () => "" }),
+    window: {
+      innerWidth: initialWidth,
+      SpeechSynthesisUtterance: MockSpeechSynthesisUtterance,
+      speechSynthesis: {
+        speak(utterance) {
+          spokenUtterances.push({ text: utterance?.text ?? "", utterance });
+        },
+        cancel() {
+          speechCancelCount += 1;
+        }
+      },
+      matchMedia: (q) => ({
+        matches: q.includes("prefers-reduced-motion") ? Boolean(reducedMotion) : false,
+        addEventListener() {},
+        removeEventListener() {}
+      }),
+      addEventListener(type, fn) {
+        if (!windowListeners.has(type)) windowListeners.set(type, []);
+        windowListeners.get(type).push(fn);
+      },
+      dispatchEvent(event) {
+        for (const fn of windowListeners.get(event.type) || []) fn(event);
+        return !event.defaultPrevented;
+      },
+      parent: {
+        postMessage(msg) {
+          outboundMessages.push(msg);
+          if (msg.method === "ui/initialize" && msg.id !== undefined) {
+            queueMicrotask(() =>
+              dispatchWindowMessage({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { hostContext: { theme: initTheme } }
+              })
+            );
+          } else if (msg.method === "ui/message" && msg.id !== undefined) {
+            queueMicrotask(() =>
+              dispatchWindowMessage({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { ok: true }
+              })
+            );
+          } else if (msg.method === "tools/call" && msg.id !== undefined) {
+            toolCalls.push(msg.params);
+            const invokeTool = async () => {
+              if (typeof onToolCall === "function") {
+                const intercepted = await onToolCall(msg.params.name, msg.params.arguments || {});
+                if (intercepted !== undefined) return intercepted;
+              }
+              return callRealMcpTool(msg.params.name, msg.params.arguments || {}, { workspace, home, env: extraEnv });
+            };
+            const p = invokeTool()
+              .then((toolResult) => {
+                dispatchWindowMessage({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: toolResult
+                });
+                if (
+                  pushToolResultAfterExport &&
+                  msg.params.name === "vibe_debrief_export_html" &&
+                  toolResult?.structuredContent
+                ) {
+                  dispatchWindowMessage({
+                    jsonrpc: "2.0",
+                    method: "ui/notifications/tool-result",
+                    params: { structuredContent: toolResult.structuredContent }
+                  });
+                }
+              })
+              .catch((err) => {
+                dispatchWindowMessage({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: { code: -32000, message: err.message }
+                });
+              });
+            pendingRpcPromises.push(p);
+          }
+        }
+      }
+    }
+  };
+
+  vm.runInContext(extractInlineScript(panelHtml), vm.createContext(sandbox));
+
+  return {
+    sandbox,
+    elements,
+    documentElement,
+    body,
+    outboundMessages,
+    toolCalls,
+    canvasDrawOps,
+    copiedTexts,
+    spokenUtterances,
+    getSpeechCancelCount: () => speechCancelCount,
+    getActiveElement: () => activeElement,
+    setViewportWidth(width) {
+      sandbox.window.innerWidth = width;
+      sandbox.window.dispatchEvent({ type: "resize" });
+    },
+    dispatchWindowEvent: (event) => sandbox.window.dispatchEvent(event),
+    dispatchWindowKeydown: (event) => sandbox.window.dispatchEvent({ type: "keydown", ...event }),
+    pushToolResult(structuredContent) {
+      dispatchWindowMessage({
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: { structuredContent }
+      });
+    },
+    async settle() {
+      for (let i = 0; i < 6; i++) {
+        while (pendingRpcPromises.length > 0) {
+          const batch = pendingRpcPromises.splice(0, pendingRpcPromises.length);
+          await Promise.all(batch);
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+  };
+}
+
+/**
+ * Evaluate a generated standalone HTML artifact offline in vm to verify zero
+ * network/eval issues and inspect Stage 2 / X-Ray / SVG / Canvas / Wide Brief behavior.
+ */
+export function runStandaloneExportOffline(html) {
+  const elements = new Map();
+  const windowListeners = new Map();
+  let activeElement = null;
+
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c, force) => (force ? set.add(c) : set.delete(c)),
+      contains: (c) => set.has(c)
+    };
+  }
+
+  function makeEl(id, tag = "div") {
+    const attrs = new Map();
+    const el = {
+      id,
+      tagName: tag,
+      style: {},
+      textContent: "",
+      _innerHTML: "",
+      classList: makeClassList(),
+      listeners: new Map(),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      addEventListener(t, fn) {
+        if (!this.listeners.has(t)) this.listeners.set(t, []);
+        this.listeners.get(t).push(fn);
+      },
+      dispatchEvent(evt) {
+        for (const fn of this.listeners.get(evt.type) || []) fn.call(this, { target: el, ...evt });
+      },
+      focus() {
+        activeElement = el;
+      },
+      appendChild(child) {
+        return child;
+      },
+      querySelectorAll: () => []
+    };
+    Object.defineProperty(el, "innerHTML", {
+      get: () => el._innerHTML,
+      set: (v) => {
+        el._innerHTML = String(v ?? "");
+      }
+    });
+    if (id) elements.set(id, el);
+    return el;
+  }
+
+  const body = makeEl("__body__", "body");
+  const documentElement = makeEl("__html__", "html");
+  const markup = html.replace(/<script>[\s\S]*?<\/script>/gi, "");
+  for (const m of markup.matchAll(/<([a-z0-9-]+)\s+([^>]*id="([^"]+)"[^>]*)>/gi)) {
+    const el = elements.get(m[3]) || makeEl(m[3], m[1]);
+    for (const a of m[2].matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
+      el.setAttribute(a[1], a[2]);
+    }
+  }
+
+  const canvas = elements.get("expCanvas") || makeEl("expCanvas", "canvas");
+  canvas.width = 600;
+  canvas.height = 220;
+  canvas.getContext = () => ({
+    fillStyle: "",
+    strokeStyle: "",
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    fill() {},
+    fillText() {},
+    arc() {},
+    roundRect() {}
+  });
+
+  const sandbox = {
+    console: { warn() {}, error() {}, log() {} },
+    setTimeout,
+    clearTimeout,
+    document: {
+      body,
+      documentElement,
+      createElement: (tag) => makeEl("", tag),
+      getElementById: (id) => elements.get(id) || makeEl(id),
+      querySelectorAll: () => [],
+      get activeElement() {
+        return activeElement;
+      }
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    window: {
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener: (t, fn) => {
+        if (!windowListeners.has(t)) windowListeners.set(t, []);
+        windowListeners.get(t).push(fn);
+      }
+    }
+  };
+
+  vm.runInContext(extractInlineScript(html), vm.createContext(sandbox));
+  return { elements, body };
+}
+

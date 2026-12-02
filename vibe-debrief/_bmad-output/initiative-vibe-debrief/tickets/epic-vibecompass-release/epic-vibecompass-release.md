@@ -56,9 +56,30 @@ VibeCompass v1 is accepted against the PRD's own six checks on a real repository
 ## Notes
 
 - Risk reason (`medium`): release-wide sweep across panel copy, skills and five version locations; risk is regression-shaped, mitigated by running the full gate plus validate.mjs, exactly as Wave 2's v0.4.0 stamp did (epic-concept-deep-dive pattern).
-- Unknown (recorded on Story 2): plugin identifier/resource-URI rename (`vibe-debrief` → `vibecompass`) including `ui://` resource URI, `.zcode/vibe-debrief-*.json` state-file names, hooks/.mcp.json wiring and marketplace slug — DESIGN.md assumes `ui://vibecompass/panel.html` while AD-1 evolves the shipped `ui://vibe-debrief/panel.html` in place. PO/Architecture decision required before any rename is sliced; default for v1 is brand-copy-only with the URI rename deferred to a migration-scoped follow-up.
+- Decision (PO / Architecture): 2026-12-02 — **DEFER** plugin identifier and resource-URI rename (`vibe-debrief` → `vibecompass`) to a migration-scoped follow-up epic; ship v1 (`v0.5.0`) as a **brand-copy-only** release per AD-1 evolve-in-place (`plan-arch-vibecompass-v1-live-repo-engine.md`).
+  - **Fixed in v1 (`v0.5.0`):** user-facing titles, descriptions, and copy brand as **VibeCompass**, while internal compatibility anchors remain `vibe-debrief` (`plugin.json` `name`, `../marketplace.json` `name` & `source`, `ui://vibe-debrief/panel.html` resource URI, `serverInfo.name`/`appInfo.name`, `vibe_debrief_*` MCP tool names, `.zcode/vibe-debrief-state.json` & `.zcode/vibe-debrief-artifacts/` paths, `hooks/hooks.json`, and `.mcp.json`).
+  - **Deferred follow-up migration scope:** renaming `ui://vibe-debrief/panel.html` → `ui://vibecompass/panel.html`, state/artifact paths `.zcode/vibe-debrief-*.json` → `.zcode/vibecompass-*.json` (with automatic state migration), `hooks/hooks.json` & `.mcp.json` server wiring, MCP tool prefixes, and the `../marketplace.json` slug (`1.0.0` major bump when executed).
 - Decision: 2026-11-29 — Story 1 (acceptance) precedes Story 2 (brand/version stamp) so the release stamp is the last edit and the gate run at stamp time is the recorded release evidence.
 - Node-version caveat (verified at plan review): slice-time baselines were observed on Node `v26.12.1` (`node --version`); AGENTS.md targets Node 20+ and CI (`../.github/workflows/validate.yml`) runs Node 22. Story 2 re-runs the full gate on Node 22 and records both results — the release is not stamped on a Node-26-only green.
 - Note (plan review 2026-11-30): the tracked gate was RED at slice time — the zero-dependency guard (`tests/debrief-engine.test.mjs:2810-2828`) failed on fixture strings in untracked `tests/anti-rot-engine.test.mjs` (reproduced: `anti-rot-engine.test.mjs must not import external module express`); Epic 8 Story 1 repairs the guard before any acceptance run, and Story 1 here re-asserts the whole Done-when chain against the repaired gate.
 - Waits on all feature epics because: the acceptance suite asserts behaviors delivered by epics 9, 12–17 and the hardened engines behind them; running it earlier would only re-report known-red stories.
 - Layer files: `tests/vibecompass-acceptance.test.mjs` (new), `assets/panel.html`, `scripts/mcp-server.mjs`, `scripts/hook-runner.mjs`, `.zcode-plugin/plugin.json`, `../marketplace.json`, `skills/*/SKILL.md`, `commands/*.md` (user-facing text only).
+
+## Release Notes (v0.5.0)
+
+- **Release Date:** 2026-12-02
+- **Release Stamp (`0.5.0`):** Synchronized across all 5 locations:
+  1. `.zcode-plugin/plugin.json` (`"version": "0.5.0"`, author & surface titles `"VibeCompass"`)
+  2. `scripts/mcp-server.mjs` (`serverInfo.version: "0.5.0"`, `resources/list` title `"VibeCompass"`)
+  3. `assets/panel.html` (`appInfo.version: "0.5.0"`)
+  4. `scripts/hook-runner.mjs` (`SessionStart` banner `[VibeCompass v0.5.0 — Calm HUD Active]`)
+  5. `../marketplace.json` (`vibe-debrief` entry `"version": "0.5.0"`, `displayName: "VibeCompass"`)
+- **AD-1 Compatibility Anchor Policy:** Brand-copy-only release (`VibeCompass` on all user-facing titles, copy, exports, and manifests); `vibe-debrief` slug, `ui://vibe-debrief/panel.html`, `.zcode/vibe-debrief-*.json`, `vibe_debrief_*` tools, `hooks/hooks.json`, and `.mcp.json` remain unchanged until a migration-scoped follow-up.
+- **Verification Gate — Local Node (`v26.12.1`):**
+  - Command: `node --version && node --test "tests/*.test.mjs" && node scripts/check-version-sync.mjs && node ../scripts/validate.mjs`
+  - Result: **exit 0** — `753` tests across `136` suites (`751` pass, `0` fail, `2` win32 POSIX-permission skipped, `0` todo, `99992.1187ms`); `check-version-sync.mjs` reported `OK: all 4 version locations synced to 0.5.0`; `../scripts/validate.mjs` validated `bmad-companion v0.6.0`, `vibe-debrief v0.5.0`, `project-colors v0.1.0`.
+- **Verification Gate — CI Node (`v22.23.5` via `fnm exec --using=22`):**
+  - Command: `fnm exec --using=22 bash -c 'node --version && node --test "tests/*.test.mjs" && node scripts/check-version-sync.mjs && node ../scripts/validate.mjs'`
+  - Result: **exit 0** — `753` tests across `136` suites (`751` pass, `0` fail, `2` win32 POSIX-permission skipped, `0` todo, `105757.5508ms`); `check-version-sync.mjs` reported `OK: all 4 version locations synced to 0.5.0`; `../scripts/validate.mjs` validated `bmad-companion v0.6.0`, `vibe-debrief v0.5.0`, `project-colors v0.1.0`.
+- **Manual Desktop Smoke Status:** Story 18.1 `tests/vibecompass-smoke-checklist.md` human-only desktop rows remain `PENDING` (no forged initials) for HITL desktop verification prior to tag/publish.
+

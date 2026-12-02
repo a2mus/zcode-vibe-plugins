@@ -39,17 +39,18 @@ updated: "2026-12-01"
 This `ux-epic` design settles the UI/UX additions for **E04 (`epic-panel-v7-cockpit-script-bridge`)** covering Requirement `R4`, Constraints `C1`–`C4`, `OKR-2`, `OKR-3`, and `OQ-2`, aligned with Architecture Decisions `AD-19`–`AD-25` in [arch-spine-bmad-v7.md](../../../arch-spine-bmad-v7/arch-spine-bmad-v7.md).
 
 - **Inherited visual & behavioral system (read-only):** [System DESIGN.md](../../../../planning-artifacts/ux-bmad-companion/DESIGN.md) (`Palette C — Warm charcoal`, closed type ramp `{19..12}px`, `4px`/`50%`/`8px`/`999px` radii, WCAG AA contrast `CD-1`–`CD-5`) and [System EXPERIENCE.md](../../../../planning-artifacts/ux-bmad-companion/EXPERIENCE.md) (3-tab `work`/`queue`/`project` IA, `RD-5` one-focal-point rule, `AD-17` unified `#overlayLayer` controller, `AD-10` 5s polling guards).
-- **Local delta:** [DESIGN.md](./DESIGN.md) adds only the `E04` component specs (`v7-context-card`, `v7-notice-box`, `pill-built`, `pill-unrefined`, `pill-blocked`, `pill-hitl`, `tracker-meta-line`, `script-confirm-dialog`) referencing inherited `{colors.*}` / `{typography.*}` tokens with zero new palette hexes.
+- **Local delta:** [DESIGN.md](./DESIGN.md) adds only the `E04` component specs (`v7-context-card`, `v7-notice-box`, `v7-tier1-output`, `active-rules-disclosure`, `pill-built`, `pill-unrefined`, `pill-blocked`, `pill-hitl`, `tracker-meta-line`, `script-confirm-dialog`) referencing inherited `{colors.*}` / `{typography.*}` tokens with zero new palette hexes.
 - **Full behavioral contract:** [EXPERIENCE.md](./EXPERIENCE.md).
 
 ## Screens and IA
 
 All v7 cockpit controls integrate cleanly into the existing 3-tab column (`#tab-work`, `#tab-queue`, `#tab-project`) and unified `#overlayLayer` without adding tabs or secondary modal systems (`C4`). See [EXPERIENCE.md#screens-and-ia](./EXPERIENCE.md#screens-and-ia):
 
-1. **`#projectSubtitle` (Global top bar):** Appends `· <activeInitiative>` when set.
-2. **`#v7ContextCard` (`#tab-project` top):** Active-initiative `<select>`, workspace mode/topology pill (`v7` / `Worktree` / `Polyrepo` / `⚠️ Setup Needed`), and `#v7NoticeBox` for stale scripts, v6 migration candidates, `workspaceLink` errors, and passive `uvAvailable: false` status. Hidden in pure `v6-legacy` workspaces (`C5`).
-3. **`#metricsBreakdown`, `#storyStatusFilter`, `#epicsList` (`#tab-project`):** Separate `🔨 built` (`{components.pill-built}`) from `✓ done` (`{components.pill-success}`), flag `🧭 unrefined` (`refined: false`) epics with **🧭 Refine Epic**, surface `⛔ blocked` (`after`/`blocks`) and `👤 HITL` gates, show read-only `tracker_id`/`tracker_status` as neutral mono ink, and offer **🔎 Walkthrough** / **🛡️ Code Review** / **✓ Mark Done…** on `built` stories.
-4. **`#overlayLayer` (`kind: "script-confirm"`):** Tier-2 preview-confirm dialog (`AD-22`, `AD-25`) showing summary, exact `uv run --no-cache` command, target paths, `.bak` backup guarantee, and **✓ Confirm & Run** vs **✕ Cancel** (or calm `unavailable-uv` fallback).
+1. **`#projectTitle` & `#projectSubtitle` (Global top bar):** `#projectTitle` retains `<projectName> · BMAD Companion v0.6.0` (`assets/panel.html:2611-2612`); `#projectSubtitle` leads with `🎯 <activeInitiative>` when set (before `<techStack> · <epics> Epics · <done>/<total> Stories · <branch>`) so narrow-dock ellipsis truncation never hides the active initiative.
+2. **`#v7ContextCard` (`#tab-project` top):** Collapsible (`#btnToggleV7Context`, participating in `#btnCollapseAllProject`) card with active-initiative `<select>`, workspace mode/topology pill (`v7` / `Worktree` / `Polyrepo` in `pill-accent`, or `⚠️ Setup Needed` / `📦 v6 Migration` in `pill-warning`), `#v7NoticeBox` (stale scripts, v6 migration candidates, `workspaceLink` errors, passive `uvAvailable: false` hint), Tier-1 `📊 Ticket Status` + `#v7Tier1Output`, and `OQ-2` collapsed `▸ 📜 Active Rules (N)` disclosure when `activeRulesCount > 0`. Hidden in pure `v6-legacy` workspaces (`C5`).
+3. **`#tab-work` & `#tab-queue` reflections:** **Work** keeps pure human copy (`RD-3`, `RD-5`), surfacing `draftDocs[]` (`"Finish the open sections in <doc title>"`), `built` sign-off prompts (`"Review and sign off on <story title>"`), and `refined: false` inception prompts (`"Plan and refine <epic title> before building"`) using valid v7 `/bmad-*` skills inside the Action Window (`E01`). **Queue** shows `🔨 BUILT` (`pill-warning`) instead of `✓ DONE` after build completion until signed off, flags `refined: false` epics in `#queueEpicPicker`, and marks `after`-blocked tasks `⛔ BLOCKED` (`pill-danger`).
+4. **`#metricsBreakdown`, `#storyStatusFilter`, `#epicsList` (`#tab-project`):** Separate `🔨 built` (`{components.pill-built}`) from `✓ done` (`{components.pill-success}`), flag `🧭 unrefined` (`refined: false`) epics with **🧭 Refine Epic**, surface `⛔ blocked` (`after`/`blocks`) and `👤 HITL` gates, show read-only `tracker_id`/`tracker_status` as neutral mono ink, surface `## Code Review` open findings, and offer **🔎 Walkthrough** / **🛡️ Code Review** / **✓ Mark Done…** on `built` stories (plus **🔄 Sync Tracker…** when external sync is configured).
+5. **`#overlayLayer` (`kind: "script-confirm"` + `story` Focus View):** Tier-2 preview-confirm dialog (`AD-22`, `AD-25`) showing summary, exact `uv run --no-cache` command, target paths, `.bak` backup guarantee, and **✓ Confirm & Run** vs **✕ Cancel** (or calm `unavailable-uv` fallback); `story` Focus View adds `built` sign-off controls, blocker/HITL context, and itemized `## Code Review` findings.
 
 ## Flows and journeys
 
@@ -65,7 +66,7 @@ Full state matrix and `K0 -> K1 -> K2 -> K3` Tier-2 Preview-Confirm storyboard i
 
 ## Component and visual deltas
 
-- Visual specs: [DESIGN.md](./DESIGN.md) (`{components.v7-context-card}`, `{components.v7-notice-box}`, `{components.pill-built}`, `{components.pill-unrefined}`, `{components.pill-blocked}`, `{components.pill-hitl}`, `{components.tracker-meta-line}`, `{components.script-confirm-dialog}`).
+- Visual specs: [DESIGN.md](./DESIGN.md) (`{components.v7-context-card}`, `{components.v7-notice-box}`, `{components.v7-tier1-output}`, `{components.active-rules-disclosure}`, `{components.pill-built}`, `{components.pill-unrefined}`, `{components.pill-blocked}`, `{components.pill-hitl}`, `{components.tracker-meta-line}`, `{components.script-confirm-dialog}`).
 - Behavioral rules: [EXPERIENCE.md#component-patterns](./EXPERIENCE.md#component-patterns).
 
 ## Microcopy and accessibility
@@ -74,11 +75,11 @@ Defined in [EXPERIENCE.md#microcopy-and-accessibility](./EXPERIENCE.md#microcopy
 
 ## Mockups and visual references
 
-- [v7-cockpit-prototype.html](./mockups/v7-cockpit-prototype.html) — Self-contained interactive Palette C prototype (dark/light toggle) demonstrating `#v7ContextCard`, active-initiative switching, stale/migration/no-`uv` notices, `built` vs `done` & `refined: false` & `blocked` & `HITL` badges/filters, and the `#overlayLayer` `script-confirm` dialog (`K0 -> K1 -> K2 -> K3` + `unavailable-uv`). Linked in [EXPERIENCE.md#mockups-and-visual-references](./EXPERIENCE.md#mockups-and-visual-references); spines win on conflict.
+- [v7-cockpit-prototype.html](./mockups/v7-cockpit-prototype.html) — Self-contained interactive Palette C prototype (dark/light toggle, `uv` toggle, healthy/stale/migration state selector) demonstrating Work/Queue/Project tabs, `#v7ContextCard` with collapse control & `OQ-2` Active Rules disclosure, Tier-1 `#v7Tier1Output`, `built` vs `done` & `refined: false` & `blocked` & `HITL` badges/filters, and the `#overlayLayer` `script-confirm` dialog (`K0 -> K1 -> K2 -> K3` + `unavailable-uv` + `Escape` focus return). Linked in [EXPERIENCE.md#mockups-and-visual-references](./EXPERIENCE.md#mockups-and-visual-references); spines win on conflict.
 
 ## System impact and deferred
 
-- **Parent UX system impact (`planning-artifacts/ux-bmad-companion/`):** Non-breaking additive extension to `Project` tab and `#overlayLayer` (`kind: "script-confirm"`); recommended to fold `v7Context` tokens/flows into system `DESIGN.md` and `EXPERIENCE.md` when `E04` ships.
+- **Parent UX system impact (`planning-artifacts/ux-bmad-companion/`):** Synchronized with [System DESIGN.md](../../../../planning-artifacts/ux-bmad-companion/DESIGN.md), [System EXPERIENCE.md](../../../../planning-artifacts/ux-bmad-companion/EXPERIENCE.md), and [ux-bmad-companion.md](../../../../planning-artifacts/ux-bmad-companion/ux-bmad-companion.md) as the planned `E04` v7 extension (without altering the shipped `0.6.0` baseline until `E04` builds).
 - **Deferred (per PRD Later):** Visual editor for `_bmad/custom/rules.toml` glob rules and direct Jira/Linear/GitHub OAuth clients.
 
 ## Open questions

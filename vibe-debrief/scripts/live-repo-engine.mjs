@@ -1542,8 +1542,8 @@ export function extractFileSymbols(workspaceRoot, relPath, options = {}) {
             if (cleaned) exports.push(cleaned);
           }
         }
-        // Imports
-        const importRe = /import\s+(?:(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*,?\s*)*\s*(?:from\s+)?['"]([^'"]+)['"]/g;
+        // Imports (anchored and comma-delimited to avoid ReDoS backtracking on prose comments)
+        const importRe = /(?:^|[;\n])\s*import\s+(?:(?:type\s+)?(?:\{[^}]*\}|\*\s+as\s+\w+|[\w$]+)(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+\w+|[\w$]+))*\s+from\s+)?['"]([^'"]+)['"]/g;
         while ((m = importRe.exec(content)) !== null) {
           imports.push({ specifier: m[1], source: target.rel });
         }

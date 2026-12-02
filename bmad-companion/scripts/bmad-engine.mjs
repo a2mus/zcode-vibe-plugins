@@ -2,6 +2,75 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rea
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+import {
+  buildSynthesisSkillConstraint,
+  discoverModuleCatalog,
+  isUpstreamSkillInstallPath,
+  mapToInstalledSkill,
+  resolveInstalledCommand,
+  sanitizeV7Text,
+  v7ProfileForSkill
+} from "./v7-catalog.mjs";
+
+import {
+  detectDraftDocs,
+  detectWorkspaceDiagnostics,
+  probeUvAvailabilitySyncHint,
+  resolveAuthorizedRoots,
+  resolveBmadConfig,
+  resolveBmadRoots,
+  withWorkspaceMutationLock
+} from "./v7-workspace.mjs";
+
+import {
+  discoverV7Containers,
+  matchLeafForEntry,
+  matchPlanForEntry,
+  parseCodeReviewBlock,
+  parseTypedFrontmatter,
+  parseV7TicketsToml,
+  partitionEpicFiles,
+  reconcileV7PlanFrontmatter,
+  resolveDependencyGraph,
+  sortStoriesByDependencies,
+  statusToLifecycleState
+} from "./v7-tree.mjs";
+
+export {
+  parseCodeReviewBlock,
+  sortStoriesByDependencies,
+  statusToLifecycleState
+} from "./v7-tree.mjs";
+
+export {
+  BMAD_SCRIPT_REGISTRY,
+  detectDraftDocs,
+  detectWorkspaceDiagnostics,
+  probeUvAvailability,
+  probeUvAvailabilitySyncHint,
+  resetUvProbeCache,
+  resolveAuthorizedRoots,
+  resolveBmadConfig,
+  resolveBmadRoots,
+  runBmadScriptAction,
+  setActiveInitiative,
+  withWorkspaceMutationLock
+} from "./v7-workspace.mjs";
+
+export {
+  buildSynthesisSkillConstraint,
+  discoverModuleCatalog,
+  discoverSkillRoots,
+  isUpstreamSkillInstallPath,
+  mapToInstalledSkill,
+  parseTomlDocument,
+  refreshKnowledgeDigest,
+  resetKnowledgeCache,
+  resolveInstalledCommand,
+  sanitizeV7Text,
+  V7_SKILL_PROFILES,
+  V7_SUCCESSORS
+} from "./v7-catalog.mjs";
 
 export const BMAD_PHASES = [
   {
@@ -982,6 +1051,7 @@ export function recommendModelForBmadSkill(skillName, availableModels, customPro
   const profile =
     customProfile ||
     catalogEntry?.modelProfile ||
+    v7ProfileForSkill(cleanSkill) ||
     (/ux|design|brainstorm/i.test(cleanSkill)
       ? "creative-ux"
       : /build|qa|atdd|automate|dev/i.test(cleanSkill)
@@ -1061,7 +1131,7 @@ export function recommendModelForBmadSkill(skillName, availableModels, customPro
   };
 }
 
-function detectWorkspaceProfile(workspaceRoot) {
+function detectWorkspaceProfile(workspaceRoot, configProjectName = "") {
   let projectName = basename(workspaceRoot);
   const stacks = [];
 
@@ -1097,11 +1167,11 @@ function detectWorkspaceProfile(workspaceRoot) {
 
   const configToml = safeReadText(join(workspaceRoot, "_bmad", "config.toml"));
   const projMatch = /project_name\s*=\s*"([^"]+)"/.exec(configToml);
-  if (projMatch) projectName = projMatch[1];
-
+  if (configProjectName) projectName = configProjectName;
+  else if (projMatch) projectName = projMatch[1];
   const bmmYaml = safeReadText(join(workspaceRoot, "_bmad", "bmm", "config.yaml"));
   const yamlProjMatch = /project_name:\s*["']?([^"'\r\n]+)["']?/.exec(bmmYaml);
-  if (!projMatch && yamlProjMatch) projectName = yamlProjMatch[1].trim();
+  if (!configProjectName && !projMatch && yamlProjMatch) projectName = yamlProjMatch[1].trim();
 
   return {
     projectName,
@@ -1246,7 +1316,10 @@ function parseEpicsMarkdown(epicsMdText) {
 
 function normalizeStatus(raw) {
   const s = String(raw || "").toLowerCase().trim();
-  if (["done", "complete", "completed", "passed", "verified", "closed", "shipped", "built"].includes(s)) return "done";
+  if (["done", "complete", "completed", "passed", "verified", "closed", "shipped"].includes(s)) return "done";
+  if (s === "built") return "built";
+  if (s === "blocked") return "blocked";
+  if (s === "dropped") return "dropped";
   if (["in-review", "review", "testing", "qa"].includes(s)) return "review";
   if (["in-progress", "active", "doing", "started", "wip"].includes(s)) return "in-progress";
   if (["ready-for-dev", "ready"].includes(s)) return "ready";
@@ -1298,16 +1371,31 @@ const GIT_CAPTURE_TIMEOUT_MS = SCAN_LIMITS.gitTimeoutMs;
 // Single git-capture primitive: bounded, stdout-only (stderr ignored), and
 // empty string on any failure/timeout. Shared by runGitInfo and
 // inspectWorkspaceArtifact so every git subprocess has one timeout shape.
-function runGitCapture(workspaceRoot, args, timeoutMs) {
+function runGitCaptureResult(workspaceRoot, args, timeoutMs) {
   try {
-    return execFileSync("git", ["-C", workspaceRoot, ...args], {
+    const stdout = execFileSync("git", ["-C", workspaceRoot, ...args], {
       encoding: "utf8",
       timeout: timeoutMs,
       stdio: ["ignore", "pipe", "ignore"]
     });
+    return { ok: true, stdout };
   } catch {
-    return "";
+    return { ok: false, stdout: "" };
   }
+}
+
+function runGitCapture(workspaceRoot, args, timeoutMs) {
+  return runGitCaptureResult(workspaceRoot, args, timeoutMs).stdout;
+}
+
+function parseGitStatusBranchHeader(headerLine) {
+  const raw = headerLine.slice(3).trim();
+  if (!raw || raw.startsWith("HEAD (no branch)")) return "HEAD";
+  const unborn = /^(?:No commits yet on|Initial commit on)\s+(.+)$/.exec(raw);
+  if (unborn) return unborn[1].trim() || "main";
+  const dots = raw.indexOf("...");
+  const base = dots >= 0 ? raw.slice(0, dots) : raw.replace(/\s+\[[^\]]*\]$/, "");
+  return base.trim() || "main";
 }
 
 function runGitInfo(workspaceRoot) {
@@ -1316,18 +1404,24 @@ function runGitInfo(workspaceRoot) {
     modifiedFiles: [],
     deletedBmadConfigFiles: 0,
     untrackedFiles: [],
+    skillInstallChanges: [],
     recentCommits: []
   };
 
-  info.branch =
-    runGitCapture(workspaceRoot, ["rev-parse", "--abbrev-ref", "HEAD"], GIT_METADATA_TIMEOUT_MS).trim() || "main";
-
-  const statusOut = runGitCapture(
+  const statusRes = runGitCaptureResult(
     workspaceRoot,
-    ["-c", "status.relativePaths=true", "-c", "color.status=false", "status", "--short", "--", "."],
+    ["-c", "status.relativePaths=true", "-c", "color.status=false", "status", "--short", "--branch", "--", "."],
     GIT_CAPTURE_TIMEOUT_MS
   );
-  for (const line of statusOut.split(/\r?\n/).filter(Boolean)) {
+  if (!statusRes.ok) {
+    return info;
+  }
+
+  for (const line of statusRes.stdout.split(/\r?\n/).filter(Boolean)) {
+    if (line.startsWith("## ")) {
+      info.branch = parseGitStatusBranchHeader(line);
+      continue;
+    }
     const code = line.slice(0, 2);
     let file = line.slice(3).trim();
     if ((code.includes("R") || code.includes("C")) && file.includes(" -> ")) {
@@ -1335,7 +1429,23 @@ function runGitInfo(workspaceRoot) {
     }
     file = file.replace(/^"|"$/g, "").replace(/\\/g, "/");
     if (!file || file === ".." || file.startsWith("../") || isAbsolute(file)) continue;
-    if (code.includes("D") && file.startsWith("_bmad/")) {
+    if (isUpstreamSkillInstallPath(file)) {
+      info.skillInstallChanges.push({ status: code.trim(), path: file });
+    } else if (code === "??" && /(?:^|\/)\.(?:agents|zcode|claude)\/$/.test(file)) {
+      let entries = [];
+      try {
+        entries = readdirSync(join(workspaceRoot, file), { withFileTypes: true });
+      } catch {}
+      if (entries.length === 0) {
+        info.untrackedFiles.push(file);
+      } else {
+        for (const sub of entries) {
+          const subPath = `${file}${sub.name}${sub.isDirectory() ? "/" : ""}`;
+          if (isUpstreamSkillInstallPath(subPath)) info.skillInstallChanges.push({ status: "??", path: subPath });
+          else info.untrackedFiles.push(subPath);
+        }
+      }
+    } else if (code.includes("D") && file.startsWith("_bmad/")) {
       info.deletedBmadConfigFiles++;
     } else if (code === "??") {
       info.untrackedFiles.push(file);
@@ -1357,7 +1467,7 @@ function runGitInfo(workspaceRoot) {
   return info;
 }
 
-function walkFiles(dir, rootDir, maxDepth = 4, depth = 0, out = []) {
+function walkFiles(dir, rootDir, maxDepth = 4, depth = 0, out = [], ignoreDir = null) {
   if (depth > maxDepth || !existsSync(dir)) return out;
   let entries = [];
   try {
@@ -1377,7 +1487,8 @@ function walkFiles(dir, rootDir, maxDepth = 4, depth = 0, out = []) {
     }
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      walkFiles(full, rootDir, maxDepth, depth + 1, out);
+      if (ignoreDir && ignoreDir(full)) continue;
+      walkFiles(full, rootDir, maxDepth, depth + 1, out, ignoreDir);
     } else if (entry.isFile()) {
       const ext = extname(entry.name).toLowerCase();
       if ([".md", ".toml", ".yaml", ".yml", ".csv", ".json"].includes(ext)) {
@@ -1640,6 +1751,9 @@ const ALLOWED_STORY_STATUS_INPUTS = new Set([
   "passed",
   "verified",
   "closed",
+  "built",
+  "blocked",
+  "dropped",
   "in-review",
   "review",
   "testing",
@@ -1770,13 +1884,58 @@ function matchStoryImplementationReport(implReportFiles, storyRef, trackers) {
   return { reportCandidate, reportSummary };
 }
 
-function evaluateStorySmartStatus({ declaredStatus, override, planEvidence, reportCandidate, reportSummary, retroEvidence }) {
+function evaluateStorySmartStatus({
+  declaredStatus,
+  override,
+  planStatus = null,
+  planCandidateName = "",
+  planEvidence,
+  reportCandidate,
+  reportSummary,
+  retroEvidence
+}) {
   if (override) {
     const smartStatus = normalizeStatus(override.status);
     return {
       smartStatus,
       smartEvidence: override.reason || "Updated by BMAD AI Companion",
       aiReconciled: smartStatus !== declaredStatus
+    };
+  }
+  if (declaredStatus === "dropped" || planStatus === "dropped") {
+    return {
+      smartStatus: "dropped",
+      smartEvidence: null,
+      aiReconciled: declaredStatus !== "dropped"
+    };
+  }
+  // AD-24 §3: `built` stays awaiting sign-off and is never auto-promoted to `done`
+  // by passing test reports or epic retrospectives without explicit sign-off.
+  if (declaredStatus === "built" || planStatus === "built") {
+    if (reportCandidate && reportSummary && reportSummary.failed > 0) {
+      return {
+        smartStatus: "review",
+        smartEvidence: `Implementation report (${reportCandidate.name}) detected ${reportSummary.failed} test failure(s).`,
+        aiReconciled: true
+      };
+    }
+    return {
+      smartStatus: "built",
+      smartEvidence:
+        planStatus === "built" && declaredStatus !== "built"
+          ? `Story plan (${planCandidateName}) marks story 'built' (awaiting sign-off).`
+          : null,
+      aiReconciled: declaredStatus !== "built"
+    };
+  }
+  if (declaredStatus === "blocked" || planStatus === "blocked") {
+    return {
+      smartStatus: "blocked",
+      smartEvidence:
+        planStatus === "blocked" && declaredStatus !== "blocked"
+          ? `Story plan (${planCandidateName}) marks story 'blocked'.`
+          : null,
+      aiReconciled: declaredStatus !== "blocked"
     };
   }
   if (declaredStatus !== "done" && planEvidence) {
@@ -1802,14 +1961,49 @@ function evaluateStorySmartStatus({ declaredStatus, override, planEvidence, repo
   return { smartStatus: declaredStatus, smartEvidence: null, aiReconciled: false };
 }
 
-export function scanBmadWorkspace(workspaceRoot) {
-  const bmadOutputDir = join(workspaceRoot, "_bmad-output");
+function isSubPath(root, target) {
+  const rel = relative(resolve(root), resolve(target));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function scanBmadWorkspace(workspaceRoot, { homeDir } = {}) {
+  const scanStart = performance.now();
+  const rootsInfo = resolveBmadRoots(workspaceRoot);
+  const moduleCatalog = discoverModuleCatalog(workspaceRoot, {
+    homeDir,
+    bmadRoots: rootsInfo.bmadRoots,
+    effectiveRoot: rootsInfo.effectiveRoot
+  });
+  const isV7 = moduleCatalog.isV7;
+  const configDefaults = {};
+  for (const m of moduleCatalog.modules || []) {
+    if (m.configDefaults && Object.keys(m.configDefaults).length) configDefaults.modules = { ...(configDefaults.modules || {}), [m.code]: m.configDefaults };
+  }
+  const v7Config = isV7 && rootsInfo.bmadRoots.length ? resolveBmadConfig(rootsInfo, { configDefaults }) : null;
+  const bmadOutputDir = v7Config ? v7Config.outputFolder : join(workspaceRoot, "_bmad-output");
   const docsDir = join(workspaceRoot, "docs");
-  const outputFiles = walkFiles(bmadOutputDir, workspaceRoot, SCAN_LIMITS.maxDepth);
+  const authorizedRoots = resolveAuthorizedRoots(rootsInfo, bmadOutputDir);
+  const relBase = isSubPath(workspaceRoot, bmadOutputDir)
+    ? workspaceRoot
+    : authorizedRoots.find((r) => isSubPath(r, bmadOutputDir)) || rootsInfo.effectiveRoot;
+  const activeInitiative = v7Config?.activeInitiative || "";
+  const isV7Tree = Boolean(v7Config);
+  const inOtherInitiative = (fullPath) => {
+    if (!activeInitiative) return false;
+    const relOut = relative(bmadOutputDir, fullPath).replace(/\\/g, "/");
+    if (relOut.startsWith("..")) return false;
+    if (/^(?:initiative-|program-|epic-)/.test(relOut)) {
+      return !(relOut === activeInitiative || relOut.startsWith(`${activeInitiative}/`));
+    }
+    return false;
+  };
+  const outputFiles = walkFiles(bmadOutputDir, relBase, SCAN_LIMITS.maxDepth, 0, [], inOtherInitiative).filter(
+    (f) => !inOtherInitiative(f.fullPath)
+  );
   const docFiles = walkFiles(docsDir, workspaceRoot, SCAN_LIMITS.maxDepth);
   const git = runGitInfo(workspaceRoot);
   const persisted = loadPersistedState(workspaceRoot);
-  const { projectName, techStack } = detectWorkspaceProfile(workspaceRoot);
+  const { projectName, techStack } = detectWorkspaceProfile(workspaceRoot, v7Config?.projectName || "");
   const { models: availableModels, providerState } = discoverConfiguredModels(persisted.hostModels || null);
   applyModelHealthFromQueue(availableModels, persisted.taskQueue?.items);
 
@@ -1835,37 +2029,355 @@ export function scanBmadWorkspace(workspaceRoot) {
   const matchedReportFiles = new Set();
   const failingReports = [];
 
-  // 1. Parse BMAD v7 initiative-* directories if present
-  const initiativeDirs = existsSync(bmadOutputDir)
-    ? readdirSync(bmadOutputDir, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith("initiative-"))
-    : [];
+  // 1. Parse BMAD v7 4-altitude fractal tree: program-*, initiative-*, standalone epic-*, and backlog/
+  const { containers: v7Containers, backlogDir } = discoverV7Containers(bmadOutputDir, activeInitiative);
 
-  for (const initDir of initiativeDirs) {
-    const initPath = join(bmadOutputDir, initDir.name);
-    const initMdPath = join(initPath, `${initDir.name}.md`);
-    const initMd = safeReadText(initMdPath);
-    const initMeta = parseFrontmatter(initMd);
+  function scanEpicNode(spec, epicFolder, initObj, { containerType = "initiative", programId = null, childInitiativeId = null, subEntries = [], initPlanFiles = [], initFilePrefix = "" } = {}) {
+    const epicMdFile = join(epicFolder, `${spec.slug}.md`);
+    const epicMd = safeReadText(epicMdFile);
+    const epicMeta = parseTypedFrontmatter(epicMd);
+    const retroInFolder = existsSync(epicFolder)
+      ? readdirSync(epicFolder).find((n) => n.endsWith("-retrospective.md"))
+      : null;
+    const retroInInit = subEntries.find(
+      (e) => e.isFile() && e.name.endsWith("-retrospective.md") && spec.slug.includes(e.name.replace("-retrospective.md", ""))
+    );
+    const hasRetrospective = Boolean(retroInFolder || retroInInit);
+
+    const epicTicketsPath = existsSync(join(epicFolder, "tickets", "tickets.toml"))
+      ? join(epicFolder, "tickets", "tickets.toml")
+      : join(epicFolder, "tickets.toml");
+    const epicTickets = safeReadText(epicTicketsPath);
+    const parsedEpicToml = parseV7TicketsToml(epicTickets);
+    const tomlEntries = parsedEpicToml.ok ? parsedEpicToml.entries : parseTomlBlocks(epicTickets, "entry");
+    const epicTicketsDir = join(epicFolder, "tickets");
+    const isTicketMd = (n) => n.endsWith(".md") && n !== `${spec.slug}.md` && !n.endsWith("-retrospective.md");
+    const rawFolderFiles = [
+      ...(existsSync(epicFolder)
+        ? readdirSync(epicFolder)
+            .filter((n) => isTicketMd(n) && (n.startsWith("story-") || n.startsWith("spike-") || n.startsWith("bug-") || n.startsWith("plan-") || n.endsWith("-plan.md")))
+            .map((n) => ({ dir: epicFolder, name: n }))
+        : []),
+      ...(existsSync(epicTicketsDir)
+        ? readdirSync(epicTicketsDir)
+            .filter((n) => isTicketMd(n) && (n.startsWith("story-") || n.startsWith("spike-") || n.startsWith("bug-") || n.startsWith("plan-") || n.endsWith("-plan.md")))
+            .map((n) => ({ dir: epicTicketsDir, name: n }))
+        : [])
+    ];
+    const { leafFiles, planFiles: folderPlanFiles } = partitionEpicFiles(rawFolderFiles, safeReadText);
+    const candidatePlanFiles = [...folderPlanFiles, ...initPlanFiles];
+
+    const epicStories = [];
+    const matchedPlanKeys = new Set();
+    const matchedLeafKeys = new Set();
+
+    for (const entry of tomlEntries) {
+      const v6Key = entry.v6_key || `${spec.num}-${entry.id}`;
+      const leafCandidate = matchLeafForEntry(entry, leafFiles, matchedLeafKeys);
+      if (leafCandidate) matchedLeafKeys.add(`${leafCandidate.dir}::${leafCandidate.name}`);
+
+      const planCandidate = matchPlanForEntry(
+        entry,
+        leafCandidate,
+        candidatePlanFiles,
+        matchedPlanKeys,
+        spec,
+        [epicFolder, epicTicketsDir]
+      );
+      if (planCandidate) matchedPlanKeys.add(`${planCandidate.dir}::${planCandidate.name}`);
+
+      const leafMeta = leafCandidate?.fm || {};
+      const planMeta = planCandidate?.fm || {};
+      const planStatusRaw = planMeta.status ? String(planMeta.status) : "";
+      const leafStatusRaw = leafMeta.status ? String(leafMeta.status) : "";
+      const trackerRaw = entry.status || sprintStatusMap[v6Key] || (isV7Tree ? planStatusRaw || leafStatusRaw : "") || "backlog";
+      const declaredStatus = normalizeStatus(trackerRaw);
+      const planStatus = planStatusRaw ? normalizeStatus(planStatusRaw) : leafStatusRaw ? normalizeStatus(leafStatusRaw) : null;
+      const reviewFindings = planCandidate
+        ? parseCodeReviewBlock("", join(planCandidate.dir, planCandidate.name), SCAN_LIMITS.heuristicReadBytes)
+        : parseCodeReviewBlock("");
+
+      const { reportCandidate, reportSummary } = matchStoryImplementationReport(
+        implReportFiles,
+        { v6Key, epicNum: spec.num, storyNum: entry.id, containerSuffix: spec.slug },
+        { matchedReportFiles, failingReports }
+      );
+
+      const overrideKey = `${spec.slug}#${entry.id}`;
+      const retroEvidence = hasRetrospective
+        ? normalizeStatus(epicMeta.status) === "done"
+          ? `Marked '${trackerRaw}' in tracker, but parent epic is 'done' with completed retrospective.`
+          : `Marked '${trackerRaw}' in tracker, but parent epic has completed retrospective.`
+        : null;
+      const evidenceSourceName = planStatusRaw && planCandidate ? planCandidate.name : leafCandidate?.name || "";
+      const { smartStatus, smartEvidence, aiReconciled } = evaluateStorySmartStatus({
+        declaredStatus,
+        override: persisted.storyOverrides ? persisted.storyOverrides[overrideKey] : null,
+        planStatus,
+        planCandidateName: evidenceSourceName,
+        planEvidence: planStatus === "done" ? `Story plan (${evidenceSourceName}) confirms '${planStatusRaw || leafStatusRaw}'.` : null,
+        reportCandidate,
+        reportSummary,
+        retroEvidence
+      });
+
+      const entryAfter =
+        leafMeta.after !== undefined
+          ? Array.isArray(leafMeta.after)
+            ? leafMeta.after
+            : leafMeta.after
+              ? [leafMeta.after]
+              : []
+          : Array.isArray(entry.after)
+            ? entry.after
+            : entry.after
+              ? [entry.after]
+              : [];
+      const entryHitl =
+        leafMeta.hitl !== undefined
+          ? leafMeta.hitl === true || String(leafMeta.hitl).toLowerCase() === "true"
+          : entry.hitl === true || String(entry.hitl).toLowerCase() === "true";
+      const entryTrackerId = String(leafMeta.tracker_id || planMeta.tracker_id || entry.tracker_id || "");
+      const entryTrackerStatus = String(leafMeta.tracker_status || planMeta.tracker_status || entry.tracker_status || "").toLowerCase();
+      const blockedAt = String(planMeta.blocked_at || leafMeta.blocked_at || "");
+      const blockedReason = String(planMeta.blocked_reason || leafMeta.blocked_reason || "");
+
+      const targetSkill = smartStatus === "done" ? "/bmad-code-review" : smartStatus === "built" ? "/bmad-walkthrough" : "/bmad-build-auto";
+      const storyObj = {
+        id: `${spec.num}.${entry.id}`,
+        entryId: entry.id,
+        key: v6Key,
+        overrideKey,
+        epicSlug: spec.slug,
+        epicTitle: epicMeta.title || spec.title,
+        containerType,
+        ...(programId ? { programId } : {}),
+        ...(childInitiativeId ? { childInitiativeId } : {}),
+        title: leafMeta.title || entry.title || v6Key,
+        description: entry.description || "",
+        verify: entry.verify || "",
+        covers: Array.isArray(leafMeta.covers)
+          ? leafMeta.covers
+          : Array.isArray(entry.covers)
+            ? entry.covers
+            : entry.covers
+              ? [entry.covers]
+              : [],
+        declaredStatus,
+        smartStatus,
+        rawStatus: trackerRaw,
+        lifecycleState: statusToLifecycleState(smartStatus),
+        awaitingSignOff: smartStatus === "built",
+        after: entryAfter,
+        blocks: [],
+        waitingOn: [],
+        isBlocked: smartStatus === "blocked" || Boolean(blockedAt),
+        blockedAt,
+        blockedReason,
+        hitl: entryHitl,
+        trackerId: entryTrackerId,
+        trackerStatus: entryTrackerStatus,
+        reviewFindings,
+        leafStem: leafCandidate ? leafCandidate.name.replace(/\.md$/i, "") : null,
+        leafPath: leafCandidate ? relative(relBase, join(leafCandidate.dir, leafCandidate.name)).replace(/\\/g, "/") : null,
+        aiReconciled,
+        smartEvidence,
+        smartReason: smartEvidence,
+        planPath: planCandidate ? relative(relBase, join(planCandidate.dir, planCandidate.name)).replace(/\\/g, "/") : null,
+        recommendedModel: recommendModelForBmadSkill(targetSkill, availableModels)
+      };
+      epicStories.push(storyObj);
+      allStories.push(storyObj);
+    }
+
+    // Unlisted leaf files (e.g., backlog/ leaves or standalone story-*.md without [[entry]])
+    for (const lf of leafFiles) {
+      if (matchedLeafKeys.has(`${lf.dir}::${lf.name}`)) continue;
+      const leafStem = lf.name.replace(/\.md$/i, "");
+      const leafId = lf.fm?.id !== undefined && lf.fm?.id !== null && String(lf.fm.id).trim() !== "" ? lf.fm.id : null;
+      const pairedPlan = candidatePlanFiles.find((pf) => {
+        if (matchedPlanKeys.has(`${pf.dir}::${pf.name}`)) return false;
+        const t = pf.fm?.ticket !== undefined && pf.fm?.ticket !== null ? String(pf.fm.ticket).trim() : "";
+        if (t && (t === leafStem || (leafId !== null && t === String(leafId).trim()))) return true;
+        return pf.dir === lf.dir && pf.name === `${leafStem}-plan.md`;
+      }) || null;
+      if (pairedPlan) matchedPlanKeys.add(`${pairedPlan.dir}::${pairedPlan.name}`);
+
+      const planMeta = pairedPlan?.fm || {};
+      const leafMeta = lf.fm || {};
+      const rawSt = planMeta.status || leafMeta.status || "backlog";
+      const declaredStatus = normalizeStatus(rawSt);
+      const overrideId = leafId !== null ? String(leafId) : leafStem;
+      const overrideKey = `${spec.slug}#${overrideId}`;
+      const reviewFindings = pairedPlan
+        ? parseCodeReviewBlock("", join(pairedPlan.dir, pairedPlan.name), SCAN_LIMITS.heuristicReadBytes)
+        : parseCodeReviewBlock("");
+      const { smartStatus, smartEvidence, aiReconciled } = evaluateStorySmartStatus({
+        declaredStatus,
+        override: persisted.storyOverrides ? persisted.storyOverrides[overrideKey] : null,
+        planStatus: planMeta.status ? normalizeStatus(planMeta.status) : null,
+        planCandidateName: pairedPlan?.name || lf.name,
+        planEvidence: null,
+        reportCandidate: null,
+        reportSummary: null,
+        retroEvidence: null
+      });
+      const leafAfter = Array.isArray(leafMeta.after) ? leafMeta.after : leafMeta.after ? [leafMeta.after] : [];
+      const blockedAt = String(planMeta.blocked_at || leafMeta.blocked_at || "");
+      const blockedReason = String(planMeta.blocked_reason || leafMeta.blocked_reason || "");
+      const targetSkill = smartStatus === "done" ? "/bmad-code-review" : smartStatus === "built" ? "/bmad-walkthrough" : "/bmad-build-auto";
+      const leafRel = relative(relBase, join(lf.dir, lf.name)).replace(/\\/g, "/");
+      const planRel = pairedPlan ? relative(relBase, join(pairedPlan.dir, pairedPlan.name)).replace(/\\/g, "/") : leafRel;
+
+      const storyObj = {
+        id: leafId !== null ? `${spec.num}.${leafId}` : `${spec.num}.${epicStories.length + 1}`,
+        entryId: leafId ?? leafStem,
+        key: `${spec.slug}/${leafStem}`,
+        overrideKey,
+        epicSlug: spec.slug,
+        epicTitle: epicMeta.title || spec.title,
+        containerType,
+        ...(programId ? { programId } : {}),
+        ...(childInitiativeId ? { childInitiativeId } : {}),
+        title: leafMeta.title || lf.name.replace(/^(story|spike|bug)-|\.md$/gi, "").replace(/-/g, " "),
+        description: "",
+        verify: "",
+        covers: Array.isArray(leafMeta.covers) ? leafMeta.covers : [],
+        declaredStatus,
+        smartStatus,
+        rawStatus: String(rawSt),
+        lifecycleState: statusToLifecycleState(smartStatus),
+        awaitingSignOff: smartStatus === "built",
+        after: leafAfter,
+        blocks: [],
+        waitingOn: [],
+        isBlocked: smartStatus === "blocked" || Boolean(blockedAt),
+        blockedAt,
+        blockedReason,
+        hitl: leafMeta.hitl === true || String(leafMeta.hitl).toLowerCase() === "true",
+        trackerId: String(leafMeta.tracker_id || planMeta.tracker_id || ""),
+        trackerStatus: String(leafMeta.tracker_status || planMeta.tracker_status || "").toLowerCase(),
+        reviewFindings,
+        leafStem,
+        leafPath: leafRel,
+        aiReconciled,
+        smartEvidence,
+        smartReason: smartEvidence,
+        planPath: planRel,
+        recommendedModel: recommendModelForBmadSkill(targetSkill, availableModels)
+      };
+      epicStories.push(storyObj);
+      allStories.push(storyObj);
+    }
+
+    // Remaining standalone plan files (legacy plans without [[entry]] or leaf file)
+    for (const pf of folderPlanFiles) {
+      if (matchedPlanKeys.has(`${pf.dir}::${pf.name}`)) continue;
+      const fm = pf.fm || parseFrontmatter(safeReadText(join(pf.dir, pf.name), 2000));
+      const rawSt = fm.status || "done";
+      const st = normalizeStatus(rawSt);
+      const reviewFindings = parseCodeReviewBlock("", join(pf.dir, pf.name), SCAN_LIMITS.heuristicReadBytes);
+      const targetSkill = st === "done" ? "/bmad-code-review" : st === "built" ? "/bmad-walkthrough" : "/bmad-build-auto";
+      const blockedAt = String(fm.blocked_at || "");
+      const blockedReason = String(fm.blocked_reason || "");
+      const storyObj = {
+        id: `${spec.num}.${epicStories.length + 1}`,
+        entryId: epicStories.length + 1,
+        key: pf.name.replace(/\.md$/, ""),
+        overrideKey: `${spec.slug}#${pf.name}`,
+        epicSlug: spec.slug,
+        epicTitle: epicMeta.title || spec.title,
+        containerType,
+        ...(programId ? { programId } : {}),
+        ...(childInitiativeId ? { childInitiativeId } : {}),
+        title: fm.title || pf.name.replace(/^story-|^plan-|-plan\.md$|\.md$/g, "").replace(/-/g, " "),
+        description: "",
+        verify: "",
+        covers: Array.isArray(fm.covers) ? fm.covers : [],
+        declaredStatus: st,
+        smartStatus: st,
+        rawStatus: String(rawSt),
+        lifecycleState: statusToLifecycleState(st),
+        awaitingSignOff: st === "built",
+        after: Array.isArray(fm.after) ? fm.after : [],
+        blocks: [],
+        waitingOn: [],
+        isBlocked: st === "blocked" || Boolean(blockedAt),
+        blockedAt,
+        blockedReason,
+        hitl: fm.hitl === true || String(fm.hitl).toLowerCase() === "true",
+        trackerId: String(fm.tracker_id || ""),
+        trackerStatus: String(fm.tracker_status || "").toLowerCase(),
+        reviewFindings,
+        leafStem: null,
+        leafPath: null,
+        aiReconciled: false,
+        smartEvidence: null,
+        smartReason: null,
+        planPath: relative(relBase, join(pf.dir, pf.name)).replace(/\\/g, "/"),
+        recommendedModel: recommendModelForBmadSkill(targetSkill, availableModels)
+      };
+      epicStories.push(storyObj);
+      allStories.push(storyObj);
+    }
+
+    const doneDeclared = epicStories.filter((s) => s.declaredStatus === "done").length;
+    const doneSmart = epicStories.filter((s) => s.smartStatus === "done").length;
+    const total = epicStories.length || 1;
+    const epicDeclaredStatus = normalizeStatus(sprintStatusMap[`epic-${spec.num}`] || epicMeta.status || "in-progress");
+    const epicSmartStatus =
+      doneSmart === epicStories.length && epicStories.length > 0
+        ? "done"
+        : normalizeStatus(epicMeta.status || epicDeclaredStatus);
+
+    const epicRefined = epicMeta.refined !== false && spec.refined !== false;
+    const epicAfter = Array.isArray(epicMeta.after)
+      ? epicMeta.after
+      : Array.isArray(spec.after)
+        ? spec.after
+        : [];
+
+    const epicObj = {
+      id: containerType === "epic" && !spec.explicitId ? spec.slug : `epic-${spec.num}`,
+      number: spec.num,
+      slug: spec.slug,
+      initiativeId: initObj ? initObj.id : "standalone",
+      containerType,
+      ...(programId ? { programId } : {}),
+      ...(childInitiativeId ? { childInitiativeId } : {}),
+      title: epicMeta.title || spec.title,
+      declaredStatus: epicDeclaredStatus,
+      smartStatus: epicSmartStatus,
+      refined: epicRefined,
+      after: epicAfter,
+      blocks: [],
+      waitingOn: [],
+      isBlocked: false,
+      trackerId: String(epicMeta.tracker_id || ""),
+      trackerStatus: String(epicMeta.tracker_status || "").toLowerCase(),
+      covers: Array.isArray(epicMeta.covers) ? epicMeta.covers : spec.covers,
+      hasRetrospective,
+      relPath: existsSync(epicMdFile) ? relative(relBase, epicMdFile).replace(/\\/g, "/") : null,
+      declaredProgressPct: Math.round((doneDeclared / total) * 100),
+      smartProgressPct: Math.round((doneSmart / total) * 100),
+      stories: epicStories
+    };
+    epics.push(epicObj);
+    if (initObj) initObj.epicIds.push(epicObj.id);
+    return epicObj;
+  }
+
+  function scanInitiativeFolder(initPath, initObj, { containerType = "initiative", programId = null, childInitiativeId = null } = {}) {
     const nestedTicketsDir = join(initPath, "tickets");
     const initTicketsTomlPath = existsSync(join(nestedTicketsDir, "tickets.toml"))
       ? join(nestedTicketsDir, "tickets.toml")
       : join(initPath, "tickets.toml");
     const initTicketsToml = safeReadText(initTicketsTomlPath);
-    const tomlEpics = parseTomlBlocks(initTicketsToml, "epic");
+    const parsedInitToml = parseV7TicketsToml(initTicketsToml);
+    const tomlEpics = parsedInitToml.ok ? parsedInitToml.epics : parseTomlBlocks(initTicketsToml, "epic");
 
-    const initObj = {
-      id: initDir.name,
-      title: initMeta.title || initDir.name,
-      status: normalizeStatus(initMeta.status || "in-progress"),
-      rawStatus: initMeta.status || "in-progress",
-      created: initMeta.created || "",
-      relPath: relative(workspaceRoot, initMdPath).replace(/\\/g, "/"),
-      epicIds: []
-    };
-
-    const subEntries = readdirSync(initPath, { withFileTypes: true });
-    const nestedEntries = existsSync(nestedTicketsDir)
-      ? readdirSync(nestedTicketsDir, { withFileTypes: true })
-      : [];
+    const subEntries = existsSync(initPath) ? readdirSync(initPath, { withFileTypes: true }) : [];
+    const nestedEntries = existsSync(nestedTicketsDir) ? readdirSync(nestedTicketsDir, { withFileTypes: true }) : [];
     const epicDirs = [
       ...subEntries.filter((e) => e.isDirectory() && e.name.startsWith("epic-")),
       ...nestedEntries.filter((e) => e.isDirectory() && e.name.startsWith("epic-"))
@@ -1880,7 +2392,9 @@ export function scanBmadWorkspace(workspaceRoot) {
           num: te.id,
           slug: te.slug,
           title: te.title || te.slug,
-          covers: Array.isArray(te.covers) ? te.covers : []
+          covers: Array.isArray(te.covers) ? te.covers : [],
+          after: Array.isArray(te.after) ? te.after : [],
+          refined: te.refined !== false && te.refine !== false
         });
       }
       for (const ed of epicDirs) {
@@ -1890,177 +2404,31 @@ export function scanBmadWorkspace(workspaceRoot) {
             num: orderedEpicSpecs.length + 1,
             slug: ed.name,
             title: ed.name.replace(/^epic-/, "").replace(/-/g, " "),
-            covers: []
+            covers: [],
+            after: [],
+            refined: true
           });
         }
       }
 
       const initPlanFiles = subEntries
         .filter((e) => e.isFile() && (e.name.startsWith("plan-") || e.name.startsWith("story-")) && e.name.endsWith(".md"))
-        .map((e) => ({ dir: initPath, name: e.name }));
+        .map((e) => {
+          const text = safeReadText(join(initPath, e.name), 4000);
+          return { dir: initPath, name: e.name, fm: parseTypedFrontmatter(text), text };
+        });
 
       for (const spec of orderedEpicSpecs) {
         const epicFolder = existsSync(join(nestedTicketsDir, spec.slug))
           ? join(nestedTicketsDir, spec.slug)
           : join(initPath, spec.slug);
-        const epicMdFile = join(epicFolder, `${spec.slug}.md`);
-        const epicMd = safeReadText(epicMdFile);
-        const epicMeta = parseFrontmatter(epicMd);
-        const retroInFolder = existsSync(epicFolder)
-          ? readdirSync(epicFolder).find((n) => n.endsWith("-retrospective.md"))
-          : null;
-        const retroInInit = subEntries.find(
-          (e) => e.isFile() && e.name.endsWith("-retrospective.md") && spec.slug.includes(e.name.replace("-retrospective.md", ""))
-        );
-        const hasRetrospective = Boolean(retroInFolder || retroInInit);
-
-        const epicTicketsPath = existsSync(join(epicFolder, "tickets", "tickets.toml"))
-          ? join(epicFolder, "tickets", "tickets.toml")
-          : join(epicFolder, "tickets.toml");
-        const epicTickets = safeReadText(epicTicketsPath);
-        const tomlEntries = parseTomlBlocks(epicTickets, "entry");
-        const epicTicketsDir = join(epicFolder, "tickets");
-        const folderPlanFiles = [
-          ...(existsSync(epicFolder)
-            ? readdirSync(epicFolder)
-                .filter((n) => (n.startsWith("story-") || n.startsWith("plan-")) && n.endsWith(".md"))
-                .map((n) => ({ dir: epicFolder, name: n }))
-            : []),
-          ...(existsSync(epicTicketsDir)
-            ? readdirSync(epicTicketsDir)
-                .filter((n) => (n.startsWith("story-") || n.startsWith("plan-")) && n.endsWith(".md"))
-                .map((n) => ({ dir: epicTicketsDir, name: n }))
-            : [])
-        ];
-        const storyPlanCandidates = [...folderPlanFiles, ...initPlanFiles];
-
-        const epicStories = [];
-        const matchedPlanFiles = new Set();
-
-        for (const entry of tomlEntries) {
-          const v6Key = entry.v6_key || `${spec.num}-${entry.id}`;
-          const trackerRaw = entry.status || sprintStatusMap[v6Key] || "backlog";
-          const declaredStatus = normalizeStatus(trackerRaw);
-
-          const v6SlugSuffix = entry.v6_key ? String(entry.v6_key).slice(2, 16) : "";
-          const planCandidate = storyPlanCandidates.find((pf) => {
-            const text = safeReadText(join(pf.dir, pf.name), 1500);
-            const fm = parseFrontmatter(text);
-            const containerStr = String(fm.container || "");
-            const isInEpicFolder = pf.dir === epicFolder || pf.dir === epicTicketsDir;
-            const matchesContainer = isInEpicFolder
-              ? !containerStr || containerStr.endsWith(spec.slug)
-              : Boolean(containerStr && containerStr.endsWith(spec.slug));
-            const hasExplicitTicket = fm.ticket !== undefined && String(fm.ticket).trim() !== "";
-            return (
-              (matchesContainer && hasExplicitTicket && Number(fm.ticket) === Number(entry.id)) ||
-              pf.name.startsWith(`plan-${spec.num}-${entry.id}-`) ||
-              (matchesContainer && pf.name.startsWith(`plan-${entry.id}-`)) ||
-              (v6SlugSuffix.length >= 4 && pf.name.includes(v6SlugSuffix))
-            );
-          });
-          if (planCandidate) matchedPlanFiles.add(`${planCandidate.dir}::${planCandidate.name}`);
-
-          const planMeta = planCandidate ? parseFrontmatter(safeReadText(join(planCandidate.dir, planCandidate.name), 2000)) : {};
-          const planStatus = planMeta.status ? normalizeStatus(planMeta.status) : null;
-
-          const { reportCandidate, reportSummary } = matchStoryImplementationReport(
-            implReportFiles,
-            { v6Key, epicNum: spec.num, storyNum: entry.id, containerSuffix: spec.slug },
-            { matchedReportFiles, failingReports }
-          );
-
-          const overrideKey = `${spec.slug}#${entry.id}`;
-          const retroEvidence = hasRetrospective
-            ? normalizeStatus(epicMeta.status) === "done"
-              ? `Marked '${trackerRaw}' in tracker, but parent epic is 'done' with completed retrospective.`
-              : `Marked '${trackerRaw}' in tracker, but parent epic has completed retrospective.`
-            : null;
-          const { smartStatus, smartEvidence, aiReconciled } = evaluateStorySmartStatus({
-            declaredStatus,
-            override: persisted.storyOverrides ? persisted.storyOverrides[overrideKey] : null,
-            planEvidence: planStatus === "done" ? `Story plan (${planCandidate.name}) confirms '${planMeta.status}'.` : null,
-            reportCandidate,
-            reportSummary,
-            retroEvidence
-          });
-
-          const targetSkill = smartStatus === "done" ? "/bmad-code-review" : "/bmad-build-auto";
-          const storyObj = {
-            id: `${spec.num}.${entry.id}`,
-            key: v6Key,
-            overrideKey,
-            epicSlug: spec.slug,
-            epicTitle: epicMeta.title || spec.title,
-            title: entry.title || v6Key,
-            description: entry.description || "",
-            verify: entry.verify || "",
-            covers: Array.isArray(entry.covers) ? entry.covers : entry.covers ? [entry.covers] : [],
-            declaredStatus,
-            smartStatus,
-            aiReconciled,
-            smartEvidence,
-            smartReason: smartEvidence,
-            planPath: planCandidate ? relative(workspaceRoot, join(planCandidate.dir, planCandidate.name)).replace(/\\/g, "/") : null,
-            recommendedModel: recommendModelForBmadSkill(targetSkill, availableModels)
-          };
-          epicStories.push(storyObj);
-          allStories.push(storyObj);
-        }
-
-        for (const pf of folderPlanFiles) {
-          if (matchedPlanFiles.has(`${pf.dir}::${pf.name}`)) continue;
-          const fm = parseFrontmatter(safeReadText(join(pf.dir, pf.name), 2000));
-          const st = normalizeStatus(fm.status || "done");
-          const targetSkill = st === "done" ? "/bmad-code-review" : "/bmad-build-auto";
-          const storyObj = {
-            id: `${spec.num}.${epicStories.length + 1}`,
-            key: pf.name.replace(/\.md$/, ""),
-            overrideKey: `${spec.slug}#${pf.name}`,
-            epicSlug: spec.slug,
-            epicTitle: epicMeta.title || spec.title,
-            title: fm.title || pf.name.replace(/^story-|^plan-|-plan\.md$|\.md$/g, "").replace(/-/g, " "),
-            description: "",
-            verify: "",
-            covers: [],
-            declaredStatus: st,
-            smartStatus: st,
-            aiReconciled: false,
-            smartEvidence: null,
-            smartReason: null,
-            planPath: relative(workspaceRoot, join(pf.dir, pf.name)).replace(/\\/g, "/"),
-            recommendedModel: recommendModelForBmadSkill(targetSkill, availableModels)
-          };
-          epicStories.push(storyObj);
-          allStories.push(storyObj);
-        }
-
-        const doneDeclared = epicStories.filter((s) => s.declaredStatus === "done").length;
-        const doneSmart = epicStories.filter((s) => s.smartStatus === "done").length;
-        const total = epicStories.length || 1;
-        const epicDeclaredStatus = normalizeStatus(sprintStatusMap[`epic-${spec.num}`] || epicMeta.status || "in-progress");
-        const epicSmartStatus =
-          doneSmart === epicStories.length && epicStories.length > 0
-            ? "done"
-            : normalizeStatus(epicMeta.status || epicDeclaredStatus);
-
-        const epicObj = {
-          id: `epic-${spec.num}`,
-          number: spec.num,
-          slug: spec.slug,
-          initiativeId: initObj.id,
-          title: epicMeta.title || spec.title,
-          declaredStatus: epicDeclaredStatus,
-          smartStatus: epicSmartStatus,
-          covers: Array.isArray(epicMeta.covers) ? epicMeta.covers : spec.covers,
-          hasRetrospective,
-          relPath: existsSync(epicMdFile) ? relative(workspaceRoot, epicMdFile).replace(/\\/g, "/") : null,
-          declaredProgressPct: Math.round((doneDeclared / total) * 100),
-          smartProgressPct: Math.round((doneSmart / total) * 100),
-          stories: epicStories
-        };
-        epics.push(epicObj);
-        initObj.epicIds.push(epicObj.id);
+        scanEpicNode(spec, epicFolder, initObj, {
+          containerType,
+          programId,
+          childInitiativeId,
+          subEntries,
+          initPlanFiles
+        });
       }
     }
 
@@ -2079,16 +2447,30 @@ export function scanBmadWorkspace(workspaceRoot) {
           overrideKey: `${slug}#1`,
           epicSlug: slug,
           epicTitle: headingMatch ? headingMatch[1] : slug,
+          containerType,
           title: headingMatch ? headingMatch[1] : `Delivery & Retrospective (${slug})`,
           description: "Verified via completed BMAD retrospective artifact and git history.",
           verify: "All unit and integration tests passing.",
           covers: [],
           declaredStatus: "done",
           smartStatus: "done",
+          rawStatus: "done",
+          lifecycleState: "done",
+          awaitingSignOff: false,
+          after: [],
+          blocks: [],
+          waitingOn: [],
+          isBlocked: false,
+          blockedAt: "",
+          blockedReason: "",
+          hitl: false,
+          trackerId: "",
+          trackerStatus: "",
+          reviewFindings: parseCodeReviewBlock(""),
           aiReconciled: true,
-          smartEvidence: `Confirmed via ${retroEntry.name} in ${initDir.name}.`,
-          smartReason: `Confirmed via ${retroEntry.name} in ${initDir.name}.`,
-          planPath: relative(workspaceRoot, retroPath).replace(/\\/g, "/"),
+          smartEvidence: `Confirmed via ${retroEntry.name} in ${basename(initPath)}.`,
+          smartReason: `Confirmed via ${retroEntry.name} in ${basename(initPath)}.`,
+          planPath: relative(relBase, retroPath).replace(/\\/g, "/"),
           recommendedModel: recommendModelForBmadSkill("/bmad-code-review", availableModels)
         };
         allStories.push(storyObj);
@@ -2097,12 +2479,20 @@ export function scanBmadWorkspace(workspaceRoot) {
           number: labelNum,
           slug,
           initiativeId: initObj.id,
+          containerType,
           title: headingMatch ? headingMatch[1] : slug,
           declaredStatus: "done",
           smartStatus: "done",
+          refined: true,
+          after: [],
+          blocks: [],
+          waitingOn: [],
+          isBlocked: false,
+          trackerId: "",
+          trackerStatus: "",
           covers: [],
           hasRetrospective: true,
-          relPath: relative(workspaceRoot, retroPath).replace(/\\/g, "/"),
+          relPath: relative(relBase, retroPath).replace(/\\/g, "/"),
           declaredProgressPct: 100,
           smartProgressPct: 100,
           stories: [storyObj]
@@ -2111,8 +2501,112 @@ export function scanBmadWorkspace(workspaceRoot) {
         initObj.epicIds.push(epicObj.id);
       }
     }
+  }
 
-    initiatives.push(initObj);
+  for (const container of v7Containers) {
+    if (container.kind === "program") {
+      const progMdPath = join(container.path, `${container.filePrefix}.md`);
+      const progMeta = parseTypedFrontmatter(safeReadText(progMdPath));
+      const progObj = {
+        id: container.id,
+        containerType: "program",
+        title: progMeta.title || container.id,
+        status: normalizeStatus(progMeta.status || "in-progress"),
+        rawStatus: progMeta.status || "in-progress",
+        refined: progMeta.refined !== false,
+        trackerId: String(progMeta.tracker_id || ""),
+        trackerStatus: String(progMeta.tracker_status || "").toLowerCase(),
+        created: progMeta.created || "",
+        relPath: relative(relBase, progMdPath).replace(/\\/g, "/"),
+        childInitiatives: (container.childInitiatives || []).map((c) => c.id),
+        epicIds: []
+      };
+      for (const child of container.childInitiatives || []) {
+        if (child.path && existsSync(child.path)) {
+          scanInitiativeFolder(child.path, progObj, {
+            containerType: "program",
+            programId: container.id,
+            childInitiativeId: child.id
+          });
+        }
+      }
+      // Also support direct epic-* under program-*/tickets if present
+      scanInitiativeFolder(container.path, progObj, {
+        containerType: "program",
+        programId: container.id
+      });
+      initiatives.push(progObj);
+      continue;
+    }
+
+    if (container.kind === "initiative") {
+      const initPath = container.path;
+      const initMdPath = join(initPath, `${container.filePrefix}.md`);
+      const initMeta = parseTypedFrontmatter(safeReadText(initMdPath));
+      const initObj = {
+        id: container.id,
+        containerType: container.containerType || "initiative",
+        ...(container.programId ? { programId: container.programId } : {}),
+        title: initMeta.title || container.id,
+        status: normalizeStatus(initMeta.status || "in-progress"),
+        rawStatus: initMeta.status || "in-progress",
+        refined: initMeta.refined !== false,
+        trackerId: String(initMeta.tracker_id || ""),
+        trackerStatus: String(initMeta.tracker_status || "").toLowerCase(),
+        created: initMeta.created || "",
+        relPath: relative(relBase, initMdPath).replace(/\\/g, "/"),
+        epicIds: []
+      };
+      scanInitiativeFolder(initPath, initObj, {
+        containerType: container.containerType || "initiative",
+        programId: container.programId || null
+      });
+      initiatives.push(initObj);
+      continue;
+    }
+
+    if (container.kind === "epic") {
+      const epicFolder = container.path;
+      const epicMeta = parseTypedFrontmatter(safeReadText(join(epicFolder, `${container.filePrefix}.md`)));
+      const explicitId = epicMeta.id !== undefined && epicMeta.id !== null && String(epicMeta.id).trim() !== "";
+      scanEpicNode(
+        {
+          num: explicitId ? epicMeta.id : container.id,
+          explicitId,
+          slug: container.id,
+          title: epicMeta.title || container.id.replace(/^epic-/, "").replace(/-/g, " "),
+          covers: Array.isArray(epicMeta.covers) ? epicMeta.covers : [],
+          after: Array.isArray(epicMeta.after) ? epicMeta.after : [],
+          refined: epicMeta.refined !== false
+        },
+        epicFolder,
+        null,
+        { containerType: "epic" }
+      );
+    }
+  }
+
+  // Scan backlog/ container if present and non-empty
+  if (backlogDir && existsSync(backlogDir)) {
+    const rawBacklogFiles = readdirSync(backlogDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".md"))
+      .map((e) => ({ dir: backlogDir, name: e.name }));
+    if (rawBacklogFiles.length > 0) {
+      const backlogCountBefore = allStories.length;
+      const backlogEpic = scanEpicNode(
+        { num: "backlog", explicitId: true, slug: "backlog", title: "Backlog", covers: [], after: [], refined: true },
+        backlogDir,
+        null,
+        { containerType: "backlog" }
+      );
+      if (allStories.length === backlogCountBefore) {
+        // Empty backlog/ (no story/spike/bug/plan files) — omit cleanly
+        epics.pop();
+      } else {
+        backlogEpic.id = "backlog";
+        backlogEpic.number = "backlog";
+      }
+    }
   }
 
   // 2. Fallback for standard BMAD v6 workspaces (sprint-status.yaml / epics.md without initiative-* folders)
@@ -2316,6 +2810,9 @@ export function scanBmadWorkspace(workspaceRoot) {
     }
   }
 
+  // Resolve cross-epic and intra-epic dependencies (`after` / `blocks` / `waitingOn` / `isBlocked`)
+  resolveDependencyGraph(epics, allStories);
+
   // Categorize key artifacts across the 4 BMAD phases & build master last-modified artifact list
   const phaseArtifacts = {
     "1-analysis": [],
@@ -2473,6 +2970,11 @@ export function scanBmadWorkspace(workspaceRoot) {
   const totalStories = allStories.length;
   const declaredDoneStories = allStories.filter((s) => s.declaredStatus === "done").length;
   const smartDoneStories = allStories.filter((s) => s.smartStatus === "done").length;
+  const builtStories = allStories.filter((s) => s.smartStatus === "built").length;
+  const blockedStories = allStories.filter((s) => s.isBlocked || s.smartStatus === "blocked").length;
+  const unrefinedEpics = epics.filter((e) => e.refined === false).length;
+  const hitlStories = allStories.filter((s) => s.hitl === true).length;
+  const openReviewFindingsCount = allStories.reduce((sum, s) => sum + (s.reviewFindings?.openCount || 0), 0);
   const reviewStories = allStories.filter((s) => s.smartStatus === "review").length;
   const inProgressStories = allStories.filter((s) => s.smartStatus === "in-progress").length;
   const backlogStories = allStories.filter((s) => s.smartStatus === "backlog" || s.smartStatus === "ready").length;
@@ -2517,15 +3019,31 @@ export function scanBmadWorkspace(workspaceRoot) {
           : "No epics or sprint tracker found yet — run /bmad-architecture and /bmad-create-epics-and-stories.";
     } else if (p.id === "4-implementation") {
       progressPct = totalStories > 0 ? smartOverallPct : 0;
-      status = totalStories === 0 ? "pending" : smartOverallPct >= 95 && reviewStories === 0 ? "done" : "in-progress";
+      status =
+        totalStories === 0
+          ? "pending"
+          : smartOverallPct >= 95 && reviewStories === 0 && builtStories === 0 && blockedStories === 0
+            ? "done"
+            : "in-progress";
       summary =
         totalStories > 0
           ? `${smartDoneStories}/${totalStories} stories verified (${reconciledStoriesCount} AI-reconciled from plans, reports & retrospectives).`
           : "Awaiting epic/story breakdown before starting Phase 4 implementation.";
     }
 
+    if (isV7) {
+      summary = sanitizeV7Text(moduleCatalog, summary);
+    }
+
     return {
       ...p,
+      ...(isV7
+        ? {
+            keySkills: [
+              ...new Set(p.keySkills.map((k) => mapToInstalledSkill(moduleCatalog, k)).filter(Boolean))
+            ]
+          }
+        : {}),
       progressPct,
       status,
       summary,
@@ -2534,9 +3052,12 @@ export function scanBmadWorkspace(workspaceRoot) {
     };
   });
 
+  const unrefinedSlugSet = new Set(epics.filter((e) => e.refined === false).map((e) => e.slug));
   const pendingOrReviewStory =
-    allStories.find((s) => s.smartStatus === "review" || s.smartStatus === "in-progress") ||
-    allStories.find((s) => s.smartStatus !== "done") ||
+    allStories.find((s) => !s.isBlocked && (s.smartStatus === "review" || s.smartStatus === "in-progress")) ||
+    allStories.find((s) => !s.isBlocked && s.smartStatus !== "done" && s.smartStatus !== "built" && s.smartStatus !== "dropped" && !unrefinedSlugSet.has(s.epicSlug)) ||
+    allStories.find((s) => s.smartStatus === "built") ||
+    allStories.find((s) => s.smartStatus !== "done" && s.smartStatus !== "dropped") ||
     allStories[allStories.length - 1];
 
   const epicMissingRetro = epics.find((e) => e.smartStatus === "done" && !e.hasRetrospective);
@@ -2611,7 +3132,76 @@ export function scanBmadWorkspace(workspaceRoot) {
     });
   }
 
+  if (isV7 && moduleCatalog.installedSkills.length === 0) {
+    smartInsights.push({
+      type: "install-hint",
+      severity: "warning",
+      title: "No BMAD skills installed",
+      detail: "A BMAD v7 workspace was detected but no installed skill was found under .zcode/skills or .agents/skills. Install the BMAD method module, then rescan."
+    });
+  }
+
+  const diagnostics = v7Config
+    ? detectWorkspaceDiagnostics(rootsInfo, { catalog: moduleCatalog, resolved: v7Config, homeDir })
+    : { workspaceMode: "v6-legacy", staleScripts: [], unansweredQuestions: [], v6Leftovers: [], migrationCandidate: false };
+  const draftDocs = v7Config
+    ? detectDraftDocs(
+        activeInitiative
+          ? outputFiles.filter((f) => {
+              const relOut = relative(bmadOutputDir, f.fullPath).replace(/\\/g, "/");
+              return relOut === activeInitiative || relOut.startsWith(`${activeInitiative}/`);
+            })
+          : outputFiles
+      )
+    : [];
+  if (diagnostics.staleScripts.length || diagnostics.unansweredQuestions.length) {
+    smartInsights.push({
+      type: "setup-notice",
+      severity: "warning",
+      title: "BMAD setup needs a refresh",
+      detail: [
+        diagnostics.staleScripts.length ? `Out-of-date _bmad/scripts: ${diagnostics.staleScripts.join(", ")}.` : "",
+        diagnostics.unansweredQuestions.length ? `Unanswered setup questions: ${diagnostics.unansweredQuestions.map((q) => `${q.module}.${q.key}`).join(", ")}.` : "",
+        "Run the installed bmad setup skill to refresh."
+      ].filter(Boolean).join(" ")
+    });
+  }
+  if (builtStories > 0) {
+    smartInsights.push({
+      type: "built-signoff",
+      severity: "info",
+      title: `${builtStories} Built Story(ies) Awaiting Sign-Off`,
+      detail: `${builtStories} built story(ies) have completed implementation and await human walkthrough or code review before counting as done.`
+    });
+  }
+  if (unrefinedEpics > 0) {
+    smartInsights.push({
+      type: "epic-gate",
+      severity: "warning",
+      title: `${unrefinedEpics} Unrefined Epic(s) Need Inception`,
+      detail: `${unrefinedEpics} epic(s) have refined: false and must pass Epic Inception before coding.`
+    });
+  }
+  if (blockedStories > 0) {
+    smartInsights.push({
+      type: "blockers",
+      severity: "warning",
+      title: `${blockedStories} Blocked Story(ies) Waiting on Dependencies`,
+      detail: `${blockedStories} story(ies) are blocked by after dependencies, epic gates, or explicit blockers.`
+    });
+  }
+  if (diagnostics.migrationCandidate) {
+    smartInsights.push({
+      type: "migration-notice",
+      severity: "warning",
+      title: "BMAD v6 leftovers found in a v7 workspace",
+      detail: `Legacy v6 files remain (${diagnostics.v6Leftovers.join(", ")}). Run the installed bmad migration to clean them up.`
+    });
+  }
+
   const recommendations = buildRecommendations({
+    draftDocs,
+    catalog: moduleCatalog,
     projectName,
     techStack,
     persisted,
@@ -2625,7 +3215,22 @@ export function scanBmadWorkspace(workspaceRoot) {
     failingReports
   });
 
-  const skillsWithPrompts = BMAD_SKILLS_CATALOG.map((s) => ({
+  const v7Skills = moduleCatalog.skills.map((s) => {
+    const when = sanitizeV7Text(moduleCatalog, s.when);
+    return {
+      skill: s.skill,
+      displayName: s.skill.replace(/^bmad-/, "").replace(/-/g, " "),
+      code: s.skill,
+      module: s.module,
+      phase: s.phase,
+      precededBy: [],
+      followedBy: s.after.filter((n) => moduleCatalog.installedSkills.includes(n)),
+      description: when,
+      contextualCommand: `/${s.skill} "Use for ${projectName}: ${when || s.skill}"`,
+      recommendedModel: recommendModelForBmadSkill(s.skill, availableModels)
+    };
+  });
+  const skillsWithPrompts = isV7 ? v7Skills : BMAD_SKILLS_CATALOG.map((s) => ({
     skill: s.skill,
     displayName: s.displayName,
     code: s.code,
@@ -2638,7 +3243,10 @@ export function scanBmadWorkspace(workspaceRoot) {
     recommendedModel: recommendModelForBmadSkill(s.skill, availableModels, s.modelProfile)
   }));
 
-  const agentsWithModels = BMAD_AGENTS_CATALOG.map((a) => ({
+  const agentsWithModels = (isV7
+    ? BMAD_AGENTS_CATALOG.filter((a) => moduleCatalog.installedSkills.includes(a.skill))
+    : BMAD_AGENTS_CATALOG
+  ).map((a) => ({
     ...a,
     recommendedModel: recommendModelForBmadSkill(a.skill, availableModels, a.modelProfile)
   }));
@@ -2661,6 +3269,11 @@ export function scanBmadWorkspace(workspaceRoot) {
       totalStories,
       declaredDoneStories,
       smartDoneStories,
+      builtStories,
+      blockedStories,
+      unrefinedEpics,
+      hitlStories,
+      openReviewFindingsCount,
       reviewStories,
       inProgressStories,
       backlogStories,
@@ -2676,9 +3289,12 @@ export function scanBmadWorkspace(workspaceRoot) {
       lastTurnAnalyzedAt: persisted.lastTurnAnalyzedAt || null,
       recentTouchedFiles: persisted.recentTouchedFiles || [],
       lastLaunchedSession: persisted.lastLaunchedSession || null,
-      aiSummaryHeadline:
-        activeAdvisorOverride?.headline ||
-        buildTurnHeadline(persisted.lastUserPrompt, persisted.lastAssistantMessage, projectName, smartOverallPct, totalStories),
+      aiSummaryHeadline: (() => {
+        const headline =
+          activeAdvisorOverride?.headline ||
+          buildTurnHeadline(persisted.lastUserPrompt, persisted.lastAssistantMessage, projectName, smartOverallPct, totalStories);
+        return isV7 ? sanitizeV7Text(moduleCatalog, headline) : headline;
+      })(),
       currentFocus: buildCurrentFocus(persisted, activeAdvisorOverride)
     },
     recommendations,
@@ -2688,7 +3304,31 @@ export function scanBmadWorkspace(workspaceRoot) {
     initiatives,
     epics,
     skillsCatalog: skillsWithPrompts,
-    agentsCatalog: agentsWithModels
+    agentsCatalog: agentsWithModels,
+    moduleCatalog,
+    v7Context: {
+      workspaceMode: diagnostics.workspaceMode,
+      effectiveRoot: rootsInfo.effectiveRoot,
+      bmadRoots: rootsInfo.bmadRoots,
+      workspaceLink: rootsInfo.workspaceLink,
+      configUserReadOnly: rootsInfo.configUserReadOnly,
+      activeInitiative,
+      requestedInitiative: v7Config?.requestedInitiative || "",
+      availableInitiatives: v7Config?.availableInitiatives || [],
+      outputFolder: v7Config?.outputFolder || "",
+      standalone: v7Config?.standalone || false,
+      testArtifacts: v7Config?.testArtifacts || "",
+      rulesCount: v7Config?.rulesCount || 0,
+      userConfigFallback: v7Config?.userConfigFallback || false,
+      configProblems: v7Config?.problems || [],
+      draftDocs,
+      staleScripts: diagnostics.staleScripts,
+      unansweredQuestions: diagnostics.unansweredQuestions,
+      v6Leftovers: diagnostics.v6Leftovers,
+      migrationCandidate: diagnostics.migrationCandidate,
+      uvAvailable: probeUvAvailabilitySyncHint(),
+      scanDurationMs: Math.round((performance.now() - scanStart) * 100) / 100
+    }
   };
 }
 
@@ -2705,13 +3345,25 @@ export function buildSessionStartContext(scan) {
     .map((r) => `- \`${r.fullCommand}\` [Recommended Model: \`${r.recommendedModel?.modelId}\` — ${r.recommendedModel?.tier}] (${r.title})`)
     .join("\n");
 
+  const isV7 = Boolean(scan?.moduleCatalog?.isV7);
+  const exampleCmd = isV7
+    ? resolveInstalledCommand(scan.moduleCatalog, "bmad-code-review", "bmad-build", "bmad", ...(scan.moduleCatalog.installedSkills || []))
+    : "/bmad-code-review";
+  const examplePrompt =
+    exampleCmd === "/bmad-code-review"
+      ? "Review the recent changes in ..."
+      : "Complete and verify the next step in ...";
+  const exampleGuidance = exampleCmd
+    ? `(e.g., \`${exampleCmd} "${examplePrompt}"\`, never a bare \`${exampleCmd}\`)`
+    : `(install BMAD skills first, then provide \`/<installed-skill> "<contextual prompt>"\` — never a bare skill name)`;
+
   return [
     `[BMAD Companion Active for ${scan.projectName} (${scan.techStack})]`,
     `Smart Progress: ${scan.metrics.smartDoneStories}/${scan.metrics.totalStories} stories complete (${scan.metrics.smartOverallPct}% smart vs ${scan.metrics.declaredOverallPct}% static tracker; ${scan.metrics.reconciledStoriesCount} stories AI-reconciled across ${scan.metrics.totalEpics} epics).`,
     `Active Providers & Models: ${scan.availableModels.length} enabled models across ${(scan.providerState?.activeProviders || []).map((p) => `${p.providerName} (${p.modelCount})`).join(", ") || "host defaults"}.`,
     `Recommended Next BMAD Prompts & Models:\n${topRecs}`,
     `Companion Guidance:`,
-    `1. Whenever advising the user on BMAD-METHOD or after completing a meaningful task, always provide concrete contextual prompts (e.g., \`/bmad-ux "Enhance the UI/UX of ..."\`, never a bare \`/bmad-ux\`) along with a dynamically chosen model from \`ListModels\` (respecting active provider state & subscription), and call \`bmad_update_advisor\` (passing \`hostModels\` when \`ListModels\` is inspected) or \`bmad_open_companion\` when updating the right-side BMAD Companion panel.`
+    `1. Whenever advising the user on BMAD-METHOD or after completing a meaningful task, always provide concrete contextual prompts ${exampleGuidance} along with a dynamically chosen model from \`ListModels\` (respecting active provider state & subscription), and call \`bmad_update_advisor\` (passing \`hostModels\` when \`ListModels\` is inspected) or \`bmad_open_companion\` when updating the right-side BMAD Companion panel.`
   ].join("\n");
 }
 
@@ -2852,16 +3504,7 @@ function buildTurnHeadline(lastUserPrompt, lastAssistantMessage, projectName, sm
 // phase codes, tracker filenames, or epic-slug#num override keys.
 // ---------------------------------------------------------------------------
 
-const BMAD_JARGON_PATTERN = [
-  "\\/bmad-[a-z0-9-]+", // slash commands
-  "\\$bmad(?:-[a-z0-9-]+)?\\b", // $bmad skill mentions
-  "\\bbmad(?:-[a-z0-9-]+)?\\b", // bare BMAD / bmad-* tokens
-  "\\b[1-4]-(?:analysis|planning|solutioning|implementation)\\b", // phase codes
-  "\\bsprint-status\\.ya?ml\\b", // tracker filenames
-  "\\btickets\\.toml\\b",
-  "\\bskills-lock\\.json\\b",
-  "\\b[a-z0-9-]+#[a-z0-9.]+\\b" // epic-slug#num override keys
-].join("|");
+export const BMAD_JARGON_PATTERN = String.raw`\/bmad-[a-z0-9-]+(?![\/\w-]|\.\w)|\$bmad(?:-[a-z0-9-]+)?\b|(?<![\w\-./\\])(?!bmad-companion\b)bmad(?:-[a-z0-9-]+)?\b|(?<![\w\-./\\])[1-4]-(?:analysis|planning|solutioning|implementation)\b|\bsprint-status\.ya?ml\b|\btickets\.toml\b|\bskills-lock\.json\b|\b[a-z0-9-]+#[a-z0-9.]+\b`;
 const BMAD_JARGON_STRIP_RE = new RegExp(BMAD_JARGON_PATTERN, "gi");
 const BMAD_JARGON_TEST_RE = new RegExp(BMAD_JARGON_PATTERN, "i");
 
@@ -3159,6 +3802,8 @@ function buildCurrentFocus(persisted, activeAdvisorOverride) {
 }
 
 function buildRecommendations({
+  draftDocs = [],
+  catalog,
   projectName,
   techStack,
   persisted,
@@ -3175,6 +3820,17 @@ function buildRecommendations({
   const seenSkills = new Set();
 
   function addRec(rec, { supersededAfterMs = 0 } = {}) {
+    if (catalog?.isV7) {
+      const mapped = mapToInstalledSkill(catalog, rec.skill);
+      if (!mapped) return;
+      rec = {
+        ...rec,
+        skill: `/${mapped}`,
+        fullCommand: sanitizeV7Text(catalog, rec.fullCommand),
+        title: sanitizeV7Text(catalog, rec.title),
+        rationale: sanitizeV7Text(catalog, rec.rationale)
+      };
+    }
     if (seenSkills.has(rec.skill + "::" + rec.fullCommand)) return;
     if (isRecommendationInLedger(rec, persisted?.completedRecommendations, Date.now(), supersededAfterMs)) return;
     seenSkills.add(rec.skill + "::" + rec.fullCommand);
@@ -3302,7 +3958,9 @@ function buildRecommendations({
   }
 
   // 3. Analyze the latest prompt & assistant response semantics
-  const turnText = `${persisted.lastUserPrompt || ""} ${persisted.lastAssistantMessage || ""} ${(persisted.recentTouchedFiles || []).join(" ")}`.toLowerCase();
+  // Upstream skill installs (.agents/skills, .zcode/skills, skills-lock.json) never trigger recommendations.
+  const touchedFiles = (persisted.recentTouchedFiles || []).filter((p) => !isUpstreamSkillInstallPath(p));
+  const turnText = `${persisted.lastUserPrompt || ""} ${persisted.lastAssistantMessage || ""} ${touchedFiles.join(" ")}`.toLowerCase();
 
   if (/ux|ui|xaml|css|html|design|theme|fluent|layout|view|vue|contrast/i.test(turnText)) {
     addRec({
@@ -3316,10 +3974,10 @@ function buildRecommendations({
     });
   }
 
-  if (/build|implement|feature|story|code|edit|write|fix|refactor/i.test(turnText) || (persisted.recentTouchedFiles || []).length > 0) {
+  if (/build|implement|feature|story|code|edit|write|fix|refactor/i.test(turnText) || touchedFiles.length > 0) {
     const touchedLabel =
-      (persisted.recentTouchedFiles || []).length > 0
-        ? `changes in ${(persisted.recentTouchedFiles || []).slice(0, 3).map((p) => basename(p)).join(", ")}`
+      touchedFiles.length > 0
+        ? `changes in ${touchedFiles.slice(0, 3).map((p) => basename(p)).join(", ")}`
         : `recent implementation in ${projectName} (${templateContext.activeFocus})`;
     addRec({
       skill: "/bmad-code-review",
@@ -3332,17 +3990,94 @@ function buildRecommendations({
     });
   }
 
-  // 4. Open / Review stories
-  const openStories = allStories.filter((s) => s.smartStatus !== "done");
-  for (const st of openStories.slice(0, 2)) {
+  // 4. Built stories awaiting sign-off, unrefined epic gates, and open unblocked stories
+  const builtPendingStories = allStories.filter((s) => s.smartStatus === "built");
+  for (const st of builtPendingStories.slice(0, 2)) {
+    const hasOpenReview = (st.reviewFindings?.openCount || 0) > 0;
+    const signOffCmd = catalog?.isV7
+      ? (hasOpenReview
+          ? resolveInstalledCommand(catalog, "bmad-code-review", "bmad-walkthrough", "bmad")
+          : resolveInstalledCommand(catalog, "bmad-walkthrough", "bmad-code-review", "bmad"))
+      : (hasOpenReview ? "/bmad-code-review" : "/bmad-walkthrough");
+    if (signOffCmd) {
+      const findingNote = hasOpenReview
+        ? ` (${st.reviewFindings.openCount} open Code Review finding(s): ${st.reviewFindings.decisionCount} decision, ${st.reviewFindings.patchCount} patch)`
+        : "";
+      const hitlNote = st.hitl ? " [HITL Gate]" : "";
+      addRec({
+        skill: signOffCmd,
+        fullCommand:
+          signOffCmd === "/bmad-code-review"
+            ? `/bmad-code-review "Review built story ${st.id} (${st.title})${findingNote} and verify sign-off before marking done"`
+            : `/bmad-walkthrough "Walk through built story ${st.id} (${st.title}) and confirm sign-off before marking done"`,
+        title: hasOpenReview
+          ? `Review Built Story Findings: ${st.id} — ${st.title}`
+          : `Sign Off Built Story: ${st.id} — ${st.title}`,
+        rationale: `Story ${st.id} in '${st.epicTitle}' is marked 'built' and awaiting human sign-off before counting as done.${findingNote}${hitlNote}`,
+        phase: "4-implementation",
+        priority: "high",
+        badge: st.hitl ? "HITL Gate · Awaiting Sign-Off" : "Awaiting Sign-Off"
+      });
+    }
+  }
+
+  const unrefinedEpicList = epics.filter((e) => e.refined === false && e.smartStatus !== "done");
+  const unrefinedSlugs = new Set(unrefinedEpicList.map((e) => e.slug));
+  for (const ep of unrefinedEpicList.slice(0, 2)) {
+    const inceptionCmd = catalog?.isV7
+      ? resolveInstalledCommand(catalog, "bmad-agent-po", "bmad-facilitate", "bmad")
+      : "/bmad-agent-po";
+    if (inceptionCmd) {
+      addRec({
+        skill: inceptionCmd,
+        fullCommand: `${inceptionCmd} "Run Epic Inception to refine ${ep.title} (${ep.slug}) into ready stories before coding"`,
+        title: `Refine Unrefined Epic (Epic Inception): ${ep.title}`,
+        rationale: `Epic '${ep.title}' has refined: false. Run Epic Inception before building provisional entries.`,
+        phase: "3-solutioning",
+        priority: "high",
+        badge: "Epic Gate"
+      });
+    }
+  }
+
+  const openStories = allStories
+    .filter(
+      (s) =>
+        s.smartStatus !== "done" &&
+        s.smartStatus !== "built" &&
+        s.smartStatus !== "dropped" &&
+        !unrefinedSlugs.has(s.epicSlug)
+    )
+    .sort((a, b) => Number(Boolean(a.isBlocked)) - Number(Boolean(b.isBlocked)));
+  const unblockedOpen = openStories.filter((s) => !s.isBlocked);
+  const candidateOpen = unblockedOpen.length > 0 ? unblockedOpen : openStories;
+  for (const st of candidateOpen.slice(0, 2)) {
+    const reviewNote =
+      (st.reviewFindings?.openCount || 0) > 0
+        ? ` Open Code Review findings: ${st.reviewFindings.openCount} (${st.reviewFindings.decisionCount} decision, ${st.reviewFindings.patchCount} patch).`
+        : "";
+    const blockerNote =
+      st.isBlocked && st.waitingOn?.length
+        ? ` Blocked waiting on: ${st.waitingOn.join(", ")}.`
+        : st.isBlocked && st.blockedReason
+          ? ` Blocked: ${st.blockedReason}.`
+          : "";
+    const hitlNote = st.hitl ? " Flagged HITL Gate." : "";
+    const badge = st.isBlocked
+      ? "Blocked"
+      : st.hitl
+        ? "HITL Gate"
+        : st.smartStatus === "review"
+          ? "Smart Alert"
+          : "Next Story";
     addRec({
       skill: "/bmad-build",
       fullCommand: `/bmad-build "Complete and verify ${st.id} (${st.title}): ${st.description || st.verify || "ensure all acceptance criteria and automated tests pass at 100%"}"`,
-      title: `${st.smartStatus === "review" ? "Resolve Review Item" : "Build Next Story"}: ${st.id} — ${st.title}`,
-      rationale: st.smartEvidence || `Story ${st.id} in '${st.epicTitle}' is currently marked '${st.smartStatus}'.`,
+      title: `${st.smartStatus === "review" ? "Resolve Review Item" : st.isBlocked ? "Blocked Story" : "Build Next Story"}: ${st.id} — ${st.title}`,
+      rationale: `${st.smartEvidence || `Story ${st.id} in '${st.epicTitle}' is currently marked '${st.smartStatus}'.`}${reviewNote}${blockerNote}${hitlNote}`,
       phase: "4-implementation",
-      priority: st.smartStatus === "review" ? "high" : "medium",
-      badge: st.smartStatus === "review" ? "Smart Alert" : "Next Story"
+      priority: st.isBlocked ? "low" : st.smartStatus === "review" || st.hitl ? "high" : "medium",
+      badge
     });
   }
 
@@ -3367,6 +4102,22 @@ function buildRecommendations({
     priority: "medium",
     badge: "Tracker Sync"
   });
+
+  if (draftDocs.length > 0 && catalog?.isV7) {
+    const d = draftDocs[0];
+    const draftCmd = resolveInstalledCommand(catalog, "bmad-facilitate", "bmad-agent-po", "bmad");
+    if (draftCmd) {
+      addRec({
+        skill: draftCmd,
+        fullCommand: `${draftCmd} "Continue the draft ${d.title} (${d.relPath}) and resolve its ${d.openSectionCount} open section(s)"`,
+        title: `Continue Draft: ${d.title}`,
+        rationale: `${d.relPath} is still status: draft with ${d.openSectionCount} open section(s).`,
+        phase: "2-planning",
+        priority: "high",
+        badge: "Draft Continuation"
+      });
+    }
+  }
 
   // 7. Retrospective or Walkthrough
   const epicWithoutRetro = epics.find((e) => e.smartStatus === "done" && !e.hasRetrospective);
@@ -3410,8 +4161,25 @@ export function resolveWorkspaceArtifactPath(workspaceRoot, relPath) {
     throw new Error("Artifact path must stay within the workspace root.");
   }
 
-  const full = resolve(rootResolved, slashNormalized);
-  const normalizedRel = relative(rootResolved, full).replace(/\\/g, "/");
+  const authorizedRoots = resolveAuthorizedRoots(rootResolved);
+  let full = resolve(rootResolved, slashNormalized);
+  let authRoot = authorizedRoots.find((r) => {
+    const rel = relative(r, full);
+    return rel && rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+  });
+  if (!existsSync(full) && !isAbsolute(slashNormalized) && !/^[a-zA-Z]:/.test(slashNormalized)) {
+    for (const candidateRoot of authorizedRoots) {
+      const candidateFull = resolve(candidateRoot, slashNormalized);
+      const rel = relative(candidateRoot, candidateFull);
+      if (rel && rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel) && existsSync(candidateFull)) {
+        full = candidateFull;
+        authRoot = candidateRoot;
+        break;
+      }
+    }
+  }
+  const baseRoot = authRoot || rootResolved;
+  const normalizedRel = relative(baseRoot, full).replace(/\\/g, "/");
   if (
     !normalizedRel ||
     normalizedRel === ".." ||
@@ -3429,7 +4197,7 @@ export function resolveWorkspaceArtifactPath(workspaceRoot, relPath) {
     throw new Error(`Artifact path must refer to a file: ${normalizedRel}`);
   }
 
-  const rootReal = realpathSync(rootResolved);
+  const rootReal = realpathSync(baseRoot);
   const fullReal = realpathSync(full);
   const realRel = relative(rootReal, fullReal).replace(/\\/g, "/");
   if (!realRel || realRel === ".." || realRel.startsWith("../") || isAbsolute(realRel)) {
@@ -3439,22 +4207,23 @@ export function resolveWorkspaceArtifactPath(workspaceRoot, relPath) {
   return {
     relPath: normalizedRel,
     fullPath: full,
+    root: baseRoot,
     stat: st
   };
 }
 
 export function inspectWorkspaceArtifact(workspaceRoot, relPath) {
-  const { relPath: cleanRel, fullPath: full, stat: st } = resolveWorkspaceArtifactPath(workspaceRoot, relPath);
+  const { relPath: cleanRel, fullPath: full, root: gitRoot, stat: st } = resolveWorkspaceArtifactPath(workspaceRoot, relPath);
   const text = safeReadText(full, SCAN_LIMITS.heuristicReadBytes);
   const meta = parseFrontmatter(text);
 
   // Compute Git Diff: 1) Working tree / staged diff vs HEAD, 2) Most recent commit diff, 3) Synthetic new-file diff
   let diffSource = "Working tree diff vs HEAD";
-  let diff = runGitCapture(workspaceRoot, ["diff", "--relative", "HEAD", "--", cleanRel], GIT_CAPTURE_TIMEOUT_MS).trim();
+  let diff = runGitCapture(gitRoot, ["diff", "--relative", "HEAD", "--", cleanRel], GIT_CAPTURE_TIMEOUT_MS).trim();
 
   if (!diff) {
     diff = runGitCapture(
-      workspaceRoot,
+      gitRoot,
       [
         "log",
         "--relative",
@@ -3744,8 +4513,72 @@ export function reconcileWorkspaceTrackers(workspaceRoot, options = {}) {
     }
   }
 
-  // 2. Reconcile BMAD v7 TOML files (tickets.toml)
+  // 2. Reconcile BMAD v7 trackers:
+  //    - In real v7 trees (`v7-configured` / `v7-stale`, AD-24), tickets.toml is owned by tickets.py
+  //      (never inject `status =` into [[entry]]), so reconcile `plan-*.md` frontmatter with `.bak` safety.
+  //    - In non-v7 legacy `tickets.toml` fixtures (C5), preserve the exact legacy tickets.toml reconciler.
+  const v7Mode = initialScan.v7Context?.workspaceMode || "";
+  const isV7Tree = v7Mode === "v7-configured" || v7Mode === "v7-stale";
+  const builtStories = [];
+  for (const epic of initialScan.epics) {
+    for (const story of epic.stories) {
+      if (story.smartStatus === "built") {
+        builtStories.push(story.overrideKey || story.key);
+      }
+    }
+  }
+
   if (target === "all" || target === "v7-tickets") {
+    if (isV7Tree) {
+      const authorizedRoots = resolveAuthorizedRoots(workspaceRoot, initialScan.v7Context?.outputFolder || "");
+      for (const epic of initialScan.epics) {
+        if (epic.initiativeId === "bmad-v6-sprint") continue;
+        for (const story of epic.stories) {
+          if (story.smartStatus === "built" && story.declaredStatus === "built") continue;
+          if (!story.planPath || story.smartStatus === story.declaredStatus) continue;
+          const planBaseRoot = existsSync(resolve(workspaceRoot, story.planPath))
+            ? workspaceRoot
+            : authorizedRoots.find((r) => existsSync(resolve(r, story.planPath))) || workspaceRoot;
+          const planFullPath = resolve(planBaseRoot, story.planPath);
+          let realConfined = false;
+          try {
+            const planReal = realpathSync(planFullPath);
+            realConfined = authorizedRoots.some((r) => {
+              try {
+                return isSubPath(realpathSync(r), planReal);
+              } catch {
+                return isSubPath(r, planReal);
+              }
+            });
+          } catch {}
+          const confined =
+            (isConfinedTrackerFile(planFullPath) ||
+              authorizedRoots.some((r) => isSubPath(r, planFullPath))) &&
+            realConfined;
+          if (!confined || !existsSync(planFullPath)) continue;
+          if (/(?:^plan-.*|-plan)\.md$/i.test(basename(planFullPath)) === false && !story.planPath.endsWith(".md")) {
+            continue;
+          }
+          try {
+            const res = reconcileV7PlanFrontmatter(planFullPath, story.smartStatus, { dryRun, makeBackup });
+            if (res.modified) {
+              const relPlan = relative(planBaseRoot, planFullPath).replace(/\\/g, "/");
+              updatedFiles.add(relPlan);
+              changes.push({
+                file: relPlan,
+                type: "v7-plan",
+                key: story.overrideKey || story.key,
+                oldStatus: res.oldStatus,
+                newStatus: res.newStatus,
+                reason: story.smartReason || story.smartEvidence || "V7 plan frontmatter reconciled with verified status"
+              });
+            }
+          } catch (err) {
+            throw new Error(`Failed to reconcile v7 plan '${story.planPath}': ${errorMessage(err)}`);
+          }
+        }
+      }
+    } else {
     const ticketsFiles = candidateFiles.filter((cf) => cf.name === "tickets.toml");
 
     for (const tf of ticketsFiles) {
@@ -3899,6 +4732,7 @@ export function reconcileWorkspaceTrackers(workspaceRoot, options = {}) {
         }
       }
     }
+    }
   }
 
   // 3. Record reconciliation audit log in .zcode/bmad-companion/reconciliation-log.json
@@ -3972,6 +4806,8 @@ export function reconcileWorkspaceTrackers(workspaceRoot, options = {}) {
     changesCount: changes.length,
     updatedFiles: Array.from(updatedFiles),
     changes,
+    builtStories,
+    skippedBuiltCount: builtStories.length,
     before: {
       declaredOverallPct: initialScan.metrics.declaredOverallPct,
       smartOverallPct: initialScan.metrics.smartOverallPct,
@@ -3986,6 +4822,12 @@ export function reconcileWorkspaceTrackers(workspaceRoot, options = {}) {
     },
     newScan: postScan
   };
+}
+
+export async function reconcileWorkspaceTrackersLocked(workspaceRoot, options = {}) {
+  const roots = resolveBmadRoots(workspaceRoot);
+  const lockRoot = roots.effectiveRoot || resolve(workspaceRoot);
+  return withWorkspaceMutationLock(lockRoot, () => reconcileWorkspaceTrackers(workspaceRoot, options));
 }
 
 // ============================================================================
@@ -4019,7 +4861,7 @@ const VALID_REVIEW_MODES = ["none", "quick", "thorough"];
 const VALID_EXECUTION_MODES = ["dynamic-workflow", "separate-sessions"];
 const VALID_TASK_PHASES = ["plan", "build"];
 const VALID_TASK_STATUSES = ["queued", "running", "done", "failed", "skipped"];
-const VALID_STORY_STATUSES = ["done", "review", "in-progress", "backlog"];
+const VALID_STORY_STATUSES = ["done", "built", "review", "in-progress", "backlog", "blocked", "dropped"];
 
 const DEFAULT_REVIEW_MODE = "none";
 const DEFAULT_EXECUTION_MODE = "dynamic-workflow";
@@ -4099,7 +4941,7 @@ function resolveDefaultModelId(availableModels = []) {
 function resolveQueueSplitModels(rawQueue, availableModels = []) {
   const defaultModelId = resolveDefaultModelId(availableModels);
   const recommendedPlanner =
-    recommendModelForBmadSkill("bmad-architecture", availableModels, "deep-reasoning")?.modelId || defaultModelId;
+    recommendModelForBmadSkill("bmad-agent-architect", availableModels, "deep-reasoning")?.modelId || defaultModelId;
   const recommendedBuilder =
     recommendModelForBmadSkill("/bmad-build-auto", availableModels, "agentic-coding")?.modelId || defaultModelId;
   const rawPlanner = typeof rawQueue?.plannerModel === "string" ? rawQueue.plannerModel.trim() : "";
@@ -4319,6 +5161,12 @@ export function buildTaskQueueView(rawQueue, allStories = [], availableModels = 
       storyId: it.storyId || matchedStory?.id || null,
       overrideKey: it.overrideKey || matchedStory?.overrideKey || null,
       epicSlug: it.epicSlug || matchedStory?.epicSlug || null,
+      storyStatus: matchedStory?.smartStatus || it.storyStatus || null,
+      awaitingSignOff: Boolean(matchedStory ? matchedStory.smartStatus === "built" : it.awaitingSignOff),
+      isBlocked: Boolean(matchedStory ? matchedStory.isBlocked : it.isBlocked),
+      blockedBy: matchedStory?.waitingOn?.length ? matchedStory.waitingOn : (Array.isArray(it.blockedBy) ? it.blockedBy : []),
+      hitl: Boolean(matchedStory ? matchedStory.hitl : it.hitl),
+      reviewFindingsCount: matchedStory ? (matchedStory.reviewFindings?.openCount || 0) : (it.reviewFindingsCount || 0),
       verifyCommand: it.verifyCommand || matchedStory?.verify || "",
       sessionId: it.sessionId || null,
       startedAt: it.startedAt || null,
@@ -4360,7 +5208,7 @@ export function buildTaskQueueView(rawQueue, allStories = [], availableModels = 
     effectiveBuilderModel,
     activeTaskId: activeTask ? activeTask.id : null,
     activeTask,
-    nextQueuedTask: queuedItems[0] || null,
+    nextQueuedTask: queuedItems.find((it) => !it.isBlocked) || queuedItems[0] || null,
     workflowPath: q.workflowPath || QUEUE_WORKFLOW_REL_PATH,
     updatedAt: q.updatedAt || null,
     counts: {
@@ -4949,13 +5797,48 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
     const targetEpicSlug = String(options.epicSlug || "").trim();
     const epic = scan.epics.find((e) => e.slug === targetEpicSlug || e.id === targetEpicSlug || String(e.number) === targetEpicSlug);
     if (epic) {
+      if (epic.refined === false && !options.ignoreRefineGate) {
+        const inceptionSkill = scan.moduleCatalog?.isV7
+          ? resolveInstalledCommand(scan.moduleCatalog, "bmad-agent-po", "bmad-facilitate", "bmad") || "/bmad-agent-po"
+          : "/bmad-agent-po";
+        const inceptionPrompt = `${inceptionSkill} "Run Epic Inception to refine ${epic.title} (${epic.slug}) into ready stories before coding"`;
+        upsertQueueItem(
+          items,
+          {
+            id: `qtask-${epic.slug}-inception`,
+            title: `Epic Inception: ${epic.title}`,
+            skill: inceptionSkill,
+            prompt: inceptionPrompt,
+            model: options.plannerModel || effectiveSplitModels.effectivePlannerModel,
+            reviewMode: "none",
+            status: "queued",
+            epicSlug: epic.slug,
+            verifyCommand: ""
+          },
+          { overwriteAll: true }
+        );
+        if (status === "completed") status = "idle";
+        break;
+      }
       const epicReviewMode = normalizeReviewMode(options.reviewMode, defaultReviewMode);
-      const storiesToQueue = epic.stories.filter((s) => options.includeDone || s.smartStatus !== "done");
+      const filteredStories = epic.stories.filter((s) => {
+        if (s.smartStatus === "dropped") return false;
+        if (s.smartStatus === "done" && !options.includeDone) return false;
+        if (s.smartStatus === "built" && !options.includeBuilt && !options.includeDone) return false;
+        return true;
+      });
+      const storiesToQueue = sortStoriesByDependencies(filteredStories);
       for (const st of storiesToQueue) {
         const storyIdSlug = String(st.id).replace(/\./g, "-");
         const baseTaskId = `qtask-${epic.slug}-${storyIdSlug}`;
         const buildPrompt = `/bmad-build-auto "Implement ticket ${st.id} (${st.title}) in ${epic.slug}: ${st.verify || st.description || "satisfy all acceptance criteria and tests"}"`;
         const forceDone = Boolean(options.includeDone && st.smartStatus === "done");
+        const metaFields = {
+          hitl: Boolean(st.hitl),
+          isBlocked: Boolean(st.isBlocked),
+          blockedBy: Array.isArray(st.waitingOn) ? st.waitingOn : [],
+          reviewFindingsCount: st.reviewFindings?.openCount || 0
+        };
 
         if (splitActive) {
           const planPrompt = `/bmad-build-auto "Plan ticket ${st.id} (${st.title}) in ${epic.slug}: ${st.verify || st.description || "investigate codebase and produce a ready-for-dev plan"}"`;
@@ -4992,6 +5875,7 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
               storyId: st.id,
               overrideKey: st.overrideKey,
               epicSlug: epic.slug,
+              ...metaFields,
               verifyCommand: st.verify || "",
               ...(forceDone ? { forceQueued: true } : {})
             },
@@ -5011,6 +5895,7 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
               storyId: st.id,
               overrideKey: st.overrideKey,
               epicSlug: epic.slug,
+              ...metaFields,
               verifyCommand: st.verify || "",
               ...(forceDone ? { forceQueued: true } : {})
             },
@@ -5036,6 +5921,7 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
               storyId: st.id,
               overrideKey: st.overrideKey,
               epicSlug: epic.slug,
+              ...metaFields,
               verifyCommand: st.verify || "",
               ...(forceDone ? { forceQueued: true } : {})
             },
@@ -5227,20 +6113,30 @@ export function manageBmadTaskQueue(workspaceRoot, options = {}) {
       );
     }
     const now = new Date().toISOString();
+    const isV7Workspace =
+      scan?.v7Context?.workspaceMode === "v7-configured" || scan?.v7Context?.workspaceMode === "v7-stale";
     let completedItem = null;
     items = items.map((it) => {
       if (it.id !== targetId) return it;
       completedItem = it;
       const isPlanStep = it.taskPhase === "plan";
+      const isBuildStep = it.taskPhase === "build" || isBuildQueueCandidate(it.prompt, it.skill);
+      const defaultCompletedStatus = isPlanStep
+        ? "in-progress"
+        : isV7Workspace && isBuildStep
+          ? "built"
+          : "done";
       if (isSafeStoryOverrideKey(it.overrideKey)) {
         if (outcomeStatus === "done") {
           storyOverrides[it.overrideKey] = {
-            status: requestedStoryStatus || (isPlanStep ? "in-progress" : "done"),
+            status: requestedStoryStatus || defaultCompletedStatus,
             reason:
               options.summary ||
               (isPlanStep
                 ? `Plan ready for build via BMAD Companion Task Queue (${it.title})`
-                : `Completed via BMAD Companion Task Queue (${it.title})`),
+                : defaultCompletedStatus === "built"
+                  ? `Built via BMAD Companion Task Queue (awaiting sign-off): ${it.title}`
+                  : `Completed via BMAD Companion Task Queue (${it.title})`),
             updatedAt: now
           };
         } else {

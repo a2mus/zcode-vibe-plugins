@@ -10,6 +10,7 @@
         --bg-primary: #1b1b1e;
         --bg-secondary: #242428;
         --bg-tertiary: #2e2e33;
+        --bg-elevated: #35353b;
         --border: #3d3d44;
         --border-subtle: #2c2c31;
         --text-primary: #d6d3cd;
@@ -30,6 +31,7 @@
         --primary-gradient-end: #3a728b;
         --brand-gradient-start: #35687f;
         --brand-gradient-end: #7d6aa0;
+        --focus-hero-size: 15px;
         --overlay-title-size: 19px;
         --overlay-body-size: 16.5px;
         --overlay-command-size: 15.5px;
@@ -44,6 +46,7 @@
         --bg-primary: #fbf9f6;
         --bg-secondary: #f4f1ed;
         --bg-tertiary: #e9e5df;
+        --bg-elevated: #ffffff;
         --border: #d9d3ca;
         --border-subtle: #e6e1da;
         --text-primary: #2b2926;
@@ -81,7 +84,7 @@
         gap: 12px;
       }
 
-      /* Prototype simulator bar (outside the 420px right-side dock preview) */
+      /* Prototype simulator bar (outside the 440px right-side dock preview) */
       .sim-toolbar {
         width: 100%;
         max-width: 440px;
@@ -99,7 +102,7 @@
       .dock-frame {
         width: 100%;
         max-width: 440px;
-        height: 780px;
+        height: 820px;
         background: var(--bg-primary);
         border: 1px solid var(--border);
         border-radius: var(--radius);
@@ -144,7 +147,7 @@
       }
 
       .brand-titles { min-width: 0; }
-      .brand-title { font-weight: 700; font-size: 14px; }
+      .brand-title { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .brand-subtitle {
         font-size: 12.5px;
         color: var(--text-secondary);
@@ -209,6 +212,10 @@
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
       }
 
       .tab-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
@@ -224,7 +231,7 @@
         border-bottom: 1px solid var(--border);
       }
       .toast-banner.visible { display: block; }
-      .toast-banner.is-warning { background: var(--warning-soft); color: var(--warning); }
+      .toast-banner.is-warning { background: var(--warning-soft); color: var(--warning); border-bottom-color: var(--warning); }
       .toast-banner.is-error { background: var(--danger-soft); color: var(--danger); border-bottom-color: var(--danger); }
 
       .main-scroll {
@@ -233,12 +240,57 @@
         padding: 10px 12px 24px;
       }
 
+      .tab-collapse-bar {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        margin-bottom: 6px;
+      }
+
+      .card-collapse-btn,
+      .focus-expand-btn {
+        padding: 2px 6px;
+        font-size: 12.5px;
+        line-height: 1.2;
+        flex-shrink: 0;
+      }
+
       .section-card {
         background: var(--bg-secondary);
         border: 1px solid var(--border);
         border-radius: var(--radius);
         padding: 10px 11px;
         margin-bottom: 10px;
+      }
+
+      .focus-hero {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 12px;
+        margin-bottom: 10px;
+      }
+
+      .focus-hero-text {
+        font-size: var(--focus-hero-size);
+        line-height: 1.55;
+        color: var(--text-primary);
+        margin-bottom: 6px;
+        max-height: 190px;
+        overflow-y: auto;
+        white-space: pre-line;
+      }
+
+      .rec-card {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 10px 11px;
+        margin-bottom: 9px;
+      }
+
+      .rec-card.is-focal {
+        border-color: var(--accent);
       }
 
       .section-header {
@@ -297,11 +349,9 @@
         background: var(--accent-soft);
       }
 
-      .btn:focus-visible,
-      .model-select:focus-visible,
-      .search-input:focus-visible {
+      :focus-visible {
         outline: 2px solid var(--accent);
-        outline-offset: 1px;
+        outline-offset: 2px;
       }
 
       .btn-primary {
@@ -311,6 +361,7 @@
       }
 
       .btn-primary:hover:not(:disabled) { opacity: 0.93; background: linear-gradient(135deg, var(--primary-gradient-start), var(--primary-gradient-end)); }
+      .btn-purple { background: var(--purple-soft); border-color: var(--purple); color: var(--text-primary); }
       .btn:disabled { opacity: 0.52; cursor: not-allowed; }
 
       .pill {
@@ -338,6 +389,14 @@
         padding: 5px 8px;
         font-family: var(--font-mono);
         font-size: 12.5px;
+        outline: none;
+      }
+
+      .model-select:focus,
+      .model-select:focus-visible {
+        border-color: var(--purple);
+        box-shadow: 0 0 0 1px var(--purple);
+        outline: none;
       }
 
       .v7-notice-box {
@@ -350,6 +409,20 @@
       }
 
       .v7-notice-box.is-danger { border-left-color: var(--danger); }
+
+      .v7-tier1-output {
+        background: var(--bg-primary);
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        padding: 8px 10px;
+        margin-top: 8px;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        max-height: 160px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        color: var(--text-secondary);
+      }
 
       .filter-bar {
         display: flex;
@@ -367,6 +440,12 @@
         border-radius: 6px;
         padding: 5px 8px;
         font-size: 12.5px;
+        outline: none;
+      }
+
+      .search-input:focus-visible {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent);
       }
 
       .epic-box {
@@ -395,11 +474,18 @@
         gap: 8px;
       }
 
+      .story-row,
+      .queue-item-card {
+        padding: 9px 10px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg-secondary);
+      }
+
       .story-row {
         padding: 7px 8px;
-        border: 1px solid var(--border-subtle);
+        border-color: var(--border-subtle);
         border-radius: 6px;
-        background: var(--bg-secondary);
       }
 
       .story-head {
@@ -416,7 +502,18 @@
         color: var(--text-primary);
       }
 
-      /* AD-17 Unified In-Iframe Overlay Layer */
+      .queue-prompt-inset {
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        color: var(--text-secondary);
+        background: var(--bg-primary);
+        padding: 5px 7px;
+        border-radius: 5px;
+        border: 1px solid var(--border-subtle);
+        margin-top: 6px;
+      }
+
+      /* AD-17 Unified In-Iframe Overlay Layer (script-confirm) */
       .overlay-backdrop {
         position: absolute;
         inset: 0;
@@ -465,7 +562,7 @@
         border-radius: 6px;
         padding: 8px 10px;
         font-family: var(--font-mono);
-        font-size: var(--overlay-meta-size);
+        font-size: var(--overlay-command-size);
         color: var(--accent);
         overflow-wrap: anywhere;
         margin-bottom: 10px;
@@ -490,33 +587,40 @@
         flex-wrap: wrap;
         margin-top: 10px;
       }
+
+      .disclosure-section { margin-top: 8px; }
     </style>
   </head>
   <body>
     <div class="sim-toolbar" aria-label="Prototype Controls">
       <span class="text-caption"><b>E04 UX Prototype</b> · Palette C</span>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" class="btn" id="simThemeBtn">☀️ Toggle Light</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <select class="btn" id="simModeSelect" aria-label="Simulated Workspace Mode">
+          <option value="stale">⚠️ Stale Scripts</option>
+          <option value="healthy">✓ Healthy Worktree</option>
+          <option value="migration">📦 v6 Migration</option>
+        </select>
+        <button type="button" class="btn" id="simThemeBtn">☀️ Light</button>
         <button type="button" class="btn" id="simUvBtn">🧪 uv: ON</button>
       </div>
     </div>
 
     <div class="dock-frame">
-      <header class="top-bar">
+      <header class="top-bar" role="banner">
         <div class="brand-row">
           <div class="brand-left">
             <div class="brand-badge">BM</div>
             <div class="brand-titles">
-              <div class="brand-title">BMAD Companion v7</div>
-              <div class="brand-subtitle" id="projectSubtitle">bmad-companion · initiative-bmad-v7</div>
+              <div class="brand-title" id="projectTitle">bmad-companion · BMAD Companion v0.6.0</div>
+              <div class="brand-subtitle" id="projectSubtitle">🎯 initiative-bmad-v7 · Node ESM · 4 Epics · 1/4 Stories · main</div>
             </div>
           </div>
           <button type="button" class="btn" id="btnSync">↻ Sync</button>
         </div>
         <div class="progress-strip">
           <div class="progress-strip-top">
-            <span><b>Smart AI Progress</b></span>
-            <span class="progress-numbers" id="progressNums">1 / 4 signed off (25%)</span>
+            <span class="progress-label" id="progressHeadline">Smart AI Progress (25% vs 25% static tracker)</span>
+            <span class="progress-numbers" id="progressNums">1 / 4 (25%)</span>
           </div>
           <div class="dual-bar">
             <div class="bar-smart" id="progressBar" style="width: 25%"></div>
@@ -525,56 +629,87 @@
       </header>
 
       <nav class="tabs-nav" role="tablist" aria-label="Cockpit tabs">
-        <button type="button" class="tab-btn" data-tab="work">⚡ Work</button>
-        <button type="button" class="tab-btn" data-tab="queue">⛓️ Queue <span class="pill pill-purple">1</span></button>
-        <button type="button" class="tab-btn active" data-tab="project">📊 Project</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="work" title="You want to know what to do next, in plain words, and start it.">⚡ Work</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="queue" title="You want to see or change what is lined up to run.">⛓️ Queue <span class="pill pill-purple">1</span></button>
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="project" title="You want to see where the work stands and how it is structured.">📊 Project</button>
       </nav>
 
-      <div class="toast-banner" id="toastBanner" role="status" aria-live="polite"></div>
+      <div class="toast-banner" id="toastBanner" role="status" aria-live="polite" aria-atomic="true"></div>
 
-      <main class="main-scroll" id="mainScroll">
+      <main class="main-scroll" id="mainScroll" role="main">
         <!-- PROJECT TAB VIEW -->
-        <section id="tab-project">
-          <!-- 1. Active-Initiative Switcher + Setup / uv Banner -->
+        <section id="tab-project" role="tabpanel">
+          <div class="tab-collapse-bar">
+            <button type="button" class="btn tab-collapse-all-btn" id="btnCollapseAllProject">▸ Collapse All</button>
+          </div>
+
+          <!-- 1. Active-Initiative Switcher + Setup / Migration / Tier-1 / OQ-2 Active Rules -->
           <div class="section-card" id="v7ContextCard">
             <div class="section-header">
-              <div class="section-title">🧭 Workspace &amp; Initiative</div>
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                <button type="button" class="btn card-collapse-btn" id="btnToggleV7Context" aria-expanded="true" aria-controls="v7ContextBody" aria-label="Collapse Workspace & Initiative">▾</button>
+                <div class="section-title">🧭 Workspace &amp; Initiative</div>
+              </div>
               <span class="pill pill-warning" id="v7ModePill">⚠️ Setup Needed</span>
             </div>
 
-            <label for="v7InitiativeSelect" class="label-caps">🎯 Active Initiative</label>
-            <select id="v7InitiativeSelect" class="model-select">
-              <option value="initiative-bmad-v7" selected>initiative-bmad-v7 · 1/4 done</option>
-              <option value="initiative-bmad-companion">initiative-bmad-companion · 51/51 done</option>
-              <option value="">🌐 All containers (unscoped)</option>
-            </select>
+            <div id="v7ContextBody">
+              <label for="v7InitiativeSelect" class="label-caps">🎯 Active Initiative</label>
+              <select id="v7InitiativeSelect" class="model-select">
+                <option value="initiative-bmad-v7" selected>initiative-bmad-v7 · 1/4 done</option>
+                <option value="initiative-bmad-companion">initiative-bmad-companion · 51/51 done</option>
+                <option value="">🌐 All containers (unscoped)</option>
+              </select>
 
-            <div class="v7-notice-box" id="v7NoticeBox">
-              <div style="color: var(--text-primary); font-weight: 600;">
-                ⚠️ 2 _bmad/ scripts differ from installed v7 skills.
+              <div class="v7-notice-box" id="v7NoticeBox">
+                <div style="color: var(--text-primary); font-weight: 600;" id="v7NoticeTitle">
+                  ⚠️ 2 _bmad/ scripts differ from installed v7 skills.
+                </div>
+                <div class="text-micro" style="margin-top:2px;" id="v7NoticeDetail">
+                  Linked worktree config resolves cleanly; refresh scripts when ready.
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;" id="v7NoticeActions">
+                  <button type="button" class="btn" id="btnCheckSetup">🔍 Check Setup</button>
+                  <button type="button" class="btn" id="btnRefreshSetup">🛠️ Refresh Setup…</button>
+                </div>
               </div>
-              <div class="text-micro" style="margin-top:2px;">
-                Linked worktree config resolves cleanly; refresh scripts when ready.
-              </div>
+
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-                <button type="button" class="btn" id="btnCheckSetup">🔍 Check Setup</button>
-                <button type="button" class="btn" id="btnRefreshSetup">🛠️ Refresh Setup…</button>
+                <button type="button" class="btn" id="btnTicketStatus">📊 Ticket Status</button>
+                <button type="button" class="btn" id="btnSyncTracker">🔄 Sync Tracker…</button>
               </div>
-            </div>
 
-            <div class="text-micro" id="uvPassiveHint" style="margin-top: 6px; display: none;">
-              ℹ️ uv not detected — pure-Node scanning active; Python script actions require uv.
+              <div class="v7-tier1-output" id="v7Tier1Output" style="display:none;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <span class="label-caps" style="margin:0;" id="v7Tier1Title">Script Output</span>
+                  <button type="button" class="btn" id="btnDismissTier1" style="padding:1px 6px;">✕ Dismiss</button>
+                </div>
+                <div id="v7Tier1Content"></div>
+              </div>
+
+              <!-- OQ-2 closed: optional collapsed rules disclosure when activeRulesCount > 0 -->
+              <div class="disclosure-section">
+                <button type="button" class="btn" id="btnDisclosureActiveRules" aria-expanded="false" aria-controls="activeRulesBody">▸ 📜 Active Rules (2)</button>
+                <div id="activeRulesBody" class="v7-tier1-output" style="display:none;max-height:110px;">
+                  assets/panel.html → UI/UX &amp; ARIA guardrails<br>
+                  scripts/bmad-engine.mjs → Pure-Node scan &amp; confinement
+                </div>
+              </div>
+
+              <div class="text-micro" id="uvPassiveHint" style="margin-top: 6px; display: none;">
+                ℹ️ uv not detected — pure-Node scanning active; Python script actions require uv.
+              </div>
             </div>
           </div>
 
           <!-- 2. Reconciliation Card (sole .btn-primary on drift per RD-5) -->
-          <div class="section-card">
+          <div class="section-card" id="projectReconcileCard">
             <div class="section-header">
               <div>
                 <div class="section-title">📈 Line up your tickets with the code</div>
                 <div class="tab-purpose">You want to see where the work stands and how it is structured.</div>
               </div>
-              <span class="pill pill-accent">1 Built</span>
+              <span class="pill pill-warning" id="builtCountBadge">🔨 1 Built</span>
             </div>
             <div id="metricsBreakdown" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
               <span class="pill pill-success" id="metricDone">✓ Done: 1</span>
@@ -593,12 +728,14 @@
             <div class="section-title">📦 Epics and tickets</div>
           </div>
           <div class="filter-bar">
-            <input type="text" class="search-input" id="storyFilterSearch" placeholder="Filter epics or tickets…" />
+            <input type="text" class="search-input" id="storySearch" aria-label="Filter epics, stories, or requirement IDs" placeholder="Filter epics, stories, or requirement IDs…" />
             <select class="btn" id="storyStatusFilter" aria-label="Filter stories by status">
               <option value="all">All Statuses</option>
+              <option value="open">Open (Built / Blocked / WIP)</option>
               <option value="built">🔨 Built (Awaiting Sign-off)</option>
               <option value="blocked">⛔ Blocked</option>
               <option value="unrefined">🧭 Needs Inception</option>
+              <option value="reconciled">✨ Smart AI Reconciled</option>
               <option value="done">✓ Done</option>
             </select>
           </div>
@@ -606,33 +743,89 @@
           <div id="epicsContainer"></div>
         </section>
 
-        <!-- WORK TAB PREVIEW (plain human words, RD-3/RD-5) -->
-        <section id="tab-work" style="display:none;">
-          <div class="section-card">
-            <div class="section-title">🚀 What to do next</div>
-            <div class="tab-purpose">You want to know what to do next, in plain words, and start it.</div>
-            <div style="margin-top:8px;padding:9px;border:1px solid var(--accent);border-radius:6px;background:var(--bg-primary);">
-              <div style="font-weight:600;">Review and sign off on Story 1.2 (v7 Routing Engine)</div>
-              <div class="text-caption" style="margin:4px 0 8px;">
-                The code is built and waiting for your walkthrough check before marking complete.
-              </div>
-              <button type="button" class="btn btn-primary" id="btnWorkLaunch">🚀 Launch in New Session</button>
+        <!-- WORK TAB PREVIEW (plain human words, RD-3/RD-5/RD-8/RD-9) -->
+        <section id="tab-work" role="tabpanel" style="display:none;">
+          <div class="focus-hero">
+            <div class="section-header">
+              <div class="section-title">🎯 Current focus</div>
             </div>
+            <div class="focus-hero-text">Latest: Completed the v7 routing engine update for initiative-bmad-v7 and prepared the sign-off checks.
+Earlier: Verified the draft product plan sections and aligned the module catalog.</div>
+            <div class="text-caption">Current focus</div>
+          </div>
+
+          <div class="section-header" style="margin: 8px 2px 6px;">
+            <div>
+              <div class="section-title">🚀 What to do next</div>
+              <div class="tab-purpose">You want to know what to do next, in plain words, and start it.</div>
+            </div>
+          </div>
+
+          <div class="rec-card is-focal">
+            <div class="section-header">
+              <div style="font-weight:600;">Review and sign off on v7 Routing Engine</div>
+              <button type="button" class="btn focus-expand-btn" aria-label="Expand action window">⤢</button>
+            </div>
+            <div class="text-caption" style="margin:4px 0 8px;">
+              The code is built and waiting for your walkthrough check before marking complete.
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-primary" id="btnWorkLaunch">🚀 Launch in New Session</button>
+              <button type="button" class="btn btn-purple">➕ Add to Queue</button>
+            </div>
+          </div>
+
+          <div class="rec-card">
+            <div style="font-weight:600;">Finish the open sections in the v7 workspace guide</div>
+            <div class="text-caption" style="margin:4px 0 8px;">
+              A draft document still has open sections ready for continuation.
+            </div>
+            <button type="button" class="btn">🚀 Launch in New Session</button>
+          </div>
+
+          <div class="disclosure-section">
+            <button type="button" class="btn" aria-expanded="false">▸ 🔍 AI notes (2)</button>
+          </div>
+          <div class="disclosure-section">
+            <button type="button" class="btn" aria-expanded="false">▸ 🤖 Models and providers (4)</button>
           </div>
         </section>
 
         <!-- QUEUE TAB PREVIEW -->
-        <section id="tab-queue" style="display:none;">
+        <section id="tab-queue" role="tabpanel" style="display:none;">
           <div class="section-card">
-            <div class="section-title">⛓️ Queued tasks</div>
-            <div class="tab-purpose">You want to see or change what is lined up to run.</div>
-            <div class="story-row" style="margin-top:8px;">
-              <div class="story-head">
-                <span class="story-title">Story 1.2: v7 Routing Engine</span>
+            <div class="section-header">
+              <div>
+                <div class="section-title">⛓️ Queued tasks</div>
+                <div class="tab-purpose">You want to see or change what is lined up to run.</div>
+              </div>
+              <span class="pill pill-accent">IDLE · 0/2</span>
+            </div>
+            <label for="queueEpicDemo" class="label-caps">📦 Enqueue Epic</label>
+            <select id="queueEpicDemo" class="model-select">
+              <option>Epic 1 · v7 Skill Catalog &amp; Routing</option>
+              <option>Epic 4 · Panel v7 Cockpit (unrefined — refine first)</option>
+            </select>
+          </div>
+
+          <div class="queue-item-card" style="margin-bottom:8px;">
+            <div class="story-head">
+              <span class="story-title">Story 1.2: v7 Routing Engine</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <span class="pill pill-accent">💻 BUILD</span>
                 <span class="pill pill-warning">🔨 BUILT</span>
               </div>
-              <div class="text-micro" style="margin-top:4px;">Awaiting walkthrough / code review before marking done.</div>
             </div>
+            <div class="text-micro" style="margin-top:4px;">Awaiting walkthrough / code review before marking done.</div>
+            <div class="queue-prompt-inset">/bmad-walkthrough "Walk through Story 1.2 changes under initiative-bmad-v7 before marking done"</div>
+          </div>
+
+          <div class="queue-item-card">
+            <div class="story-head">
+              <span class="story-title">Story 4.1: Guarded BMAD script bridge</span>
+              <span class="pill pill-danger">⛔ BLOCKED</span>
+            </div>
+            <div class="text-micro" style="color:var(--danger);margin-top:4px;">Waiting on: epic-bmad-config-workspace-resolution, epic-fractal-tree-built-lifecycle</div>
           </div>
         </section>
       </main>
@@ -653,8 +846,12 @@
       "use strict";
       (function () {
         let uvAvailable = true;
+        let simMode = "stale";
         let activeInitiative = "initiative-bmad-v7";
         let story12Status = "built";
+        let lastTier1Trigger = null;
+        let lastOverlayTrigger = null;
+        let v7ContextCollapsed = false;
 
         const epicsData = [
           {
@@ -663,8 +860,8 @@
             title: "v7 Skill Catalog & Routing",
             refined: true,
             stories: [
-              { id: "1.1", title: "Installed bmod.toml discovery", status: "done", hitl: false, tracker: "LIN-141 · Done" },
-              { id: "1.2", title: "v7 Routing Engine & path-safe copy", status: "built", hitl: true, tracker: "LIN-142 · In Review" }
+              { id: "1.1", title: "Installed bmod.toml discovery", status: "done", hitl: false, tracker: "LIN-141 · Done", reviewFindings: 0 },
+              { id: "1.2", title: "v7 Routing Engine & path-safe copy", status: "built", hitl: true, tracker: "LIN-142 · In Review", reviewFindings: 2 }
             ]
           },
           {
@@ -673,7 +870,7 @@
             title: "Panel v7 Cockpit & Script Bridge",
             refined: false,
             stories: [
-              { id: "4.1", title: "Guarded BMAD script bridge", status: "blocked", blockedBy: "Waiting on E02 & E03", hitl: false, tracker: "" }
+              { id: "4.1", title: "Guarded BMAD script bridge", status: "blocked", blockedBy: "Waiting on E02 & E03", hitl: false, tracker: "", reviewFindings: 0 }
             ]
           }
         ];
@@ -685,24 +882,114 @@
           setTimeout(() => { el.className = "toast-banner"; }, 3500);
         }
 
+        function showTier1Output(title, text, triggerEl) {
+          lastTier1Trigger = triggerEl || document.activeElement;
+          const box = document.getElementById("v7Tier1Output");
+          document.getElementById("v7Tier1Title").textContent = title;
+          document.getElementById("v7Tier1Content").textContent = text;
+          box.style.display = "block";
+        }
+
+        function renderContextMode() {
+          const pill = document.getElementById("v7ModePill");
+          const notice = document.getElementById("v7NoticeBox");
+          const nTitle = document.getElementById("v7NoticeTitle");
+          const nDetail = document.getElementById("v7NoticeDetail");
+          const nActions = document.getElementById("v7NoticeActions");
+
+          if (simMode === "healthy") {
+            pill.className = "pill pill-accent";
+            pill.textContent = "v7 · Worktree";
+            notice.style.display = "none";
+          } else if (simMode === "migration") {
+            pill.className = "pill pill-warning";
+            pill.textContent = "📦 v6 Migration";
+            notice.style.display = "block";
+            nTitle.textContent = "📦 Legacy v6 _bmad/ artifacts can be cleaned up safely.";
+            nDetail.textContent = "Pre-mutation .bak snapshots are saved before removing v6 files.";
+            nActions.innerHTML =
+              '<button type="button" class="btn" id="btnCheckMigration">🔍 Check Migration</button>' +
+              '<button type="button" class="btn" id="btnCleanMigration">🧹 Clean &amp; Migrate v6…</button>';
+            document.getElementById("btnCheckMigration").addEventListener("click", (e) => {
+              if (!uvAvailable) {
+                showTier1Output("Migration Check (uv absent)", "uv is required to run migrate_v6.py. Pure-Node scanning remains active.", e.currentTarget);
+                return;
+              }
+              showTier1Output("Migration Check", "Found 2 legacy v6 files under _bmad/bmm/ (safe to archive).", e.currentTarget);
+            });
+            document.getElementById("btnCleanMigration").addEventListener("click", (e) => {
+              openScriptConfirm({
+                title: "Confirm: Clean & Migrate v6",
+                summary: "Backs up legacy _bmad/ v6 folders and cleans obsolete entries.",
+                cmd: "uv run --no-cache .zcode/skills/bmad/scripts/migrate_v6.py --clean",
+                targets: ["_bmad/bmm/config.yaml", "_bmad/custom/config.toml"],
+                triggerEl: e.currentTarget,
+                onConfirm: () => {
+                  simMode = "healthy";
+                  document.getElementById("simModeSelect").value = "healthy";
+                  renderContextMode();
+                  showToast("✅ v6 artifacts migrated safely!");
+                }
+              });
+            });
+          } else {
+            pill.className = "pill pill-warning";
+            pill.textContent = "⚠️ Setup Needed";
+            notice.style.display = "block";
+            nTitle.textContent = "⚠️ 2 _bmad/ scripts differ from installed v7 skills.";
+            nDetail.textContent = "Linked worktree config resolves cleanly; refresh scripts when ready.";
+            nActions.innerHTML =
+              '<button type="button" class="btn" id="btnCheckSetup">🔍 Check Setup</button>' +
+              '<button type="button" class="btn" id="btnRefreshSetup">🛠️ Refresh Setup…</button>';
+            document.getElementById("btnCheckSetup").addEventListener("click", (e) => {
+              if (!uvAvailable) {
+                showTier1Output("Setup Check (uv absent)", "uv is required to run setup.py --status. Pure-Node detection found 2 differing scripts.", e.currentTarget);
+                return;
+              }
+              showTier1Output("Setup Check", "Stale: _bmad/scripts/knowledge.py\nStale: _bmad/scripts/resolve_config.py\nUnanswered questions: 0", e.currentTarget);
+            });
+            document.getElementById("btnRefreshSetup").addEventListener("click", (e) => {
+              openScriptConfirm({
+                title: "Confirm: Refresh BMAD Setup",
+                summary: "Updates stale _bmad/ helper scripts to match installed v7.1.0 modules.",
+                cmd: "uv run --no-cache .zcode/skills/bmad/scripts/setup.py --refresh",
+                targets: ["_bmad/scripts/knowledge.py", "_bmad/scripts/resolve_config.py"],
+                triggerEl: e.currentTarget,
+                onConfirm: () => {
+                  simMode = "healthy";
+                  document.getElementById("simModeSelect").value = "healthy";
+                  renderContextMode();
+                  showToast("✅ BMAD setup refreshed!");
+                }
+              });
+            });
+          }
+        }
+
         function renderEpics() {
           const filter = document.getElementById("storyStatusFilter").value;
-          const q = document.getElementById("storyFilterSearch").value.trim().toLowerCase();
+          const q = document.getElementById("storySearch").value.trim().toLowerCase();
           const container = document.getElementById("epicsContainer");
           epicsData[0].stories[1].status = story12Status;
 
           const doneCount = story12Status === "done" ? 2 : 1;
           const builtCount = story12Status === "built" ? 1 : 0;
+          const pct = doneCount * 25;
           document.getElementById("metricDone").textContent = "✓ Done: " + doneCount;
           document.getElementById("metricBuilt").textContent = "🔨 Built: " + builtCount;
-          document.getElementById("progressNums").textContent = doneCount + " / 4 signed off (" + (doneCount * 25) + "%)";
-          document.getElementById("progressBar").style.width = (doneCount * 25) + "%";
+          document.getElementById("builtCountBadge").textContent = builtCount > 0 ? ("🔨 " + builtCount + " Built") : "✓ Signed Off";
+          document.getElementById("builtCountBadge").className = builtCount > 0 ? "pill pill-warning" : "pill pill-success";
+          document.getElementById("progressHeadline").textContent = "Smart AI Progress (" + pct + "% vs " + pct + "% static tracker)";
+          document.getElementById("progressNums").textContent = doneCount + " / 4 (" + pct + "%)";
+          document.getElementById("progressBar").style.width = pct + "%";
 
           container.innerHTML = epicsData.map((ep) => {
             const visibleStories = ep.stories.filter((s) => {
+              if (filter === "open" && s.status === "done") return false;
               if (filter === "built" && s.status !== "built") return false;
               if (filter === "blocked" && s.status !== "blocked") return false;
               if (filter === "unrefined" && ep.refined !== false) return false;
+              if (filter === "reconciled" && s.status !== "done") return false;
               if (filter === "done" && s.status !== "done") return false;
               if (q && !(ep.title + " " + s.id + " " + s.title).toLowerCase().includes(q)) return false;
               return true;
@@ -744,6 +1031,7 @@
                           '<div style="display:flex;gap:4px;flex-wrap:wrap;">' + pill + secondPill + '</div>' +
                         '</div>' +
                         (s.blockedBy ? '<div class="text-micro" style="color:var(--danger);margin-top:3px;">' + s.blockedBy + '</div>' : '') +
+                        (s.reviewFindings ? '<div class="text-micro" style="color:var(--warning);margin-top:3px;">🔍 Code Review: ' + s.reviewFindings + ' open findings</div>' : '') +
                         (s.tracker ? '<div class="text-micro text-mono" style="margin-top:3px;">🔗 ' + s.tracker + '</div>' : '') +
                         builtActions +
                       '</div>'
@@ -755,12 +1043,13 @@
           }).join("") || '<div class="section-card text-caption">No matching tickets.</div>';
 
           container.querySelectorAll("[data-mark-done]").forEach((b) => {
-            b.addEventListener("click", () => {
+            b.addEventListener("click", (e) => {
               openScriptConfirm({
                 title: "Confirm: Mark Story " + b.getAttribute("data-mark-done") + " Done",
                 summary: "Updates plan-1-2-*.md status from built to done after sign-off.",
                 cmd: "uv run --no-cache _bmad/method/scripts/tickets.py mark 1.2 done",
                 targets: ["_bmad-output/initiative-bmad-v7/tickets/.../plan-1-2-v7-routing.md"],
+                triggerEl: e.currentTarget,
                 onConfirm: () => {
                   story12Status = "done";
                   renderEpics();
@@ -781,7 +1070,18 @@
           });
         }
 
+        function closeOverlay() {
+          const layer = document.getElementById("overlayLayer");
+          layer.classList.remove("visible");
+          layer.setAttribute("aria-hidden", "true");
+          if (lastOverlayTrigger && typeof lastOverlayTrigger.focus === "function") {
+            lastOverlayTrigger.focus();
+          }
+          lastOverlayTrigger = null;
+        }
+
         function openScriptConfirm(opts) {
+          lastOverlayTrigger = opts.triggerEl || document.activeElement;
           const layer = document.getElementById("overlayLayer");
           const title = document.getElementById("overlayTitle");
           const body = document.getElementById("overlayBody");
@@ -794,8 +1094,10 @@
                 '<div class="text-caption" style="margin-top:4px;">Pure-Node scanning and initiative switching remain active. Install uv (https://docs.astral.sh/uv/) and retry.</div>' +
               '</div>' +
               '<div class="overlay-actions-row">' +
+                '<button type="button" class="btn" id="ovCopyUv">📋 Copy Install URL</button>' +
                 '<button type="button" class="btn" id="ovCancel">Close</button>' +
               '</div>';
+            document.getElementById("ovCopyUv")?.addEventListener("click", () => showToast("📋 Copied https://docs.astral.sh/uv/"));
           } else {
             body.innerHTML =
               '<div style="margin-bottom:8px;"><span class="pill pill-warning">⚠️ Modifies Workspace Files</span></div>' +
@@ -813,25 +1115,37 @@
           layer.classList.add("visible");
           layer.setAttribute("aria-hidden", "false");
 
-          const close = () => {
-            layer.classList.remove("visible");
-            layer.setAttribute("aria-hidden", "true");
-          };
           document.getElementById("ovCancel")?.addEventListener("click", () => {
-            close();
+            closeOverlay();
             showToast("Cancelled — zero files modified.", "is-warning");
           });
           document.getElementById("ovConfirm")?.addEventListener("click", () => {
-            close();
+            closeOverlay();
             opts.onConfirm();
           });
-          document.getElementById("overlayCloseBtn").onclick = close;
+          document.getElementById("overlayCloseBtn").onclick = () => {
+            closeOverlay();
+            showToast("Cancelled — zero files modified.", "is-warning");
+          };
+          document.getElementById("overlayCloseBtn").focus();
         }
+
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "Escape" && document.getElementById("overlayLayer").classList.contains("visible")) {
+            e.preventDefault();
+            closeOverlay();
+            showToast("Cancelled — zero files modified.", "is-warning");
+          }
+        }, true);
 
         document.querySelectorAll(".tab-btn").forEach((btn) => {
           btn.addEventListener("click", () => {
             const target = btn.getAttribute("data-tab");
-            document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+            document.querySelectorAll(".tab-btn").forEach((b) => {
+              const active = b === btn;
+              b.classList.toggle("active", active);
+              b.setAttribute("aria-selected", active ? "true" : "false");
+            });
             ["work", "queue", "project"].forEach((id) => {
               document.getElementById("tab-" + id).style.display = id === target ? "block" : "none";
             });
@@ -839,36 +1153,62 @@
         });
 
         document.getElementById("v7InitiativeSelect").addEventListener("change", (e) => {
-          activeInitiative = e.target.value || "all containers";
-          document.getElementById("projectSubtitle").textContent = "bmad-companion · " + activeInitiative;
-          showToast("🎯 Active initiative set to " + activeInitiative);
+          activeInitiative = e.target.value;
+          const prefix = activeInitiative ? ("🎯 " + activeInitiative) : "🌐 All containers";
+          document.getElementById("projectSubtitle").textContent = prefix + " · Node ESM · 4 Epics · 1/4 Stories · main";
+          showToast("🎯 Active initiative set to " + (activeInitiative || "all containers"));
         });
 
-        document.getElementById("btnCheckSetup").addEventListener("click", () => {
-          showToast(uvAvailable ? "🔍 Setup check: 2 stale scripts in _bmad/scripts/" : "ℹ️ Pure-Node mode: uv not available", uvAvailable ? "is-warning" : "");
+        document.getElementById("btnToggleV7Context").addEventListener("click", (e) => {
+          v7ContextCollapsed = !v7ContextCollapsed;
+          document.getElementById("v7ContextBody").style.display = v7ContextCollapsed ? "none" : "block";
+          e.currentTarget.textContent = v7ContextCollapsed ? "▸" : "▾";
+          e.currentTarget.setAttribute("aria-expanded", v7ContextCollapsed ? "false" : "true");
         });
 
-        document.getElementById("btnRefreshSetup").addEventListener("click", () => {
+        document.getElementById("btnTicketStatus").addEventListener("click", (e) => {
+          if (!uvAvailable) {
+            showTier1Output("Ticket Status (uv absent)", "uv is required to run tickets.py status. Pure-Node metrics remain visible below.", e.currentTarget);
+            return;
+          }
+          showTier1Output("tickets.py status (initiative-bmad-v7)", "1.1 done  | 1.2 built (HITL)\n4.1 blocked (after E02, E03)", e.currentTarget);
+        });
+
+        document.getElementById("btnSyncTracker").addEventListener("click", (e) => {
           openScriptConfirm({
-            title: "Confirm: Refresh BMAD Setup",
-            summary: "Updates stale _bmad/ helper scripts to match installed v7.1.0 modules.",
-            cmd: "uv run --no-cache .zcode/skills/bmad/scripts/setup.py --refresh",
-            targets: ["_bmad/scripts/knowledge.py", "_bmad/scripts/resolve_config.py"],
-            onConfirm: () => {
-              document.getElementById("v7ModePill").className = "pill pill-success";
-              document.getElementById("v7ModePill").textContent = "v7 · Worktree";
-              document.getElementById("v7NoticeBox").style.display = "none";
-              showToast("✅ BMAD setup refreshed!");
-            }
+            title: "Confirm: Sync External Tracker",
+            summary: "Pulls latest tracker_id and tracker_status metadata into ticket frontmatter.",
+            cmd: "uv run --no-cache _bmad/method/scripts/tickets.py pull",
+            targets: ["_bmad-output/initiative-bmad-v7/tickets/.../tickets.toml"],
+            triggerEl: e.currentTarget,
+            onConfirm: () => showToast("✅ External tracker metadata synced!")
           });
         });
 
+        document.getElementById("btnDismissTier1").addEventListener("click", () => {
+          document.getElementById("v7Tier1Output").style.display = "none";
+          if (lastTier1Trigger && typeof lastTier1Trigger.focus === "function") lastTier1Trigger.focus();
+        });
+
+        document.getElementById("btnDisclosureActiveRules").addEventListener("click", (e) => {
+          const body = document.getElementById("activeRulesBody");
+          const open = body.style.display !== "none";
+          body.style.display = open ? "none" : "block";
+          e.currentTarget.textContent = (open ? "▸ " : "▾ ") + "📜 Active Rules (2)";
+          e.currentTarget.setAttribute("aria-expanded", open ? "false" : "true");
+        });
+
         document.getElementById("storyStatusFilter").addEventListener("change", renderEpics);
-        document.getElementById("storyFilterSearch").addEventListener("input", renderEpics);
+        document.getElementById("storySearch").addEventListener("input", renderEpics);
+
+        document.getElementById("simModeSelect").addEventListener("change", (e) => {
+          simMode = e.target.value;
+          renderContextMode();
+        });
 
         document.getElementById("simThemeBtn").addEventListener("click", (e) => {
           const isLight = document.body.classList.toggle("theme-light");
-          e.target.textContent = isLight ? "🌙 Toggle Dark" : "☀️ Toggle Light";
+          e.target.textContent = isLight ? "🌙 Dark" : "☀️ Light";
         });
 
         document.getElementById("simUvBtn").addEventListener("click", (e) => {
@@ -877,6 +1217,7 @@
           document.getElementById("uvPassiveHint").style.display = uvAvailable ? "none" : "block";
         });
 
+        renderContextMode();
         renderEpics();
       })();
     </script>

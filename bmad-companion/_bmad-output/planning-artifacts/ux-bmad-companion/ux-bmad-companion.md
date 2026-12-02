@@ -2,11 +2,12 @@
 title: BMAD Companion — UX Run
 status: final
 created: 2026-11-19
-updated: 2026-11-30
+updated: 2026-12-01
 slug: bmad-companion
 sources:
   - ../prd-bmad-companion/prd-bmad-companion.md
   - ../../../assets/panel.html
+  - ../../initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/ux-epic-v7-cockpit.md
 ---
 
 # BMAD Companion — UX Run
@@ -14,7 +15,8 @@ sources:
 UX & visual systems specification for the `bmad-companion` right-side cockpit (`v0.6.0`), distilled from the PRD (`FR-1`…`FR-22`, `RULE-1`…`RULE-10`, `UJ-1`…`UJ-4`) and `assets/panel.html`. A readability pass was decided with the owner on 2026-11-25, built across Epic 8 (Stories 8.1–8.10), and synchronized on 2026-11-30 across Story 8.1 (`9a3e18b`), 8.3–8.4 (`06676fe`), the Queue Plan→Build 2-model split (`fe214a6`), Story 8.2 (3-tab Work/Queue/Project shell, `RD-3`/`RD-4`/`RD-9`, `OQ-9`), Story 8.5 (Focus View + narrow-dock hardening), Story 8.6 (`AD-16` contrast/ARIA/guard test suite), Story 8.7 (refactor sweep + `.rec-card` `⤢` expand trigger + Host Default preservation), Story 8.8 (E2E Flows 1–4, 6, 7 + `v0.6.0` release sync + live ZCode Desktop dark/light theme check + 4 live-screenshot UX refinements), Story 8.9 (all-cards collapse + per-tab `Collapse All` / `Expand All` + scrollable latest-first whole-conversation Current Focus without arrows), Story 8.10 (E2E Flow 8 covering real hooks → MCP stdio → live panel multi-turn accumulation and per-tab collapse persistence, plus `#btnReviewArtifact` `RD-5` neutral `.btn` alignment and `[data-epic-toggle]` / `[data-phase-chips-toggle]` keyboard focus restoration), Epic 7 (`35b8f80`), Epic 8 (`epic-panel-readability-redesign.md`), and Architecture Spine (`AD-9` `OQ-6` closed, `AD-10`, `AD-17`, `AD-18`).
 
 - [DESIGN.md](./DESIGN.md) — visual identity spine: light/dark CSS tokens (Palette C — Warm charcoal, shipped in Story 8.1), typography (closed larger ramp shipped in Story 8.1; overlay variables active in `.focus-hero` and `#overlayLayer`), spacing, shapes (`4px`/`50%` radii shipped in Story 8.1), layout anatomy, component visual specs (including Queue Plan→Build split box and Story 8.2–8.4 surfaces), and measured WCAG AA contrast.
-- [EXPERIENCE.md](./EXPERIENCE.md) — experience spine: three-tab information architecture (Work, Queue, Project, built in Story 8.2) with a "Use it when…" line per tab (`RD-4`), voice (`RD-3`), component behavior, state patterns, the 5s polling form-focus + overlay guard contract, interaction primitives, accessibility floor, and key flows (Flows 1–4, 6, 7).
+- [EXPERIENCE.md](./EXPERIENCE.md) — experience spine: three-tab information architecture (Work, Queue, Project, built in Story 8.2) with a "Use it when…" line per tab (`RD-4`), voice (`RD-3`), component behavior, state patterns, the 5s polling form-focus + overlay guard contract, interaction primitives, accessibility floor, and key flows (Flows 1–4, 6–8).
+- [ux-epic-v7-cockpit.md](../../initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/ux-epic-v7-cockpit.md) (+ [E04 DESIGN.md](../../initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/DESIGN.md) & [E04 EXPERIENCE.md](../../initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/EXPERIENCE.md)) — planned `E04` v7 cockpit extension (`AD-19`–`AD-25`): active-initiative switcher, Tier-1/Tier-2 guarded script bridge (`#overlayLayer` `script-confirm`), `built` vs `done` & `refined: false` & `blocked` & `HITL` states, `OQ-2` collapsed `Active Rules (N)` disclosure, and `Flows 9–11`.
 
 Spines win on any conflict with mocks or the as-built implementation.
 
@@ -66,7 +68,8 @@ All UX and architecture host-capability questions for this pass are settled:
 | Surface | Mock-up | Shows |
 |---|---|---|
 | Palette | [palette-options-dark.jpg](./mockups/palette-options-dark.jpg), [palette-options-light.jpg](./mockups/palette-options-light.jpg) | Options A, B and C, left to right; C was chosen |
-| All screens | None | Two key-screen images made for an earlier draft showed a layout the owner did not choose and were removed |
+| v7 Cockpit (`E04` planned) | [v7-cockpit-prototype.html](../../initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/mockups/v7-cockpit-prototype.html) | Interactive Palette C dark/light prototype of `#v7ContextCard`, `OQ-2` Active Rules, Tier-1 output, `built`/`unrefined`/`blocked`/`HITL` badges & filters, Work/Queue reflections, and `#overlayLayer` `script-confirm` (`uv` on/off) |
+| All baseline screens | None | Two key-screen images made for an earlier draft showed a layout the owner did not choose and were removed |
 
 The palette impressions were rendered with the image tool: approximate colors, simplified layout, no text. The spines win on conflict.
 
@@ -74,11 +77,11 @@ The palette impressions were rendered with the image tool: approximate colors, s
 
 Found in the audit of 2026-11-25 and offered to the owner; not selected for this pass. Recorded so they are not lost.
 - No confirmation or undo on Clear All, Clear Done and per-task remove (`panel.html:4216, 4310-4317, 5570-5576`).
-- Keyboard focus drops after explicit non-overlay queue actions (`panel.html:5559-5576`; `More actions (3)` card toggle, `#overlay-btn-queue`, collapse toggles including `[data-epic-toggle]` and `[data-phase-chips-toggle]`, and filter-clear buttons restore focus per `.memlog.md`; overlay actions restore/reconcile focus per `AD-17`).
 - Every toast disappears after 4 seconds, including errors and multi-step instructions (`panel.html:1990`).
 - The failed-scan subtitle says "Ready" (`panel.html:2267-2268`), against the voice rule "It never invents success".
 - Queue changes are not announced to assistive technology; the toast banner is the only live region (`panel.html:1329`).
-- No behavior for narrow panel widths beyond `overflow-wrap: anywhere`, `flex-wrap: wrap`, and `minmax(0, ...)` Queue grid clamping (no media-query breakpoints; the sibling Vibe Debrief has guards for 320–460px).
+- No behavior for narrow panel widths beyond `overflow-wrap: anywhere`, `overflow-x: hidden`, `flex-wrap: wrap`, and `minmax(0, ...)` Queue grid clamping (no media-query breakpoints; the sibling Vibe Debrief has guards for 320–460px).
+*(Resolved 2026-12-02: keyboard focus retention now covers non-overlay Queue item actions, Live Banner buttons, disabled/hidden Queue control-bar buttons, and Project Queue Epic/Story buttons in addition to card collapse/chip toggles and filter-clear buttons.)*
 
 ## Working files
 

@@ -7,7 +7,9 @@ import {
   buildTaskSessionLaunchInstructions,
   loadPersistedState,
   manageBmadTaskQueue,
+  resolveInstalledCommand,
   savePersistedState,
+  buildSynthesisSkillConstraint,
   scanBmadWorkspace
 } from "./bmad-engine.mjs";
 
@@ -102,13 +104,27 @@ async function tryOptionalAiTurnSynthesis(promptText, assistantText, scanOrFacto
     const scan = typeof scanOrFactory === "function" ? scanOrFactory() : scanOrFactory;
     const baseUrl = (process.env.BMAD_COMPANION_OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
     const model = process.env.BMAD_COMPANION_MODEL || "gemini-2.5-flash";
+    const isV7 = Boolean(scan?.moduleCatalog?.isV7);
+    const exampleSkill = isV7
+      ? resolveInstalledCommand(
+          scan.moduleCatalog,
+          "bmad-code-review",
+          "bmad-build",
+          "bmad",
+          ...(scan.moduleCatalog.installedSkills || [])
+        )
+      : "/bmad-code-review";
+    const exampleRecsJson = exampleSkill
+      ? `[ { "skill": "${exampleSkill}", "fullCommand": "${exampleSkill} \\"concrete contextual prompt for this project\\"", "title": "Short title", "rationale": "Why this next", "recommendedModel": "providerId/modelId", "modelReason": "Why this model fits best", "phase": "2-planning", "priority": "high" } ]`
+      : "[]";
     const sys = [
       "You are the BMAD-METHOD AI Companion for a software workspace.",
       "Given the latest user prompt, assistant response, available models, and BMAD workspace metrics, return strict JSON with:",
-      '{ "headline": "1-sentence insight", "turnSummary": "1-2 sentence summary of what just happened", "focusSummary": "optional plain everyday summary of the whole conversation so far (latest status first, followed by earlier key milestones)", "recommendations": [ { "skill": "/bmad-ux", "fullCommand": "/bmad-ux \\"concrete contextual prompt for this project\\"", "title": "Short title", "rationale": "Why this next", "recommendedModel": "providerId/modelId", "modelReason": "Why this model fits best", "phase": "2-planning", "priority": "high" } ] }',
+      `{ "headline": "1-sentence insight", "turnSummary": "1-2 sentence summary of what just happened", "focusSummary": "optional plain everyday summary of the whole conversation so far (latest status first, followed by earlier key milestones)", "recommendations": ${exampleRecsJson} }`,
       "Every fullCommand MUST include both the /bmad-* skill and a specific double-quoted prompt tailored to the project.",
-      "focusSummary MUST be plain human language: no /bmad-* commands, no phase codes, no tracker filenames, no BMAD jargon."
-    ].join("\n");
+      "focusSummary MUST be plain human language: no /bmad-* commands, no phase codes, no tracker filenames, no BMAD jargon.",
+      buildSynthesisSkillConstraint(scan)
+    ].filter(Boolean).join("\n");
 
     const userMsg = JSON.stringify({
       project: scan.projectName,

@@ -17,14 +17,14 @@
     {
       "name": "vibe-debrief",
       "source": "./vibe-debrief",
-      "version": "0.4.0",
-      "description": "Comprehension-first right-side panel for vibe-coders: fuses 80% STE-100 clarity, always-on interactive SVG diagrams, inline proof & uncertainty checks, standalone HTML export, complex-only 3b1b animated explainers, and 1-click ZCode Memory saving.",
-      "displayName": "Vibe Debrief (Visual ELI5 Panel)",
+      "version": "0.5.0",
+      "description": "Calm right-side comprehension HUD for ZCode: zero-setup repo overview, live file-grounded change inspector, interactive flow canvas, auto-derived study guide, isolated side-channel Q&A, standalone HTML export, and ZCode Memory saving.",
+      "displayName": "VibeCompass",
       "displayName_i18n": {
-        "zh-CN": "Vibe 极简视觉解读 (ELI5)"
+        "zh-CN": "VibeCompass"
       },
       "description_i18n": {
-        "zh-CN": "面向视觉学习者与多项目 Vibe 编程开发者的右侧栏插件：融合 STE-80 清晰表达、全回合交互式 SVG 流程图、证据与不确定性审计、独立 HTML 导出、复杂流程动画解说及一键写入 ZCode 记忆库。"
+        "zh-CN": "面向 ZCode 的静默右侧理解面板：开箱即用的仓库概览、实时文件级变更检查器、交互式流程图、自动生成学习指南、隔离侧栏问答、独立 HTML 导出与 ZCode 记忆保存。"
       }
     },
     {

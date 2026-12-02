@@ -359,6 +359,43 @@ function createPanelTestHarness({
             : { hostContext: { theme: initTheme } };
           queueMicrotask(() => dispatchWindowMessage({ jsonrpc: "2.0", id: msg.id, result }));
         } else if (msg.method === "tools/call" && msg.params?.name === "vibe_debrief_get_state") {
+          const reqArgs = msg.params?.arguments || {};
+          if (reqArgs.explainRequest) {
+            const req = reqArgs.explainRequest;
+            const anchor = { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" };
+            queueMicrotask(() =>
+              dispatchWindowMessage({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  structuredContent: {
+                    schemaVersion: 1,
+                    isolated: true,
+                    explainResult: {
+                      schemaVersion: 1,
+                      ok: true,
+                      isolated: true,
+                      mode: req.mode || "ask",
+                      question: req.question || "",
+                      aiKeyConfigured: false,
+                      aiUsed: false,
+                      aiFallback: false,
+                      timedOut: false,
+                      retryable: false,
+                      statusNotice: "No AI model key is configured — showing local facts from your files.",
+                      answer: {
+                        text: "computeDelay caps retry growth across calls.",
+                        factsSummary: "Defined at src/backoff.mjs:1.",
+                        anchors: [anchor]
+                      },
+                      anchors: [anchor]
+                    }
+                  }
+                }
+              })
+            );
+            return;
+          }
           queueMicrotask(() =>
             dispatchWindowMessage({
               jsonrpc: "2.0",
@@ -1527,4 +1564,908 @@ describe("Story 14.4 — code-proof-pane & file-line-link dual-theme token parit
     }
   });
 });
+
+describe("Story 15.3 — study-guide-grid & concept-card dual-theme token parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
+  const lightVars = resolveCssAliases({
+    ...darkVars,
+    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
+  });
+
+  function parseRgbOrHex(color) {
+    const c = String(color || "").trim();
+    if (c.startsWith("#")) {
+      const hex = c.slice(1);
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+        1
+      ];
+    }
+    const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) throw new Error(`Unsupported color: ${c}`);
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  }
+
+  function compositeRgba(fgStr, bgStr) {
+    const [fr, fg, fb, fa] = parseRgbOrHex(fgStr);
+    const [br, bg, bb] = parseRgbOrHex(bgStr);
+    const r = Math.round(fr * fa + br * (1 - fa));
+    const g = Math.round(fg * fa + bg * (1 - fa));
+    const b = Math.round(fb * fa + bb * (1 - fa));
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  it("maps .study-guide-grid, .concept-card, .concept-card-pill, and .concept-muted-pill to DESIGN.md tokens", () => {
+    assert.match(
+      styleText,
+      /\.study-guide-grid\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)[^}]*gap:\s*var\(--space-3\)[^}]*border-radius:\s*var\(--rounded-md\)/s
+    );
+    assert.match(
+      styleText,
+      /@media\s*\(min-width:\s*740px\)\s*\{\s*\.study-guide-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
+    );
+    assert.match(
+      styleText,
+      /\.concept-card\s*\{[^}]*background:\s*var\(--bg-card\)[^}]*border:\s*1px\s+solid\s+var\(--border\)[^}]*border-radius:\s*var\(--rounded-md\)[^}]*padding:\s*var\(--card-padding\)[^}]*overflow-wrap:\s*anywhere[^}]*font-size:\s*12\.5px[^}]*line-height:\s*1\.5/s
+    );
+    assert.match(
+      styleText,
+      /\.concept-card:hover\s*\{[^}]*background:\s*var\(--bg-card-hover\)[^}]*border-color:\s*var\(--guide-border\)/s
+    );
+    assert.match(
+      styleText,
+      /\.concept-card\.is-active\s*\{[^}]*border-color:\s*var\(--guide-border\)/s
+    );
+    assert.match(
+      styleText,
+      /\.concept-card:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--accent\)/s
+    );
+    assert.match(
+      styleText,
+      /\.concept-card-pill\s*\{[^}]*border-radius:\s*var\(--rounded-full\)[^}]*background:\s*var\(--guide-soft\)[^}]*border:\s*1px\s+solid\s+var\(--guide-border\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.concept-muted-pill:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--accent\)/s
+    );
+  });
+
+  it("keeps Story 15.3 CSS, JS builders, and rendered study-guide HTML free of hardcoded color literals", () => {
+    const marker = "/* STORY 15.3 — study-guide-grid & concept-card (DESIGN.md) */";
+    const blockStart = styleText.indexOf(marker);
+    assert.ok(blockStart !== -1, "Story 15.3 CSS block marker must exist");
+    const sgCss = styleText.slice(blockStart);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(sgCss), false, "Story 15.3 CSS must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(sgCss), false, "Story 15.3 CSS must not hardcode rgb/rgba colors");
+
+    const extracted = [];
+    for (const fnName of [
+      "escapeHtml",
+      "formatFileLineRef",
+      "buildFileLineLinkHtml",
+      "normalizeMutedConceptList",
+      "sanitizeConceptDomId",
+      "buildConceptCardHtml",
+      "buildStudyGuideGridHtml"
+    ]) {
+      const fnSrc = extractFunctionSource(scriptText, fnName);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(fnSrc), false, `${fnName} must not hardcode hex colors`);
+      assert.equal(/rgba?\(/.test(fnSrc), false, `${fnName} must not hardcode rgb/rgba colors`);
+      extracted.push(fnSrc);
+    }
+
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        "const STUDY_GUIDE_MUTED_LIMIT = 50;",
+        "const STUDY_GUIDE_MAX_ANCHORS_PER_CARD = 3;",
+        ...extracted
+      ].join("\n"),
+      ctx
+    );
+
+    const rendered = ctx.buildStudyGuideGridHtml(
+      {
+        cards: [
+          {
+            id: "concept-atomic-file-rename",
+            slug: "atomic-file-rename",
+            title: "Atomic File Rename",
+            category: "Reliability",
+            summary: "Write to a temporary sibling file, then swap it into place.",
+            inThisRepo: "Saves workspace state in scripts/debrief-engine.mjs.",
+            anchors: [{ filePath: "scripts/debrief-engine.mjs", line: 317, ref: "scripts/debrief-engine.mjs:317" }]
+          },
+          {
+            id: "concept-retry-backoff",
+            slug: "retry-backoff",
+            title: "Retry With Backoff",
+            category: "Resilience",
+            summary: "Pause briefly between retries so temporary locks clear.",
+            anchors: [{ filePath: "scripts/debrief-engine.mjs", line: 335, ref: "scripts/debrief-engine.mjs:335" }]
+          }
+        ]
+      },
+      ["concept-retry-backoff"],
+      { activeConceptId: "concept-atomic-file-rename" }
+    );
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(rendered), false, "rendered HTML must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(rendered), false, "rendered HTML must not hardcode rgb/rgba colors");
+  });
+
+  it("satisfies WCAG AA contrast floors for cards, guide-soft pills, muted pills, and focus rings in both themes", () => {
+    for (const [label, palette] of [
+      ["Dark HUD", darkVars],
+      ["Field Desk Light", lightVars]
+    ]) {
+      const titleOnCard = contrastRatio(palette["--text-primary"], palette["--bg-card"]);
+      assert.ok(titleOnCard >= 4.5, `${label} title on bg-card ${titleOnCard.toFixed(2)} < 4.5`);
+
+      const summaryOnCard = contrastRatio(palette["--text-secondary"], palette["--bg-card"]);
+      assert.ok(summaryOnCard >= 4.5, `${label} summary on bg-card ${summaryOnCard.toFixed(2)} < 4.5`);
+
+      const pillBg = compositeRgba(palette["--guide-soft"], palette["--bg-card"]);
+      const pillTextOnGuideSoft = contrastRatio(palette["--text-primary"], pillBg);
+      assert.ok(pillTextOnGuideSoft >= 4.5, `${label} pill text on --guide-soft ${pillTextOnGuideSoft.toFixed(2)} < 4.5`);
+
+      const mutedLabelOnElevated = contrastRatio(palette["--text-primary"], palette["--bg-elevated"]);
+      assert.ok(mutedLabelOnElevated >= 4.5, `${label} muted label on bg-elevated ${mutedLabelOnElevated.toFixed(2)} < 4.5`);
+
+      const mutedActionOnElevated = contrastRatio(palette["--text-secondary"], palette["--bg-elevated"]);
+      assert.ok(mutedActionOnElevated >= 4.5, `${label} muted action on bg-elevated ${mutedActionOnElevated.toFixed(2)} < 4.5`);
+
+      const focusVsCard = contrastRatio(palette["--accent"], palette["--bg-card"]);
+      assert.ok(focusVsCard >= 3.0, `${label} focus ring vs bg-card ${focusVsCard.toFixed(2)} < 3.0`);
+
+      const focusVsElevated = contrastRatio(palette["--accent"], palette["--bg-elevated"]);
+      assert.ok(focusVsElevated >= 3.0, `${label} focus ring vs bg-elevated ${focusVsElevated.toFixed(2)} < 3.0`);
+    }
+  });
+
+  it("preserves open Study Guide grid and muted state across Dark HUD and Field Desk Light host toggles", async () => {
+    for (const theme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({ initTheme: theme });
+      await harness.flush();
+
+      harness.pushState({
+        mutedStudyConcepts: ["concept-retry-backoff"],
+        studyGuide: {
+          schemaVersion: 1,
+          isEmpty: false,
+          emptyMessage: null,
+          mutedConceptIds: ["concept-retry-backoff"],
+          cards: [
+            {
+              id: "concept-atomic-file-rename",
+              slug: "atomic-file-rename",
+              title: "Atomic File Rename",
+              category: "Reliability",
+              summary: "Write to a sibling temp file before renaming.",
+              anchors: [{ filePath: "scripts/debrief-engine.mjs", line: 317, ref: "scripts/debrief-engine.mjs:317" }]
+            },
+            {
+              id: "concept-retry-backoff",
+              slug: "retry-backoff",
+              title: "Retry With Backoff",
+              category: "Resilience",
+              summary: "Pause briefly between retries.",
+              anchors: [{ filePath: "scripts/debrief-engine.mjs", line: 335, ref: "scripts/debrief-engine.mjs:335" }]
+            }
+          ]
+        }
+      });
+
+      harness.elements.get("actionLearnConcepts").dispatchEvent({ type: "click" });
+      const guideView = harness.elements.get("studyGuideView");
+      const grid = harness.elements.get("studyGuideGrid");
+      assert.equal(guideView.style.display, "flex");
+      assert.equal(grid.style.display, "grid");
+      assert.match(grid.innerHTML, /class="concept-card is-muted"/);
+
+      const flipped = theme === "dark" ? "light" : "dark";
+      harness.notifyHostTheme(flipped);
+      assert.equal(harness.documentElement.getAttribute("data-theme"), flipped);
+      assert.equal(guideView.style.display, "flex");
+      assert.equal(grid.style.display, "grid");
+      assert.match(grid.innerHTML, /class="concept-card is-muted"/);
+    }
+  });
+});
+
+describe("Story 15.4 — curator-drawer dual-theme token parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
+  const lightVars = resolveCssAliases({
+    ...darkVars,
+    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
+  });
+
+  function parseRgbOrHex(color) {
+    const c = String(color || "").trim();
+    if (c.startsWith("#")) {
+      const hex = c.slice(1);
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+        1
+      ];
+    }
+    const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) throw new Error(`Unsupported color: ${c}`);
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  }
+
+  function compositeRgba(fgStr, bgStr) {
+    const [fr, fg, fb, fa] = parseRgbOrHex(fgStr);
+    const [br, bg, bb] = parseRgbOrHex(bgStr);
+    const r = Math.round(fr * fa + br * (1 - fa));
+    const g = Math.round(fg * fa + bg * (1 - fa));
+    const b = Math.round(fb * fa + bb * (1 - fa));
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  it("maps .curator-drawer, .curator-beat, .curator-concept-jump, triggers, and focus rings to DESIGN.md tokens", () => {
+    assert.match(
+      styleText,
+      /\.curator-drawer\s*\{[^}]*background:\s*var\(--bg-card\)[^}]*border:\s*1px\s+solid\s+var\(--accent-border\)[^}]*border-radius:\s*var\(--rounded-md\)[^}]*padding:\s*var\(--card-padding\)[^}]*color:\s*var\(--text-primary\)[^}]*font-size:\s*12\.5px[^}]*line-height:\s*1\.5[^}]*overflow-wrap:\s*anywhere/s
+    );
+    assert.match(
+      styleText,
+      /\.curator-beat\s*\{[^}]*border-top:\s*1px\s+solid\s+var\(--border-subtle\)/s
+    );
+    assert.match(
+      styleText,
+      /\.curator-concept-jump\s*\{[^}]*background:\s*var\(--guide-soft\)[^}]*border:\s*1px\s+solid\s+var\(--guide-border\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.curator-listen-btn\.is-speaking\s*\{[^}]*background:\s*var\(--accent-soft\)[^}]*border-color:\s*var\(--accent-border\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+    assert.match(
+      styleText,
+      /\.curator-ask-btn\s*\{[^}]*border:\s*1px\s+solid\s+var\(--accent-border\)[^}]*background:\s*var\(--accent-soft\)[^}]*color:\s*var\(--text-primary\)/s
+    );
+    for (const cls of [
+      "curator-listen-btn",
+      "curator-drawer-close",
+      "curator-concept-jump",
+      "curator-neighbor-link",
+      "curator-ask-btn",
+      "curator-file-chip",
+      "symbol-chip",
+      "recent-change-row"
+    ]) {
+      assert.match(
+        styleText,
+        new RegExp(`\\.${cls}:focus-visible\\s*\\{[^}]*outline:\\s*2px\\s+solid\\s+var\\(--accent\\)`, "s"),
+        `.${cls}:focus-visible must use var(--accent)`
+      );
+    }
+  });
+
+  it("keeps Story 15.4 CSS, pure JS builders, and rendered drawer HTML free of hardcoded color literals", () => {
+    const marker = "/* STORY 15.4 — curator-drawer (DESIGN.md) */";
+    const blockStart = styleText.indexOf(marker);
+    assert.ok(blockStart !== -1, "Story 15.4 CSS block marker must exist");
+    const curatorCss = styleText.slice(blockStart);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(curatorCss), false, "Story 15.4 CSS must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(curatorCss), false, "Story 15.4 CSS must not hardcode rgb/rgba colors");
+
+    const extracted = [];
+    for (const fnName of [
+      "escapeHtml",
+      "formatFileLineRef",
+      "buildFileLineLinkHtml",
+      "normalizeCuratorTriggerTarget",
+      "buildCuratorSpokenText",
+      "buildExplainHandoffPayload",
+      "buildCuratorLocalFallbackStory",
+      "buildCuratorDrawerBodyHtml"
+    ]) {
+      const fnSrc = extractFunctionSource(scriptText, fnName);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(fnSrc), false, `${fnName} must not hardcode hex colors`);
+      assert.equal(/rgba?\(/.test(fnSrc), false, `${fnName} must not hardcode rgb/rgba colors`);
+      extracted.push(fnSrc);
+    }
+
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        "const EXPLAIN_HANDOFF_SCHEMA_VERSION = 1;",
+        ...extracted
+      ].join("\n"),
+      ctx
+    );
+
+    const sampleStory = ctx.buildCuratorLocalFallbackStory(
+      { kind: "file", filePath: "src/backoff.mjs", symbol: "computeDelay", anchorRef: "src/backoff.mjs:1" },
+      {
+        studyGuide: {
+          cards: [
+            {
+              id: "concept-retry-backoff",
+              title: "Retry With Backoff",
+              category: "Resilience",
+              anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" }]
+            }
+          ]
+        },
+        changeInspector: {
+          notches: {
+            concreteFlow: {
+              nodes: [
+                { id: "n1", label: "backoff.mjs", filePath: "src/backoff.mjs" },
+                { id: "n2", label: "retryQueue.mjs", filePath: "src/retryQueue.mjs" }
+              ],
+              edges: [{ id: "e1", from: "n2", to: "n1" }]
+            }
+          }
+        }
+      }
+    );
+    const rendered = ctx.buildCuratorDrawerBodyHtml(sampleStory);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(rendered), false, "rendered drawer HTML must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(rendered), false, "rendered drawer HTML must not hardcode rgb/rgba colors");
+  });
+
+  it("satisfies WCAG AA contrast floors for curator-drawer beats, concept jump pills, triggers, and focus rings in both themes", () => {
+    for (const [label, palette] of [
+      ["Dark HUD", darkVars],
+      ["Field Desk Light", lightVars]
+    ]) {
+      const beatProse = contrastRatio(palette["--text-primary"], palette["--bg-card"]);
+      assert.ok(beatProse >= 4.5, `${label} beat prose on bg-card ${beatProse.toFixed(2)} < 4.5`);
+
+      const statusText = contrastRatio(palette["--text-secondary"], palette["--bg-card"]);
+      assert.ok(statusText >= 4.5, `${label} status text on bg-card ${statusText.toFixed(2)} < 4.5`);
+
+      const jumpBg = compositeRgba(palette["--guide-soft"], palette["--bg-card"]);
+      const jumpText = contrastRatio(palette["--text-primary"], jumpBg);
+      assert.ok(jumpText >= 4.5, `${label} concept jump on --guide-soft ${jumpText.toFixed(2)} < 4.5`);
+
+      const askBg = compositeRgba(palette["--accent-soft"], palette["--bg-card"]);
+      const askText = contrastRatio(palette["--text-primary"], askBg);
+      assert.ok(askText >= 4.5, `${label} ask/listen text on --accent-soft ${askText.toFixed(2)} < 4.5`);
+
+      const chipText = contrastRatio(palette["--text-primary"], palette["--bg-elevated"]);
+      assert.ok(chipText >= 4.5, `${label} chip text on bg-elevated ${chipText.toFixed(2)} < 4.5`);
+
+      const focusVsCard = contrastRatio(palette["--accent"], palette["--bg-card"]);
+      assert.ok(focusVsCard >= 3.0, `${label} focus ring vs bg-card ${focusVsCard.toFixed(2)} < 3.0`);
+
+      const focusVsElevated = contrastRatio(palette["--accent"], palette["--bg-elevated"]);
+      assert.ok(focusVsElevated >= 3.0, `${label} focus ring vs bg-elevated ${focusVsElevated.toFixed(2)} < 3.0`);
+    }
+  });
+
+  it("preserves open #curatorDrawer and rendered beats across Dark HUD and Field Desk Light host toggles", async () => {
+    for (const theme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({ initTheme: theme });
+      await harness.flush();
+
+      harness.pushState({
+        changeInspector: {
+          schemaVersion: 1,
+          mode: "working-tree",
+          badge: { kind: "working-tree", label: "Working tree · 1 file" },
+          freshness: buildFreshnessStatusFixture({ status: "live", stale: false }),
+          defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+          notches: {
+            plainWhy: {
+              label: "Plain Why",
+              headline: "1 file changed",
+              bullets: [
+                {
+                  id: "b1",
+                  kind: "change",
+                  label: "backoff.mjs",
+                  text: "src/backoff.mjs updates computeDelay (+2 lines).",
+                  anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" },
+                  relatedFiles: ["src/backoff.mjs"],
+                  relatedNodeIds: ["n1"]
+                }
+              ]
+            },
+            concreteFlow: {
+              label: "Concrete Flow",
+              nodes: [
+                {
+                  id: "n1",
+                  index: 1,
+                  label: "backoff.mjs",
+                  sublabel: "src",
+                  filePath: "src/backoff.mjs",
+                  symbol: "computeDelay",
+                  anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" }
+                }
+              ],
+              edges: []
+            },
+            exactCode: { label: "Exact Code", files: [] }
+          }
+        }
+      });
+
+      harness.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      harness.elements.get("inspectorBulletGuide0").dispatchEvent({ type: "click" });
+
+      const drawer = harness.elements.get("curatorDrawer");
+      assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+      assert.equal(drawer.style.display, "flex");
+      assert.match(harness.elements.get("curatorDrawerBody").innerHTML, /data-beat-id="whyItExists"/);
+
+      const flipped = theme === "dark" ? "light" : "dark";
+      harness.notifyHostTheme(flipped);
+      assert.equal(harness.documentElement.getAttribute("data-theme"), flipped);
+      assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+      assert.equal(drawer.style.display, "flex");
+      assert.match(harness.elements.get("curatorDrawerBody").innerHTML, /data-beat-id="connectsTo"/);
+    }
+  });
+});
+
+describe("Story 16.2 — explain-drawer dual-theme token parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
+  const lightVars = resolveCssAliases({
+    ...darkVars,
+    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
+  });
+
+  function parseRgbOrHex(color) {
+    const c = String(color || "").trim();
+    if (c.startsWith("#")) {
+      const hex = c.slice(1);
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+        1
+      ];
+    }
+    const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) throw new Error(`Unsupported color: ${c}`);
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  }
+
+  function compositeRgba(fgStr, bgStr) {
+    const [fr, fg, fb, fa] = parseRgbOrHex(fgStr);
+    const [br, bg, bb] = parseRgbOrHex(bgStr);
+    const r = Math.round(fr * fa + br * (1 - fa));
+    const g = Math.round(fg * fa + bg * (1 - fa));
+    const b = Math.round(fb * fa + bb * (1 - fa));
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  it("maps .explain-drawer, badge, scope bar, notices, chips, answer cards, input/send & focus rings to DESIGN.md tokens", () => {
+    const assertRuleContains = (selectorRegex, propRegexes, label) => {
+      const m = styleText.match(new RegExp(`${selectorRegex}\\s*\\{([^}]*)\\}`, "s"));
+      assert.ok(m, `Missing CSS rule for ${label}`);
+      for (const re of propRegexes) {
+        assert.match(m[1], re, `${label} missing ${re}`);
+      }
+    };
+
+    assertRuleContains(
+      "\\.explain-drawer",
+      [
+        /background:\s*var\(--bg-surface\)/,
+        /border:\s*1px\s+solid\s+var\(--border-strong\)/,
+        /border-radius:\s*var\(--rounded-md\)/,
+        /padding:\s*var\(--card-padding\)/,
+        /box-shadow:\s*var\(--shadow-pop\)/,
+        /color:\s*var\(--text-primary\)/,
+        /font-size:\s*12\.5px/,
+        /line-height:\s*1\.5/,
+        /overflow-wrap:\s*anywhere/
+      ],
+      ".explain-drawer"
+    );
+    assertRuleContains(
+      "\\.explain-private-badge",
+      [
+        /background:\s*var\(--fresh-soft\)/,
+        /border:\s*1px\s+solid\s+var\(--fresh-stroke\)/,
+        /color:\s*var\(--text-primary\)/,
+        /border-radius:\s*var\(--rounded-full\)/
+      ],
+      ".explain-private-badge"
+    );
+    assertRuleContains(
+      "\\.explain-scope-bar",
+      [
+        /background:\s*var\(--bg-elevated\)/,
+        /border:\s*1px\s+solid\s+var\(--border\)/,
+        /border-radius:\s*var\(--rounded-sm\)/
+      ],
+      ".explain-scope-bar"
+    );
+    assertRuleContains(
+      "\\.explain-notice\\.is-no-key,\\s*\\.explain-notice\\.is-timeout",
+      [
+        /background:\s*var\(--stale-soft\)/,
+        /border:\s*1px\s+solid\s+var\(--stale-stroke\)/,
+        /color:\s*var\(--text-primary\)/
+      ],
+      ".explain-notice.is-no-key/.is-timeout"
+    );
+    assertRuleContains(
+      "\\.explain-notice\\.is-error",
+      [
+        /background:\s*var\(--risk-soft\)/,
+        /border:\s*1px\s+solid\s+var\(--risk-border\)/,
+        /color:\s*var\(--text-primary\)/
+      ],
+      ".explain-notice.is-error"
+    );
+    assertRuleContains(
+      "\\.explain-retry-btn",
+      [
+        /border-radius:\s*var\(--rounded-sm\)/,
+        /background:\s*var\(--accent-soft\)/,
+        /border:\s*1px\s+solid\s+var\(--accent-border\)/,
+        /color:\s*var\(--text-primary\)/
+      ],
+      ".explain-retry-btn"
+    );
+    assertRuleContains(
+      "\\.explain-starter-chip",
+      [
+        /border-radius:\s*var\(--rounded-full\)/,
+        /background:\s*var\(--bg-elevated\)/,
+        /border:\s*1px\s+solid\s+var\(--border-strong\)/,
+        /color:\s*var\(--text-primary\)/
+      ],
+      ".explain-starter-chip"
+    );
+    assertRuleContains(
+      "\\.explain-answer-card",
+      [
+        /background:\s*var\(--bg-card\)/,
+        /border:\s*1px\s+solid\s+var\(--border\)/,
+        /border-radius:\s*var\(--rounded-md\)/,
+        /color:\s*var\(--text-primary\)/
+      ],
+      ".explain-answer-card"
+    );
+    assertRuleContains(
+      "\\.explain-input",
+      [
+        /border-radius:\s*var\(--rounded-sm\)/,
+        /background:\s*var\(--bg-elevated\)/,
+        /border:\s*1px\s+solid\s+var\(--border-strong\)/,
+        /color:\s*var\(--text-primary\)/
+      ],
+      ".explain-input"
+    );
+    assertRuleContains(
+      "\\.explain-send-btn",
+      [
+        /border-radius:\s*var\(--rounded-sm\)/,
+        /background:\s*var\(--accent\)/,
+        /border:\s*1px\s+solid\s+var\(--accent\)/,
+        /color:\s*var\(--text-on-accent\)/
+      ],
+      ".explain-send-btn"
+    );
+    for (const cls of [
+      "explain-drawer-close",
+      "explain-retry-btn",
+      "explain-starter-chip",
+      "explain-input",
+      "explain-send-btn"
+    ]) {
+      assert.match(
+        styleText,
+        new RegExp(`\\.${cls}:focus-visible\\s*\\{[^}]*outline:\\s*2px\\s+solid\\s+var\\(--accent\\)`, "s"),
+        `.${cls}:focus-visible must use var(--accent)`
+      );
+    }
+  });
+
+  it("keeps Story 16.2 CSS, pure JS builders, and rendered scope/answer HTML free of hardcoded color literals", () => {
+    const marker = "/* STORY 16.2 — explain-drawer (DESIGN.md) */";
+    const blockStart = styleText.indexOf(marker);
+    assert.ok(blockStart !== -1, "Story 16.2 CSS block marker must exist");
+    const explainCss = styleText.slice(blockStart);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(explainCss), false, "Story 16.2 CSS must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(explainCss), false, "Story 16.2 CSS must not hardcode rgb/rgba colors");
+
+    const fnNames = [
+      "escapeHtml",
+      "formatFileLineRef",
+      "buildFileLineLinkHtml",
+      "createExplainDrawerState",
+      "normalizeExplainDrawerScope",
+      "buildExplainScopeRpcPayload",
+      "mergeExplainResultScope",
+      "buildExplainLocalFacts",
+      "reduceExplainDrawerState",
+      "buildExplainScopePillHtml",
+      "buildExplainDrawerAnswersHtml"
+    ];
+    const extracted = [];
+    for (const fnName of fnNames) {
+      const fnSrc = extractFunctionSource(scriptText, fnName);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(fnSrc), false, `${fnName} must not hardcode hex colors`);
+      assert.equal(/rgba?\(/.test(fnSrc), false, `${fnName} must not hardcode rgb/rgba colors`);
+      extracted.push(fnSrc);
+    }
+
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        'const EXPLAIN_DRAWER_NO_KEY_NOTICE = "No AI model key is configured — showing local facts from your files.";',
+        'const EXPLAIN_DRAWER_TIMEOUT_NOTICE = "Answer timed out after 15 seconds — showing local facts from your files. Your question is kept below so you can retry.";',
+        'const EXPLAIN_DRAWER_ERROR_NOTICE = "Could not reach a model answer right now — showing local facts from your files. Your question is kept below so you can retry.";',
+        'const EXPLAIN_DRAWER_EMPTY_QUESTION_HINT = "Type a question or pick a starter prompt.";',
+        "const EXPLAIN_DRAWER_MAX_TURNS = 15;",
+        "const EXPLAIN_DRAWER_MAX_QUOTE_DISPLAY_CHARS = 180;",
+        ...extracted
+      ].join("\n"),
+      ctx
+    );
+
+    const scope = ctx.normalizeExplainDrawerScope({
+      scopeKind: "ai-reply",
+      title: "Recent AI reply",
+      quote: "Use timingSafeEqual in src/auth.mjs:29.",
+      anchorRef: "src/auth.mjs:29",
+      filePath: "src/auth.mjs"
+    });
+    const scopeHtml = ctx.buildExplainScopePillHtml(scope);
+    const answersHtml = ctx.buildExplainDrawerAnswersHtml(
+      ctx.createExplainDrawerState({
+        open: true,
+        phase: "answer",
+        scope,
+        turns: [
+          {
+            id: "t1",
+            question: "Why is this needed?",
+            text: "Avoids timing leaks.",
+            factsSummary: "Anchored at src/auth.mjs:29.",
+            anchors: [{ filePath: "src/auth.mjs", line: 29, ref: "src/auth.mjs:29" }],
+            sourceKind: "ai"
+          }
+        ]
+      })
+    );
+    for (const htmlChunk of [scopeHtml, answersHtml]) {
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(htmlChunk), false, "rendered explain HTML must not hardcode hex colors");
+      assert.equal(/rgba?\(/.test(htmlChunk), false, "rendered explain HTML must not hardcode rgb/rgba colors");
+    }
+  });
+
+  it("satisfies WCAG AA contrast floors across explain-drawer surfaces, badges, notices, send button & focus rings in both themes", () => {
+    for (const [label, palette] of [
+      ["Dark HUD", darkVars],
+      ["Field Desk Light", lightVars]
+    ]) {
+      const cardText = contrastRatio(palette["--text-primary"], palette["--bg-card"]);
+      assert.ok(cardText >= 4.5, `${label} answer card text on bg-card ${cardText.toFixed(2)} < 4.5`);
+
+      const secondaryText = contrastRatio(palette["--text-secondary"], palette["--bg-card"]);
+      assert.ok(secondaryText >= 4.5, `${label} question text on bg-card ${secondaryText.toFixed(2)} < 4.5`);
+
+      const inputText = contrastRatio(palette["--text-primary"], palette["--bg-elevated"]);
+      assert.ok(inputText >= 4.5, `${label} input/chip text on bg-elevated ${inputText.toFixed(2)} < 4.5`);
+
+      const sendRatio = contrastRatio(palette["--text-on-accent"], palette["--accent"]);
+      assert.ok(sendRatio >= 4.5, `${label} Send button text-on-accent on accent ${sendRatio.toFixed(2)} < 4.5`);
+
+      const badgeBg = compositeRgba(palette["--fresh-soft"], palette["--bg-surface"]);
+      const badgeRatio = contrastRatio(palette["--text-primary"], badgeBg);
+      assert.ok(badgeRatio >= 4.5, `${label} private badge on fresh-soft ${badgeRatio.toFixed(2)} < 4.5`);
+
+      const staleBg = compositeRgba(palette["--stale-soft"], palette["--bg-surface"]);
+      const staleRatio = contrastRatio(palette["--text-primary"], staleBg);
+      assert.ok(staleRatio >= 4.5, `${label} no-key/timeout notice on stale-soft ${staleRatio.toFixed(2)} < 4.5`);
+
+      const riskBg = compositeRgba(palette["--risk-soft"], palette["--bg-surface"]);
+      const riskRatio = contrastRatio(palette["--text-primary"], riskBg);
+      assert.ok(riskRatio >= 4.5, `${label} error notice on risk-soft ${riskRatio.toFixed(2)} < 4.5`);
+
+      const retryBg = compositeRgba(palette["--accent-soft"], palette["--bg-surface"]);
+      const retryRatio = contrastRatio(palette["--text-primary"], retryBg);
+      assert.ok(retryRatio >= 4.5, `${label} retry button on accent-soft ${retryRatio.toFixed(2)} < 4.5`);
+
+      for (const [bgName, bgVal] of [
+        ["bg-surface", palette["--bg-surface"]],
+        ["bg-card", palette["--bg-card"]],
+        ["bg-elevated", palette["--bg-elevated"]]
+      ]) {
+        const ringRatio = contrastRatio(palette["--accent"], bgVal);
+        assert.ok(ringRatio >= 3.0, `${label} focus ring vs ${bgName} ${ringRatio.toFixed(2)} < 3.0`);
+      }
+    }
+  });
+
+  it("preserves open #explainDrawer, rendered answers, notice & draft question across live Dark <-> Light host toggles", async () => {
+    for (const startTheme of ["dark", "light"]) {
+      const harness = createPanelTestHarness({ initTheme: startTheme });
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 15));
+
+      harness.pushState({
+        changeInspector: {
+          schemaVersion: 1,
+          mode: "working-tree",
+          badge: { kind: "working-tree", label: "Working tree · 1 file" },
+          freshness: buildFreshnessStatusFixture({ status: "live", stale: false }),
+          defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+          notches: {
+            plainWhy: {
+              label: "Plain Why",
+              headline: "1 file changed",
+              bullets: [
+                {
+                  id: "b1",
+                  kind: "change",
+                  label: "backoff.mjs",
+                  text: "src/backoff.mjs updates computeDelay.",
+                  anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" },
+                  relatedFiles: ["src/backoff.mjs"]
+                }
+              ]
+            },
+            concreteFlow: { label: "Concrete Flow", nodes: [], edges: [] },
+            exactCode: { label: "Exact Code", files: [] }
+          }
+        }
+      });
+
+      harness.elements.get("actionExplainThis").dispatchEvent({ type: "click" });
+      harness.elements.get("explainStarterWhy").dispatchEvent({ type: "click" });
+      await new Promise((r) => setTimeout(r, 15));
+
+      const input = harness.elements.get("explainQuestionInput");
+      input.value = "Keep my question across themes";
+      input.dispatchEvent({ type: "input" });
+
+      const drawer = harness.elements.get("explainDrawer");
+      assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+      assert.equal(drawer.style.display, "flex");
+      assert.match(harness.elements.get("explainDrawerAnswers").innerHTML, /computeDelay caps retry growth across calls\./);
+
+      const flipped = startTheme === "dark" ? "light" : "dark";
+      harness.notifyHostTheme(flipped);
+      assert.equal(harness.documentElement.getAttribute("data-theme"), flipped);
+      assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+      assert.equal(drawer.style.display, "flex");
+      assert.match(harness.elements.get("explainDrawerAnswers").innerHTML, /computeDelay caps retry growth across calls\./);
+      assert.equal(
+        harness.elements.get("explainDrawerNoticeText").textContent,
+        "No AI model key is configured — showing local facts from your files."
+      );
+      assert.equal(input.value, "Keep my question across themes");
+    }
+  });
+});
+
+describe("Story 16.3 — Zero-memorization triggers & saved history dual-theme parity", () => {
+  const styleText = extractStyleContent(PANEL_HTML);
+  const scriptText = extractInlineScript(PANEL_HTML);
+  const darkVars = resolveCssAliases(parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/));
+  const lightVars = resolveCssAliases({
+    ...darkVars,
+    ...parseCssBlockVars(styleText, /body\.theme-light,\s*html\[data-theme="light"\]\s*\{([\s\S]*?)\}/)
+  });
+
+  function parseRgbOrHex(color) {
+    const c = String(color || "").trim();
+    if (c.startsWith("#")) {
+      const hex = c.slice(1);
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+        1
+      ];
+    }
+    const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) throw new Error(`Unsupported color: ${c}`);
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  }
+
+  function compositeRgba(fgStr, bgStr) {
+    const [fr, fg, fb, fa] = parseRgbOrHex(fgStr);
+    const [br, bg, bb] = parseRgbOrHex(bgStr);
+    const r = Math.round(fr * fa + br * (1 - fa));
+    const g = Math.round(fg * fa + bg * (1 - fa));
+    const b = Math.round(fb * fa + bb * (1 - fa));
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  it("keeps Story 16.3 CSS selectors, focus rings, reduced-motion, and buildExplainSavedHistoryHtml free of hardcoded colors and WCAG AA compliant", () => {
+    const marker = "/* STORY 16.3 — Zero-memorization entry points & bounded history */";
+    const blockStart = styleText.indexOf(marker);
+    assert.ok(blockStart !== -1, "Story 16.3 CSS block marker must exist");
+    const blockCss = styleText.slice(blockStart);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(blockCss), false, "Story 16.3 CSS must not hardcode hex colors");
+    assert.equal(/rgba?\(/.test(blockCss), false, "Story 16.3 CSS must not hardcode rgb/rgba colors");
+
+    for (const cls of [
+      "explain-reply-trigger",
+      "explain-trigger-chip",
+      "explain-node-btn",
+      "explain-history-toggle"
+    ]) {
+      assert.match(
+        blockCss,
+        new RegExp(`\\.${cls}:focus-visible\\s*\\{[^}]*outline:\\s*2px\\s+solid\\s+var\\(--accent\\)`, "s"),
+        `.${cls}:focus-visible must use var(--accent)`
+      );
+    }
+
+    const reducedText = [
+      ...styleText.matchAll(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\s*\}/g)
+    ]
+      .map((m) => m[1])
+      .join("\n");
+    for (const cls of [
+      ".explain-reply-trigger",
+      ".explain-trigger-chip",
+      ".explain-history-toggle",
+      ".explain-history-card"
+    ]) {
+      assert.ok(reducedText.includes(cls), `${cls} must be included in prefers-reduced-motion`);
+    }
+
+    const fnSrc = extractFunctionSource(scriptText, "buildExplainSavedHistoryHtml");
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(fnSrc), false);
+    assert.equal(/rgba?\(/.test(fnSrc), false);
+
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        "const EXPLAIN_DRAWER_MAX_TURNS = 15;",
+        "const EXPLAIN_DRAWER_MAX_QUOTE_DISPLAY_CHARS = 180;",
+        extractFunctionSource(scriptText, "escapeHtml"),
+        extractFunctionSource(scriptText, "formatFileLineRef"),
+        extractFunctionSource(scriptText, "buildFileLineLinkHtml"),
+        extractFunctionSource(scriptText, "createExplainDrawerState"),
+        fnSrc
+      ].join("\n"),
+      ctx
+    );
+    const html = ctx.buildExplainSavedHistoryHtml(
+      ctx.createExplainDrawerState({
+        open: true,
+        historyOpen: true,
+        savedHistory: [
+          {
+            id: "sc-1",
+            question: "Why?",
+            answer: "Because.",
+            anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" }],
+            scope: { scopeKind: "ai-reply", quote: "Look at src/backoff.mjs:1." }
+          }
+        ]
+      })
+    );
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(html), false);
+    assert.equal(/rgba?\(/.test(html), false);
+
+    for (const [label, palette] of [
+      ["Dark HUD", darkVars],
+      ["Field Desk Light", lightVars]
+    ]) {
+      const chipBg = compositeRgba(palette["--accent-soft"], palette["--bg-surface"]);
+      const chipRatio = contrastRatio(palette["--text-primary"], chipBg);
+      assert.ok(chipRatio >= 4.5, `${label} explain-trigger-chip text ${chipRatio.toFixed(2)} < 4.5`);
+      const histText = contrastRatio(palette["--text-primary"], palette["--bg-card"]);
+      assert.ok(histText >= 4.5, `${label} explain-history-card text ${histText.toFixed(2)} < 4.5`);
+    }
+  });
+});
+
+
 

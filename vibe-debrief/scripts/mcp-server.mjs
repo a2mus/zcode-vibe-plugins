@@ -4,8 +4,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   acknowledgeRhythmSignal,
+  answerSideChannelQuestion,
   applySte100Polish,
   assessWorkflowComplexity,
+  buildCuratorStory,
   buildDefaultDiagram,
   buildDefaultVerificationData,
   buildExplainerScenesForDebrief,
@@ -18,9 +20,11 @@ import {
   ensureDebriefEnriched,
   evaluatePublishRhythm,
   loadPersistedState,
+  normalizeMutedStudyConcepts,
   PERSONAS,
   savePersistedState,
   saveStandaloneHtmlArtifact,
+  toggleMutedStudyConcept,
   withFreshnessLock
 } from "./debrief-engine.mjs";
 import {
@@ -235,6 +239,67 @@ const TOOLS = [
         signalId: {
           type: "string",
           description: "Optional signal id guard when acknowledging an active rhythm signal."
+        },
+        curatorTarget: {
+          description:
+            "Optional file, symbol, node/edge, or recent-change target to derive a bounded 3-beat curator story for.",
+          oneOf: [
+            { type: "string" },
+            {
+              type: "object",
+              properties: {
+                kind: { type: "string" },
+                id: { type: "string" },
+                filePath: { type: "string" },
+                path: { type: "string" },
+                symbol: { type: "string" },
+                line: { type: "integer" },
+                anchorRef: { type: "string" },
+                commitHash: { type: "string" },
+                subject: { type: "string" }
+              },
+              additionalProperties: true
+            }
+          ]
+        },
+        explainRequest: {
+          description:
+            "Optional isolated side-channel explanation request scoped strictly to one artifact (file, symbol, node, edge, recent-change, or on-click ai-reply) without touching main-thread state.",
+          type: "object",
+          properties: {
+            mode: { type: "string", enum: ["ask", "resolve-scope", "history"] },
+            question: { type: "string" },
+            timeoutMs: { type: "integer" },
+            persistHistory: { type: "boolean" },
+            scope: {
+              oneOf: [
+                { type: "string" },
+                {
+                  type: "object",
+                  properties: {
+                    schemaVersion: { type: "integer" },
+                    source: { type: ["string", "null"] },
+                    scopeKind: { type: ["string", "null"] },
+                    kind: { type: ["string", "null"] },
+                    filePath: { type: ["string", "null"] },
+                    path: { type: ["string", "null"] },
+                    file: { type: ["string", "null"] },
+                    symbol: { type: ["string", "null"] },
+                    line: { type: ["integer", "null"] },
+                    anchorRef: { type: ["string", "null"] },
+                    cardId: { type: ["string", "null"] },
+                    commitHash: { type: ["string", "null"] },
+                    subject: { type: ["string", "null"] },
+                    title: { type: ["string", "null"] },
+                    quote: { type: ["string", "null"] },
+                    useLastAssistantMessage: { type: "boolean" }
+                  },
+                  additionalProperties: true
+                }
+              ]
+            }
+          },
+          additionalProperties: false
         }
       },
       additionalProperties: false
@@ -736,6 +801,14 @@ const TOOLS = [
           type: "string",
           enum: ["auto", "dark", "light"],
           description: "Surface theme override ('auto', 'dark', or 'light')."
+        },
+        muteConceptId: {
+          type: "string",
+          description: "Study Guide concept card ID to collapse or expand ('Already know this')."
+        },
+        muted: {
+          type: "boolean",
+          description: "Explicit mute state for muteConceptId; toggles current state if omitted."
         }
       },
       additionalProperties: false
@@ -790,6 +863,10 @@ const TOOLS = [
           type: "string",
           enum: ["excalidraw", "visualize", "vectorcraft", "designcraft"],
           description: "Optional missing visual plugin. When set, the export includes the stage2-popout 3-column fallback grid, floating telemetry pill, and missing-banner with Install CTA."
+        },
+        viewState: {
+          type: "object",
+          description: "Optional wide-canvas continuity view-state snapshot (expanded, focalView, notchId, selection, activeEdgeId, openDrawer)."
         }
       },
       additionalProperties: false
@@ -938,6 +1015,36 @@ const TOOLS = [
 async function handleToolCall(name, args = {}) {
   const workspaceRoot = getWorkspaceRoot();
 
+  if (name === "vibe_debrief_get_state" && args.explainRequest !== undefined && args.explainRequest !== null) {
+    const req = args.explainRequest;
+    const persistHistory =
+      Boolean(req && typeof req === "object" && !Array.isArray(req)) &&
+      (req.mode === undefined || req.mode === "ask") &&
+      req.persistHistory !== false;
+    const explainResult = await answerSideChannelQuestion(workspaceRoot, req, {
+      persistHistory
+    });
+    const textSummary =
+      explainResult.mode === "history"
+        ? `Loaded ${Array.isArray(explainResult.history) ? explainResult.history.length : 0} saved private question(s).`
+        : explainResult.answer?.text ||
+          explainResult.statusNotice ||
+          "Side-channel explanation ready.";
+    return {
+      content: [
+        {
+          type: "text",
+          text: textSummary
+        }
+      ],
+      structuredContent: {
+        schemaVersion: 1,
+        isolated: true,
+        explainResult
+      }
+    };
+  }
+
   if (name === "vibe_debrief_open" || name === "vibe_debrief_get_state") {
     const state = loadPersistedState(workspaceRoot);
     let updatedDebrief = state.currentDebrief;
@@ -964,7 +1071,14 @@ async function handleToolCall(name, args = {}) {
       });
     }
 
-    const panelState = buildFullPanelState(workspaceRoot);
+    const panelState = buildFullPanelState(workspaceRoot, {
+      studyGuideRefresh: name === "vibe_debrief_get_state" && args.refresh === true
+    });
+    if (name === "vibe_debrief_get_state" && args.curatorTarget !== undefined && args.curatorTarget !== null) {
+      panelState.curatorStory = await buildCuratorStory(workspaceRoot, args.curatorTarget, {
+        studyGuide: panelState.studyGuide
+      });
+    }
     return {
       content: [{ type: "text", text: formatDebriefMarkdown(panelState) }],
       structuredContent: panelState
@@ -1177,7 +1291,7 @@ async function handleToolCall(name, args = {}) {
       }
     }
 
-    const panelState = buildFullPanelState(workspaceRoot);
+    const panelState = buildFullPanelState(workspaceRoot, { includeStudyGuide: false });
     return {
       content: [{ type: "text", text: formatDebriefMarkdown(panelState) }],
       structuredContent: {
@@ -1188,6 +1302,47 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "vibe_debrief_set_persona") {
+    const hasMuteArg = args.muteConceptId !== undefined;
+    const muteConceptId = typeof args.muteConceptId === "string" ? args.muteConceptId.trim().slice(0, 128) : "";
+    const hasSettingsArgs =
+      args.persona !== undefined ||
+      args.responseType !== undefined ||
+      args.ste100Enabled !== undefined ||
+      args.language !== undefined ||
+      args.preferredModel !== undefined ||
+      args.themePreference !== undefined;
+
+    if (hasMuteArg && !muteConceptId && !hasSettingsArgs) {
+      const panelState = buildFullPanelState(workspaceRoot);
+      return {
+        content: [
+          {
+            type: "text",
+            text: "Ignored empty concept ID; study guide mute state unchanged."
+          }
+        ],
+        structuredContent: panelState
+      };
+    }
+
+    if (muteConceptId && !hasSettingsArgs) {
+      const res = toggleMutedStudyConcept(
+        workspaceRoot,
+        muteConceptId,
+        typeof args.muted === "boolean" ? args.muted : undefined
+      );
+      const panelState = buildFullPanelState(workspaceRoot);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Updated study guide concept '${res.conceptId}' (muted: ${res.muted ? "yes" : "no"}).`
+          }
+        ],
+        structuredContent: panelState
+      };
+    }
+
     const state = loadPersistedState(workspaceRoot);
     const validPersonas = PERSONAS.map((p) => p.id);
     const activePersona = validPersonas.includes(args.persona)
@@ -1221,12 +1376,24 @@ async function handleToolCall(name, args = {}) {
         }
       : undefined;
 
+    let mutedStudyConceptsPatch = {};
+    if (muteConceptId) {
+      const existingMuted = normalizeMutedStudyConcepts(state.mutedStudyConcepts);
+      const wasMuted = existingMuted.includes(muteConceptId);
+      const nextMuted = typeof args.muted === "boolean" ? args.muted : !wasMuted;
+      const nextList = nextMuted
+        ? [muteConceptId, ...existingMuted.filter((item) => item !== muteConceptId)]
+        : existingMuted.filter((item) => item !== muteConceptId);
+      mutedStudyConceptsPatch = { mutedStudyConcepts: nextList };
+    }
+
     savePersistedState(workspaceRoot, {
       activePersona,
       ste100Enabled,
       language,
       preferredModel,
       themePreference,
+      ...mutedStudyConceptsPatch,
       ...(currentDebrief ? { currentDebrief } : {})
     });
 
@@ -1262,10 +1429,14 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "vibe_debrief_export_html") {
     const panelState = buildFullPanelState(workspaceRoot);
-    // Story 7.3 (AD-17) — optional Stage 2 missing-plugin fallback contract.
+    // Story 7.3 (AD-17) & Story 17.2 — optional Stage 2 missing-plugin fallback + wide-canvas viewState continuity.
     const exportOptions = {
       conceptSlug: args.conceptSlug ? String(args.conceptSlug) : null,
-      targetPlugin: args.targetPlugin ? String(args.targetPlugin) : null
+      targetPlugin: args.targetPlugin ? String(args.targetPlugin) : null,
+      viewState:
+        args.viewState && typeof args.viewState === "object" && !Array.isArray(args.viewState)
+          ? args.viewState
+          : null
     };
     const artifact = saveStandaloneHtmlArtifact(workspaceRoot, panelState, exportOptions);
     return {
@@ -1535,7 +1706,7 @@ rl.on("line", async (line) => {
         },
         serverInfo: {
           name: "vibe-debrief",
-          version: "0.4.0"
+          version: "0.5.0"
         }
       });
       return;
@@ -1577,7 +1748,7 @@ rl.on("line", async (line) => {
           {
             uri: PANEL_URI,
             name: "panel",
-            title: "Vibe Debrief (Visual ELI5)",
+            title: "VibeCompass",
             mimeType: HTML_MIME,
             _meta: {
               "zcode/csp": {

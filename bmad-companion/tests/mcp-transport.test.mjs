@@ -25,7 +25,8 @@ const EXPECTED_TOOLS = [
   "bmad_recommend_next",
   "bmad_inspect_artifact",
   "bmad_open_artifact_file",
-  "bmad_queue_manage"
+  "bmad_queue_manage",
+  "bmad_v7_action"
 ];
 
 describe("bmad-companion MCP stdio transport smoke harness", () => {

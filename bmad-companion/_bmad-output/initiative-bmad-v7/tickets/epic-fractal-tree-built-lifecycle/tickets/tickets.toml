@@ -2,9 +2,10 @@
 id = 1
 type = "story"
 title = "built stories stay separate from done and gates and blockers surface across the tree"
+status = "done"
 description = "Across program-*, initiative-*, standalone epic-*, and backlog/ trees, a story the builder marked built reads as awaiting sign-off rather than done, and refined: false epics, after/blocks blockers, hitl flags, and story-*-plan.md Code Review blocks show up in progress, queue order, and reconciliation. Existing v6 sprint-status.yaml and epics.md workspaces read and reconcile exactly as before."
 verify = "Run the engine on v7 fixtures holding a built story, a refined: false epic, a blocked entry, a hitl entry, and a plan with a Code Review block: each shows its own state and none counts as done; then run the v6 reconciliation fixtures and confirm their output is identical to the previous release, with the node --test gate green."
-covers = []
+covers = ["R1", "R2", "R3", "R4"]
 after = []
 hitl = false
 risk = "high"

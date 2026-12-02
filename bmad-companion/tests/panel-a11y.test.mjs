@@ -394,7 +394,7 @@ function createStubbedA11yEnvironment() {
             continue;
           }
 
-          const idMatch = attrStr.match(/\bid="([^"]+)"/i);
+          const idMatch = attrStr.match(/(?:^|\s)id="([^"]+)"/i);
           const nodeId = idMatch ? idMatch[1] : "";
           const childEl = makeElement(nodeId, tagNameRaw);
           childEl.tagName = tagUpper;
@@ -2536,6 +2536,69 @@ describe("Story 4.3: Accessibility floor — close AD-1 through AD-5", () => {
       const liveEpicToggle = env.elements.get("epicsList").querySelector('[data-epic-toggle="e1"]');
       assert.equal(liveEpicToggle.getAttribute("aria-expanded"), "false");
       assert.equal(env.getActiveElement(), liveEpicToggle, "Focus must stay on [data-epic-toggle] after collapse");
+    });
+
+    it("enforces narrow-dock wrapping guards, leading active-initiative subtitle, and status pill alignment", () => {
+      const styleText = extractStyleContent(PANEL_HTML);
+      assert.match(styleText, /\.main-scroll\s*\{[\s\S]*?overflow-x:\s*hidden;/);
+      assert.match(styleText, /\.story-head\s*\{[\s\S]*?flex-wrap:\s*wrap;/);
+      for (const cls of [".section-title", ".turn-headline", ".turn-summary", ".empty-state-card"]) {
+        assert.match(
+          styleText,
+          new RegExp(`\\${cls}\\s*\\{[^}]*?overflow-wrap:\\s*anywhere`),
+          `${cls} must wrap unbroken tokens with overflow-wrap: anywhere`
+        );
+      }
+
+      const env = createStubbedA11yEnvironment();
+      env.elements.get("storyStatusFilter").value = "all";
+      const hooks = env.getTestHooks();
+
+      hooks.renderWorkspaceState({
+        projectName: "v7 Subtitle Test",
+        techStack: "Node ESM",
+        git: { branch: "main" },
+        v7Context: { activeInitiative: "initiative-bmad-v7" },
+        metrics: { totalEpics: 1, totalStories: 3, smartDoneStories: 1, smartOverallPct: 33, declaredOverallPct: 33 },
+        epics: [
+          {
+            id: "e1",
+            number: 1,
+            slug: "epic-1",
+            title: "Epic One",
+            smartProgressPct: 33,
+            declaredProgressPct: 33,
+            stories: [
+              { id: "1.1", title: "Done Story", smartStatus: "done", overrideKey: "epic-1#1" },
+              { id: "1.2", title: "Active Story", smartStatus: "in-progress", overrideKey: "epic-1#2" },
+              { id: "1.3", title: "Built Story", smartStatus: "built", overrideKey: "epic-1#3" }
+            ]
+          }
+        ]
+      });
+
+      assert.match(
+        env.elements.get("projectSubtitle").textContent,
+        /^🎯 initiative-bmad-v7 · Node ESM · 1 Epics · 1\/3 Stories · main$/,
+        "Subtitle must lead with activeInitiative when set so narrow docks never truncate it"
+      );
+      const epicsHtml = env.elements.get("epicsList").innerHTML;
+      assert.match(epicsHtml, /<span class="pill pill-success">done<\/span>/);
+      assert.match(epicsHtml, /<span class="pill pill-accent">in-progress<\/span>/);
+      assert.match(epicsHtml, /<span class="pill pill-warning">built<\/span>/);
+
+      hooks.renderWorkspaceState({
+        projectName: "v6 Subtitle Test",
+        techStack: "Node ESM",
+        git: { branch: "main" },
+        v7Context: { activeInitiative: "" },
+        metrics: { totalEpics: 1, totalStories: 1, smartDoneStories: 0, smartOverallPct: 0, declaredOverallPct: 0 }
+      });
+      assert.equal(
+        env.elements.get("projectSubtitle").textContent,
+        "Node ESM · 1 Epics · 0/1 Stories · main",
+        "Subtitle must preserve baseline v6 format when activeInitiative is empty"
+      );
     });
   });
 

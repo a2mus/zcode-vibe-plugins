@@ -9,7 +9,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import {
   captureFreshnessLock,
   assessFreshnessLocks,
@@ -66,13 +66,30 @@ export const RHYTHM_THRESHOLDS = Object.freeze({
   maxSignalTouchedFiles: 15
 });
 
-const STATE_COLLECTION_LIMITS = Object.freeze({
+export const STATE_COLLECTION_LIMITS = Object.freeze({
   history: 15,
+  sideChannelHistory: 15,
   recentTouchedFiles: 15,
   confirmedLessons: 50,
+  mutedStudyConcepts: 50,
   rhythmTouchedFiles: RHYTHM_THRESHOLDS.maxSignalTouchedFiles,
   resumeRecapCommits: RHYTHM_THRESHOLDS.maxResumeCommits
 });
+
+export function normalizeMutedStudyConcepts(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim().slice(0, 128);
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= STATE_COLLECTION_LIMITS.mutedStudyConcepts) break;
+  }
+  return out;
+}
 
 export function normalizeIsoTimestamp(value) {
   if (typeof value !== "string" || !value.trim()) return null;
@@ -228,11 +245,16 @@ function boundStateCollections(state) {
   return {
     ...state,
     history: history.slice(0, STATE_COLLECTION_LIMITS.history),
+    sideChannelHistory: normalizeSideChannelHistory(state.sideChannelHistory),
     recentTouchedFiles: recentTouchedFiles.slice(-STATE_COLLECTION_LIMITS.recentTouchedFiles),
     confirmedLessons: confirmedLessons.slice(0, STATE_COLLECTION_LIMITS.confirmedLessons),
+    mutedStudyConcepts: normalizeMutedStudyConcepts(state.mutedStudyConcepts),
     lastSessionAt: normalizeIsoTimestamp(state.lastSessionAt),
     rhythm: normalizeRhythmState(state.rhythm),
-    resumeRecap: normalizeResumeRecap(state.resumeRecap)
+    resumeRecap: normalizeResumeRecap(state.resumeRecap),
+    studyGuide: state.studyGuide && typeof state.studyGuide === "object" && !Array.isArray(state.studyGuide)
+      ? state.studyGuide
+      : null
   };
 }
 
@@ -397,10 +419,13 @@ function createDefaultState(workspaceRoot) {
     lastCommandSummary: "",
     currentDebrief: createWelcomeDebrief(projectName, "vibe-mentor"),
     history: [],
+    sideChannelHistory: [],
     confirmedLessons: [],
+    mutedStudyConcepts: [],
     lastSessionAt: null,
     rhythm: createDefaultRhythmState(),
     resumeRecap: null,
+    studyGuide: null,
     updatedAt: new Date().toISOString()
   };
 }
@@ -411,13 +436,13 @@ export function createWelcomeDebrief(projectName, personaId) {
     createdAt: new Date().toISOString(),
     responseType: "implementation",
     persona: personaId || "vibe-mentor",
-    tldrHeadline: `Vibe Debrief turns AI replies in ${projectName} into 80% STE-100 summaries, live diagrams, and verified checks.`,
+    tldrHeadline: `VibeCompass turns changes in ${projectName} into plain summaries, live diagrams, and verified checks.`,
     realWorldAnalogy:
       "Think of this panel as your cockpit dashboard: you see the route diagram, check what is verified vs. uncertain, and save key lessons to memory.",
     visualFlow: [
       { step: "1", icon: "💬", title: "Your Prompt", subtitle: "Bug or Feature Goal", status: "done" },
       { step: "2", icon: "⚙️", title: "AI Action", subtitle: "Edits & Checks", status: "done" },
-      { step: "3", icon: "🗺️", title: "Diagram & STE-80", subtitle: "Clarity + Audit", status: "active" },
+      { step: "3", icon: "🗺️", title: "Diagram & Clarity", subtitle: "Plain + Audit", status: "active" },
       { step: "4", icon: "🧠", title: "ZCode Memory", subtitle: "Save Confirmed Rules", status: "pending" }
     ],
     diagram: {
@@ -426,7 +451,7 @@ export function createWelcomeDebrief(projectName, personaId) {
       nodes: [
         { id: "n1", label: "Your Prompt", sublabel: "Bug or Feature", role: "Input", file: "", risk: "low", status: "done" },
         { id: "n2", label: "Coding Agent", sublabel: "Reasons freely", role: "Core Logic / Service", file: "", risk: "medium", status: "done" },
-        { id: "n3", label: "Debrief Diagram", sublabel: "STE-80 + Proof", role: "Visual UI / View", file: "", risk: "low", status: "active" },
+        { id: "n3", label: "Flow Diagram", sublabel: "Clarity + Proof", role: "Visual UI / View", file: "", risk: "low", status: "active" },
         { id: "n4", label: "ZCode Memory", sublabel: "Confirmed Lessons", role: "State / ViewModel", file: "MEMORY.md", risk: "low", status: "pending" }
       ],
       edges: [
@@ -439,7 +464,7 @@ export function createWelcomeDebrief(projectName, personaId) {
       cause:
         "When you share an error, this card strips stack-trace noise and states the exact root cause in active plain English.",
       plan:
-        "Shows the targeted fix strategy before you dig into file diffs.",
+        "Shows the targeted fix strategy before you inspect exact file changes.",
       succeeded: "yes",
       successSummary:
         "Shows whether the fix succeeded (Verified, Partial, or Needs Fix) backed by actual command and file checks.",
@@ -450,9 +475,9 @@ export function createWelcomeDebrief(projectName, personaId) {
       objective:
         `Give you high-ROI oversight on every turn in ${projectName} so you review changes in 2 minutes instead of 20.`,
       planAndWhy:
-        "We keep the coding agent unconstrained while it works, then apply STE-80 prose, an interactive SVG diagram, and verification checks at the reading boundary.",
+        "We keep the coding agent unconstrained while it works, then apply plain prose, an interactive SVG diagram, and verification checks at the reading boundary.",
       result:
-        "Every turn renders a live node-and-arrow diagram, inline proof badges, and checkable verification items. Complex workflows also unlock an animated 3b1b-style explainer.",
+        "Every turn renders a live node-and-arrow diagram, inline proof badges, and checkable verification items. Complex workflows also unlock an animated visual tour.",
       consequences:
         "Simple turns stay lightweight with zero video clutter. Confirmed takeaways persist directly into ZCode MEMORY.md."
     },
@@ -2009,7 +2034,7 @@ export function buildXrayDualCodedMarkup({ plain = "", tech = "", tokens = [], m
 
 const EXPORT_GRAMMAR_LABELS = Object.freeze({
   sequence: "Sequence",
-  "flow-diff": "FlowDiff",
+  "flow-diff": "Change Flow",
   "subway-map": "Subway Map",
   "before-after": "Before → After",
   "decision-tree": "Decision Tree"
@@ -2074,10 +2099,239 @@ export function buildStage2FallbackColumns(debrief, concept = null) {
   return { howItWorks, keyTradeOff, inYourCodebase };
 }
 
+function vcSafeDomId(raw, fallback = "item") {
+  const cleaned = String(raw || "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+  return cleaned || fallback;
+}
+
+function vcParseFileLineRef(anchorOrPath, fallbackLine = 1) {
+  if (!anchorOrPath) return null;
+  let filePath = "";
+  let line = Number.isSafeInteger(Number(fallbackLine)) && Number(fallbackLine) >= 1 ? Number(fallbackLine) : 1;
+  if (typeof anchorOrPath === "string") {
+    const trimmed = anchorOrPath.trim();
+    if (!trimmed) return null;
+    const colonIdx = trimmed.lastIndexOf(":");
+    if (colonIdx > 0) {
+      const cand = Number(trimmed.slice(colonIdx + 1));
+      if (Number.isSafeInteger(cand) && cand >= 1) {
+        filePath = trimmed.slice(0, colonIdx);
+        line = cand;
+      } else {
+        filePath = trimmed;
+      }
+    } else {
+      filePath = trimmed;
+    }
+  } else if (typeof anchorOrPath === "object") {
+    filePath = typeof anchorOrPath.filePath === "string" ? anchorOrPath.filePath.trim() : "";
+    const rawLine = Number(anchorOrPath.line);
+    if (Number.isSafeInteger(rawLine) && rawLine >= 1) line = rawLine;
+    if (!filePath && typeof anchorOrPath.ref === "string" && anchorOrPath.ref.trim()) {
+      return vcParseFileLineRef(anchorOrPath.ref.trim(), line);
+    }
+  }
+  if (!filePath) return null;
+  return { filePath, line, ref: `${filePath}:${line}` };
+}
+
+function vcBuildFileLinkHtml(anchorOrPath, extraClass = "") {
+  const parsed = vcParseFileLineRef(anchorOrPath);
+  if (!parsed) return "";
+  const cls = extraClass ? `vc-file-link ${extraClass}` : "vc-file-link";
+  return `<button type="button" class="${escapeHtml(cls)}" data-file-ref="${escapeHtml(parsed.ref)}" data-file-path="${escapeHtml(parsed.filePath)}" data-line="${parsed.line}" aria-label="${escapeHtml(`Copy and jump to ${parsed.ref}`)}">${escapeHtml(parsed.ref)}</button>`;
+}
+
+function normalizeExportViewState(rawViewState) {
+  const src = rawViewState && typeof rawViewState === "object" && !Array.isArray(rawViewState) ? rawViewState : {};
+  const validNotches = ["plain-why", "concrete-flow", "exact-code"];
+  const notchId = validNotches.includes(src.notchId) ? src.notchId : "plain-why";
+  const rawSel = src.selection && typeof src.selection === "object" && !Array.isArray(src.selection) ? src.selection : {};
+  const filePath = typeof rawSel.filePath === "string" && rawSel.filePath.trim() ? rawSel.filePath.trim() : null;
+  const nodeId = typeof rawSel.nodeId === "string" && rawSel.nodeId.trim() ? rawSel.nodeId.trim() : null;
+  const activeEdgeId = typeof src.activeEdgeId === "string" && src.activeEdgeId.trim() ? src.activeEdgeId.trim() : null;
+  const focalView = typeof src.focalView === "string" && src.focalView.trim() ? src.focalView.trim() : "overview";
+  const openDrawer = src.openDrawer === "curator" || src.openDrawer === "explain" ? src.openDrawer : null;
+  return {
+    expanded: Boolean(src.expanded),
+    focalView,
+    notchId,
+    selection: { filePath, nodeId },
+    activeEdgeId,
+    openDrawer
+  };
+}
+
+function buildExportWideBriefPayload(panelState, d, diagram, viewState) {
+  const ov = panelState?.repoOverview && typeof panelState.repoOverview === "object" ? panelState.repoOverview : null;
+  const repoName = String(ov?.repoName || panelState?.projectName || "Workspace").trim() || "Workspace";
+  const anchorLabel = String(
+    ov?.anchorLabel ||
+      (ov?.branch && ov?.shortHash ? `${ov.branch} · ${ov.shortHash}` : "") ||
+      ov?.branch ||
+      "Offline snapshot"
+  ).trim();
+
+  const rawCi = panelState?.changeInspector && typeof panelState.changeInspector === "object" ? panelState.changeInspector : null;
+  let changeInspector;
+  if (rawCi && rawCi.notches && typeof rawCi.notches === "object") {
+    changeInspector = rawCi;
+  } else {
+    const diagNodes = Array.isArray(diagram?.nodes) ? diagram.nodes : [];
+    const diagEdges = Array.isArray(diagram?.edges) ? diagram.edges : [];
+    const touched = Array.isArray(d?.touchedFiles) ? d.touchedFiles : [];
+    const nodes = diagNodes.slice(0, 16).map((n, idx) => {
+      const fp = String(n?.file || touched[idx]?.path || touched[idx]?.shortName || "").trim();
+      const anchor = fp ? { filePath: fp, line: 1, ref: `${fp}:1`, symbol: n?.techLabel || null } : null;
+      return {
+        id: String(n?.id || `n${idx + 1}`),
+        index: idx + 1,
+        label: String(n?.label || fp || `Step ${idx + 1}`),
+        sublabel: String(n?.sublabel || n?.role || ""),
+        filePath: fp,
+        symbol: String(n?.techLabel || ""),
+        role: String(n?.role || "Component"),
+        status: String(n?.status || "modified"),
+        risk: String(n?.risk || "low"),
+        added: 0,
+        deleted: 0,
+        anchor
+      };
+    });
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const edges = diagEdges
+      .filter((e) => e && nodeById.has(String(e.from)) && nodeById.has(String(e.to)))
+      .map((e, idx) => ({
+        id: String(e.id || `e${idx + 1}`),
+        stepNumber: Number(e.stepNumber) || idx + 1,
+        from: String(e.from),
+        to: String(e.to),
+        verb: String(e.label || "connects"),
+        kind: "sequence",
+        anchor: nodeById.get(String(e.from))?.anchor || null
+      }));
+    const exactFiles = touched
+      .map((f, idx) => {
+        const fp = typeof f === "string" ? f : String(f?.path || f?.file || f?.shortName || "").trim();
+        if (!fp) return null;
+        return {
+          filePath: fp,
+          nodeId: nodes.find((n) => n.filePath === fp)?.id || null,
+          status: "modified",
+          existsOnDisk: true,
+          isBinary: false,
+          added: 0,
+          removed: 0,
+          anchor: { filePath: fp, line: 1, ref: `${fp}:1` },
+          hunks: [
+            {
+              newStart: 1,
+              firstChangedLine: 1,
+              context: typeof f === "object" && f?.role ? String(f.role) : "",
+              anchor: { filePath: fp, line: 1, ref: `${fp}:1` },
+              lines: [
+                {
+                  type: "context",
+                  newLine: 1,
+                  text: typeof f === "object" && f?.intent ? String(f.intent) : `Referenced in ${fp}`
+                }
+              ],
+              truncated: false
+            }
+          ]
+        };
+      })
+      .filter(Boolean);
+    const plainSummaryBullets = Array.isArray(d?.xray?.plain?.summaryBullets) && d.xray.plain.summaryBullets.length > 0
+      ? d.xray.plain.summaryBullets
+      : [d?.implementationReport?.objective, d?.implementationReport?.planAndWhy, d?.implementationReport?.result].filter(Boolean);
+    const bullets = plainSummaryBullets.slice(0, 5).map((txt, idx) => {
+      const targetNode = nodes[idx] || nodes[0] || null;
+      const targetFile = exactFiles[idx] || exactFiles[0] || null;
+      const anchor = targetNode?.anchor || targetFile?.anchor || null;
+      return {
+        id: `b${idx + 1}`,
+        kind: idx === 0 ? "purpose" : "change",
+        label: targetNode?.label || `Point ${idx + 1}`,
+        text: String(txt || ""),
+        anchor,
+        relatedFiles: anchor ? [anchor.filePath] : [],
+        relatedNodeIds: targetNode ? [targetNode.id] : []
+      };
+    });
+    changeInspector = {
+      schemaVersion: 1,
+      mode: nodes.length > 0 || exactFiles.length > 0 ? "fallback" : "empty",
+      badge: { kind: "snapshot", label: ov?.branch ? `${ov.branch} snapshot` : "Snapshot" },
+      freshness: d?.freshness || ov?.freshness || { status: "live", stale: false },
+      defaultSelection: {
+        filePath: nodes[0]?.filePath || exactFiles[0]?.filePath || null,
+        nodeId: nodes[0]?.id || null
+      },
+      notches: {
+        plainWhy: {
+          label: "Plain Why",
+          headline: String(d?.xray?.plain?.headline || d?.tldrHeadline || "Summary of recent changes."),
+          bullets
+        },
+        concreteFlow: {
+          label: "Concrete Flow",
+          maxSidebarNodes: 6,
+          totalFilesChanged: Math.max(nodes.length, exactFiles.length),
+          overflowCount: 0,
+          nodes,
+          edges
+        },
+        exactCode: {
+          label: "Exact Code",
+          files: exactFiles
+        }
+      }
+    };
+  }
+
+  const rawStudyGuide = panelState?.studyGuide && typeof panelState.studyGuide === "object" ? panelState.studyGuide : null;
+  const cards = Array.isArray(rawStudyGuide?.cards) ? rawStudyGuide.cards : [];
+  const studyGuide = {
+    isEmpty: cards.length === 0,
+    emptyMessage:
+      typeof rawStudyGuide?.emptyMessage === "string" && rawStudyGuide.emptyMessage.trim()
+        ? rawStudyGuide.emptyMessage.trim()
+        : STUDY_GUIDE_EMPTY_STATE_COPY,
+    cards
+  };
+  const mutedStudyConcepts = Array.isArray(panelState?.mutedStudyConcepts)
+    ? panelState.mutedStudyConcepts.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim())
+    : Array.isArray(rawStudyGuide?.mutedConceptIds)
+      ? rawStudyGuide.mutedConceptIds.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim())
+      : [];
+
+  const selection = {
+    filePath: viewState.selection.filePath || changeInspector?.defaultSelection?.filePath || null,
+    nodeId: viewState.selection.nodeId || changeInspector?.defaultSelection?.nodeId || null
+  };
+
+  return {
+    repoOverview: {
+      repoName,
+      anchorLabel,
+      branch: ov?.branch || null,
+      shortHash: ov?.shortHash || null,
+      summary: String(ov?.summary || "").trim()
+    },
+    changeInspector,
+    studyGuide,
+    mutedStudyConcepts,
+    viewState: {
+      ...viewState,
+      selection
+    }
+  };
+}
+
 export function generateStandaloneHtmlArtifact(panelState, options = {}) {
   const d = ensureDebriefEnriched(panelState?.currentDebrief || createWelcomeDebrief(panelState?.projectName || "Workspace"), panelState);
   const isBug = d.responseType === "bug";
-  const personaObj = PERSONAS.find((p) => p.id === (d.persona || panelState?.activePersona)) || PERSONAS[0];
   const metrics = d.ste100Metrics || computeSte100Metrics(d);
   const diagram = d.diagram || buildDefaultDiagram(d);
   const grammar = String(diagram.grammar || "subway-map");
@@ -2101,15 +2355,25 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
   const waitingChips = waitingState === "none" ? [] : Array.isArray(waiting.chips) ? waiting.chips : [];
   const techProofLines = Array.isArray(d.xray?.tech?.proofLines) ? d.xray.tech.proofLines.map(String) : [];
 
-  // Story 6.6 — the DATA payload carries the 5-grammar diagram spec (with
-  // techTitle/groups/techLabel nodes), the Canvas tour scenes, touched files,
-  // and the waiting strip so every export interaction stays local: zero RPC,
-  // zero external URLs. `<` stays escaped as \u003c (C8/XSS contract).
+  // Story 17.2 — normalize wide-stage brief data & continuity viewState.
+  const normalizedViewState = normalizeExportViewState(options?.viewState);
+  const wideBrief = buildExportWideBriefPayload(panelState, d, diagram, normalizedViewState);
+
+  // Story 6.6 & 17.2 — the DATA payload carries the 5-grammar diagram spec,
+  // Canvas tour scenes, touched files, waiting strip, plus VibeCompass wide
+  // brief payloads (repoOverview, changeInspector, studyGuide, viewState) so
+  // every export interaction stays local: zero RPC, zero external URLs. `<`
+  // stays escaped as \u003c (C8/XSS contract).
   const payloadJson = JSON.stringify({
     diagram,
     scenes,
     touchedFiles: d.touchedFiles || [],
-    waiting
+    waiting,
+    repoOverview: wideBrief.repoOverview,
+    changeInspector: wideBrief.changeInspector,
+    studyGuide: wideBrief.studyGuide,
+    mutedStudyConcepts: wideBrief.mutedStudyConcepts,
+    viewState: wideBrief.viewState
   }).replace(/</g, "\\u003c");
 
   // Dual-coded X-Ray helper — the same buildXrayDualCodedMarkup contract the
@@ -2161,7 +2425,7 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
       <span class="install-offline-note" id="installOfflineNote" hidden>Offline export — install ${escapeHtml(stage2TargetPlugin)} from the live panel or the ZCode plugin marketplace.</span>
     </div>
     <div class="stage2-stage">
-      <span class="telemetry-pill" id="stage2TelemetryPill" role="status" aria-label="Export telemetry">${escapeHtml(verdict)} · ${escapeHtml(verifyText)} · 📖 ~${metrics.estimatedReadSeconds}s · STE-80 ${metrics.score}%</span>
+      <span class="telemetry-pill" id="stage2TelemetryPill" role="status" aria-label="Export telemetry">${escapeHtml(verdict)} · ${escapeHtml(verifyText)} · 📖 ~${metrics.estimatedReadSeconds}s · Clarity ${metrics.score}%</span>
       <div class="stage2-deep-grid">
       ${stage2Cards
         .map(
@@ -2177,6 +2441,195 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
   const timestamp = d.createdAt
     ? new Date(d.createdAt).toISOString().slice(11, 16)
     : "Latest Turn";
+
+  // Story 17.2 — Build VibeCompass Wide-Stage Browser Brief (#vcWideBrief)
+  const vcNotchId = wideBrief.viewState.notchId;
+  const vcNotches = wideBrief.changeInspector?.notches || {};
+  const vcPlainWhy = vcNotches.plainWhy || {};
+  const vcConcreteFlow = vcNotches.concreteFlow || {};
+  const vcExactCode = vcNotches.exactCode || {};
+  const vcFreshness = wideBrief.changeInspector?.freshness || d.freshness || { status: "live" };
+  const vcFreshStatus = ["live", "stale", "degraded"].includes(vcFreshness.status) ? vcFreshness.status : "live";
+  const vcFreshText = vcFreshStatus === "stale" ? "Edited on disk" : vcFreshStatus === "degraded" ? "Can't verify" : "Live on disk";
+  const vcBullets = Array.isArray(vcPlainWhy.bullets) ? vcPlainWhy.bullets.slice(0, 5) : [];
+  const vcBulletsMarkup = vcBullets.length > 0
+    ? vcBullets
+        .map((b, idx) => {
+          const bLabel = String(b?.label || `Change ${idx + 1}`).trim();
+          const bText = String(b?.text || "").trim();
+          const bAnchorHtml = b?.anchor ? vcBuildFileLinkHtml(b.anchor, "vc-bullet-anchor") : "";
+          return `<li class="vc-bullet-item"><span class="vc-bullet-label">${escapeHtml(bLabel)}</span><span class="vc-bullet-text">${escapeHtml(bText)}</span>${bAnchorHtml}</li>`;
+        })
+        .join("\n          ")
+    : `<li class="vc-bullet-item"><span class="vc-bullet-text">No file-level bullets recorded for this snapshot.</span></li>`;
+
+  const vcExactFiles = Array.isArray(vcExactCode.files) ? vcExactCode.files.slice(0, 24) : [];
+  const vcCodeProofMarkup = vcExactFiles.length > 0
+    ? vcExactFiles
+        .map((file, fileIdx) => {
+          const fp = String(file?.filePath || "").trim();
+          const snippetId = `vcSnippet_${vcSafeDomId(fp, `file_${fileIdx}`)}`;
+          const anchorHtml = file?.existsOnDisk !== false
+            ? vcBuildFileLinkHtml(file?.anchor || (fp ? { filePath: fp, line: 1 } : null), "vc-code-file-link")
+            : `<span class="vc-code-file-name">${escapeHtml(fp || "Removed file")}</span>`;
+          const added = Number.isFinite(Number(file?.added)) ? Number(file.added) : 0;
+          const removed = Number.isFinite(Number(file?.removed)) ? Number(file.removed) : 0;
+          let bodyHtml = "";
+          if (file?.existsOnDisk === false) {
+            bodyHtml = `<p class="vc-code-note">Removed from disk — no live line link.</p>`;
+          } else if (file?.isBinary) {
+            bodyHtml = `<p class="vc-code-note">Binary file — line preview unavailable.</p>`;
+          } else {
+            const hunks = Array.isArray(file?.hunks) ? file.hunks.slice(0, 6) : [];
+            if (hunks.length === 0) {
+              bodyHtml = `<p class="vc-code-note">No line hunks captured for this file.</p>`;
+            } else {
+              bodyHtml = hunks
+                .map((h) => {
+                  const fallbackLine = Number.isSafeInteger(Number(h?.firstChangedLine)) && Number(h.firstChangedLine) >= 1
+                    ? Number(h.firstChangedLine)
+                    : Number.isSafeInteger(Number(h?.newStart)) && Number(h.newStart) >= 1
+                      ? Number(h.newStart)
+                      : 1;
+                  const hAnchor = vcBuildFileLinkHtml(h?.anchor || (fp ? { filePath: fp, line: fallbackLine } : null), "vc-code-hunk-link");
+                  const ctxText = typeof h?.context === "string" && h.context.trim()
+                    ? `<span class="vc-code-context">${escapeHtml(h.context.trim())}</span>`
+                    : "";
+                  const lines = Array.isArray(h?.lines) ? h.lines.slice(0, 24) : [];
+                  const linesHtml = lines
+                    .map((ln) => {
+                      const kind = ln?.type === "add" || ln?.type === "del" ? ln.type : "context";
+                      const lineCls = kind === "add" ? "vc-code-line is-added" : kind === "del" ? "vc-code-line is-removed" : "vc-code-line is-context";
+                      const sign = kind === "add" ? "+" : kind === "del" ? "-" : " ";
+                      const num = kind === "del" ? ln?.oldLine || "" : ln?.newLine || ln?.oldLine || "";
+                      return `<div class="${lineCls}"><span class="vc-code-num">${escapeHtml(String(num))}</span><span class="vc-code-sign">${sign}</span><span class="vc-code-text">${escapeHtml(String(ln?.text ?? ""))}</span></div>`;
+                    })
+                    .join("");
+                  return `<div class="vc-code-hunk"><div class="vc-code-hunk-head">${hAnchor}${ctxText}</div><div class="vc-code-lines">${linesHtml}</div></div>`;
+                })
+                .join("");
+            }
+          }
+          return `<section class="vc-code-file" id="${escapeHtml(snippetId)}" data-file-path="${escapeHtml(fp)}"><div class="vc-code-file-head">${anchorHtml}<span class="vc-code-meta">+${added} -${removed}</span></div>${bodyHtml}</section>`;
+        })
+        .join("\n          ")
+    : `<p class="vc-empty-note">No code hunks captured for this snapshot.</p>`;
+
+  const vcMutedSet = new Set(wideBrief.mutedStudyConcepts);
+  const vcStudyCards = Array.isArray(wideBrief.studyGuide?.cards) ? wideBrief.studyGuide.cards : [];
+  const vcStudyCardsMarkup = vcStudyCards.length > 0
+    ? vcStudyCards
+        .map((card, idx) => {
+          const cid = String(card?.id || `concept-${idx + 1}`);
+          const safeId = vcSafeDomId(cid, `concept_${idx}`);
+          const isMuted = vcMutedSet.has(cid);
+          const title = String(card?.title || card?.slug || "Concept");
+          const category = String(card?.category || "").trim();
+          const summary = String(card?.summary || "").trim();
+          const inRepo = String(card?.inThisRepo || "").trim();
+          const anchors = (Array.isArray(card?.anchors) ? card.anchors : []).slice(0, 3);
+          const anchorsHtml = anchors.map((a) => vcBuildFileLinkHtml(a, "vc-concept-anchor")).filter(Boolean).join("");
+          return `<article class="vc-concept-card${isMuted ? " is-muted" : ""}" id="vcConceptCard_${escapeHtml(safeId)}" data-concept-id="${escapeHtml(cid)}" data-muted="${isMuted ? "true" : "false"}">
+            <div class="vc-concept-head">
+              <div class="vc-concept-title-group">
+                ${category ? `<span class="vc-concept-pill">${escapeHtml(category)}</span>` : ""}
+                <h4 class="vc-concept-title">${escapeHtml(title)}</h4>
+              </div>
+              <button type="button" class="vc-mute-btn" data-concept-id="${escapeHtml(cid)}" aria-pressed="${isMuted ? "true" : "false"}">${isMuted ? "Show again" : "Already know this"}</button>
+            </div>
+            <div class="vc-concept-body"${isMuted ? " hidden style=\"display:none\"" : ""}>
+              ${summary ? `<p class="vc-concept-summary">${escapeHtml(summary)}</p>` : ""}
+              ${inRepo ? `<p class="vc-concept-repo">${escapeHtml(inRepo)}</p>` : ""}
+              ${anchorsHtml ? `<div class="vc-concept-anchors">${anchorsHtml}</div>` : ""}
+            </div>
+          </article>`;
+        })
+        .join("\n        ")
+    : `<p class="vc-empty-note" id="vcStudyGuideEmptyNote">${escapeHtml(wideBrief.studyGuide.emptyMessage)}</p>`;
+
+  const vcWideBriefMarkup = `
+  <section class="vc-wide-shell" id="vcWideBrief" role="region" aria-label="Workspace wide brief">
+    <header class="vc-wide-header" id="vcWideHeader">
+      <div class="vc-wide-identity">
+        <div class="vc-wide-badges">
+          <span class="vc-snapshot-badge" id="vcOfflineBadge">Offline snapshot</span>
+          <span class="vc-anchor-pill">${escapeHtml(wideBrief.repoOverview.anchorLabel)}</span>
+          <span class="vc-freshness-pill is-${escapeHtml(vcFreshStatus)}" id="vcFreshnessPill">${escapeHtml(vcFreshText)}</span>
+        </div>
+        <h2 class="vc-wide-title" id="vcWideTitle">${escapeHtml(wideBrief.repoOverview.repoName)} — Workspace Brief</h2>
+        ${wideBrief.repoOverview.summary ? `<p class="vc-wide-summary">${escapeHtml(wideBrief.repoOverview.summary)}</p>` : ""}
+      </div>
+      <div class="vc-zoom-dial" id="vcZoomDial" role="radiogroup" aria-label="Detail level">
+        <button type="button" class="vc-zoom-notch" id="vcZoomPlainWhy" role="radio" data-notch="plain-why" aria-checked="${vcNotchId === "plain-why" ? "true" : "false"}" tabindex="${vcNotchId === "plain-why" ? "0" : "-1"}">Plain Why</button>
+        <button type="button" class="vc-zoom-notch" id="vcZoomConcreteFlow" role="radio" data-notch="concrete-flow" aria-checked="${vcNotchId === "concrete-flow" ? "true" : "false"}" tabindex="${vcNotchId === "concrete-flow" ? "0" : "-1"}">Concrete Flow</button>
+        <button type="button" class="vc-zoom-notch" id="vcZoomExactCode" role="radio" data-notch="exact-code" aria-checked="${vcNotchId === "exact-code" ? "true" : "false"}" tabindex="${vcNotchId === "exact-code" ? "0" : "-1"}">Exact Code</button>
+      </div>
+    </header>
+
+    <div class="vc-wide-grid" id="vcWideGrid">
+      <div class="vc-wide-primary" id="vcWidePrimary">
+        <div class="vc-notch-panel" id="vcNotchPanelPlainWhy" data-notch-panel="plain-why"${vcNotchId === "plain-why" ? "" : " hidden style=\"display:none\""}>
+          <h3 class="vc-section-heading">Why it changed</h3>
+          <p class="vc-plain-headline" id="vcPlainWhyHeadline">${escapeHtml(String(vcPlainWhy.headline || d.tldrHeadline || ""))}</p>
+          <ul class="vc-bullets" id="vcPlainWhyBullets">
+          ${vcBulletsMarkup}
+          </ul>
+        </div>
+
+        <div class="vc-notch-panel" id="vcNotchPanelConcreteFlow" data-notch-panel="concrete-flow"${vcNotchId === "concrete-flow" ? "" : " hidden style=\"display:none\""}>
+          <div class="vc-flow-head">
+            <h3 class="vc-section-heading">Concrete flow map</h3>
+            <span class="vc-flow-meta">${escapeHtml(String(Array.isArray(vcConcreteFlow.nodes) ? vcConcreteFlow.nodes.length : 0))} item(s)</span>
+          </div>
+          <div class="vc-flow-canvas is-${escapeHtml(vcFreshStatus)}" id="vcFlowCanvasWrap" data-freshness-state="${escapeHtml(vcFreshStatus)}">
+            <svg id="vcFlowCanvasSvg" class="vc-flow-canvas-svg" viewBox="0 0 760 220" role="group" aria-label="Interactive flow map — select a node or arrow to inspect"></svg>
+          </div>
+          <p class="vc-flow-hint">Click or press Enter on any box or numbered arrow to inspect its role and code link.</p>
+        </div>
+
+        <div class="vc-notch-panel" id="vcNotchPanelExactCode" data-notch-panel="exact-code"${vcNotchId === "exact-code" ? "" : " hidden style=\"display:none\""}>
+          <h3 class="vc-section-heading">Code proof</h3>
+          <div class="vc-code-proof" id="vcCodeProofPane">
+          ${vcCodeProofMarkup}
+          </div>
+        </div>
+      </div>
+
+      <aside class="vc-wide-aside" id="vcWideAside" aria-label="Selection inspector and offline notes">
+        <div class="vc-detail-card" id="vcNodeDetailCard" role="region" aria-label="Selected item details">
+          <h3 class="vc-section-heading">Selected item</h3>
+          <p class="vc-detail-body" id="vcNodeDetailBody">Select a flow box, arrow, or file link to inspect its role and jump to its code snippet.</p>
+          <div class="vc-detail-anchors" id="vcNodeDetailAnchors"></div>
+        </div>
+
+        <div class="vc-feedback-card" id="vcLocalFeedbackCard">
+          <h3 class="vc-section-heading">Local review notes</h3>
+          <label class="vc-feedback-label" for="vcLocalNoteInput">Draft a note or question to bring back to ZCode</label>
+          <textarea class="vc-note-input" id="vcLocalNoteInput" rows="3" placeholder="Add your review note or follow-up question…"></textarea>
+          <div class="vc-feedback-actions">
+            <button type="button" class="btn vc-copy-prompt-btn" id="vcCopyPromptBtn">Copy prompt for ZCode</button>
+          </div>
+          <pre class="vc-prompt-preview" id="vcPromptPreview" hidden style="display:none"></pre>
+          <div class="vc-zcode-boundary" id="vcZcodeOnlyNote" role="note">
+            <strong>Offline vs. live ZCode boundary:</strong> Zoom dial, flow map inspection, code proof, &lt;file&gt;:&lt;line&gt; jump &amp; copy, local Already know this card state, and prompt copy work offline here. Saving permanent lessons (<code>vibe_debrief_confirm_lesson</code>), live disk freshness refresh (<code>vibe_debrief_get_state</code>), live Explain this AI queries, and persistent <code>.zcode/</code> updates require live ZCode.
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="vc-study-guide-section" id="vcStudyGuideSection">
+      <div class="vc-study-head">
+        <h3 class="vc-section-heading">Project Study Guide</h3>
+        <span class="vc-study-sub">Concepts anchored to real files in this project</span>
+      </div>
+      <div class="vc-study-guide-grid" id="vcStudyGuideGrid">
+        ${vcStudyCardsMarkup}
+      </div>
+    </div>
+
+    <div class="vc-offline-toast" id="vcOfflineToast" role="status" aria-live="polite" hidden style="display:none"></div>
+  </section>
+`;
 
   // Story 6.2 — Waiting On You strip (5 states). Offline export: chips select
   // locally and surface the prompt to send from the live panel; no ui/message.
@@ -2291,20 +2744,26 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Vibe Debrief Artifact · ${escapeHtml(panelState?.projectName || "Workspace")}</title>
+  <title>VibeCompass Snapshot · ${escapeHtml(panelState?.projectName || "Workspace")}</title>
   <style>
     :root {
       /* DESIGN.md Dark HUD tokens */
       --bg-app:#090d13; --bg-surface:#101620; --bg-panel:#121924; --bg-card:#182130; --bg-card-hover:#1e293b; --bg-elevated:#0d131c;
       --border:rgba(148,163,184,0.14); --border-strong:rgba(148,163,184,0.28); --border-subtle:#1e2738;
       --text-primary:#e7edf6; --text-secondary:#9aa9be; --text-muted:#69788e;
+      --text-on-accent:#06121e;
       --accent:#38bdf8; --accent-soft:rgba(56,189,248,0.14); --accent-border:rgba(56,189,248,0.36);
+      --fresh:#34d399; --fresh-soft:rgba(52,211,153,0.12); --fresh-stroke:rgba(52,211,153,0.44);
+      --stale:#fbbf24; --stale-soft:rgba(251,191,36,0.12); --stale-stroke:rgba(251,191,36,0.52);
       --ok:#34d399; --ok-soft:rgba(52,211,153,0.13); --ok-border:rgba(52,211,153,0.36);
       --warn:#fbbf24; --warn-soft:rgba(251,191,36,0.14); --warn-border:rgba(251,191,36,0.38);
       --risk:#fb7185; --risk-soft:rgba(251,113,133,0.14); --risk-border:rgba(251,113,133,0.38);
+      --guide:#a78bfa; --guide-soft:rgba(167,139,250,0.14); --guide-border:rgba(167,139,250,0.35);
       --purple:#a78bfa; --teal:#2dd4bf;
       --text-on-warn:#140d00; --telemetry-pill-bg:#0c111ad6; --grid-dot:#94a3b81f;
       --explainer-stage-bg:#070b12; --canvas-grid-line:rgba(56,189,248,0.08);
+      --rounded-xs:5px; --rounded-sm:8px; --rounded-md:12px; --rounded-lg:16px; --rounded-shell:18px; --rounded-full:9999px;
+      --canvas-padding:24px; --card-padding:16px;
       /* Legacy artifact aliases mapped to DESIGN.md tokens */
       --bg:var(--bg-app); --card:var(--bg-card); --panel:var(--bg-panel); --text:var(--text-primary); --muted:var(--text-secondary); --bad:var(--risk);
     }
@@ -2314,10 +2773,14 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
         --bg-app:#efeae0; --bg-surface:#f7f4ec; --bg-panel:#fbf9f4; --bg-card:#ffffff; --bg-card-hover:#f3efe6; --bg-elevated:#f1ece1;
         --border:rgba(30,41,59,0.12); --border-strong:rgba(30,41,59,0.24); --border-subtle:#e2dcd0;
         --text-primary:#17202e; --text-secondary:#4c5a6d; --text-muted:#768396;
+        --text-on-accent:#06121e;
         --accent:#0284c7; --accent-soft:rgba(2,132,199,0.1); --accent-border:rgba(2,132,199,0.34);
+        --fresh:#059669; --fresh-soft:rgba(5,150,105,0.1); --fresh-stroke:rgba(5,150,105,0.44);
+        --stale:#b45309; --stale-soft:rgba(217,119,6,0.12); --stale-stroke:rgba(217,119,6,0.52);
         --ok:#059669; --ok-soft:rgba(5,150,105,0.1); --ok-border:rgba(5,150,105,0.34);
         --warn:#b45309; --warn-soft:rgba(217,119,6,0.12); --warn-border:rgba(217,119,6,0.36);
         --risk:#be123c; --risk-soft:rgba(225,29,72,0.1); --risk-border:rgba(225,29,72,0.34);
+        --guide:#6d28d9; --guide-soft:rgba(109,40,217,0.1); --guide-border:rgba(109,40,217,0.3);
         --purple:#6d28d9; --teal:#0d9488;
         --text-on-warn:#ffffff; --telemetry-pill-bg:#0c111ad6; --grid-dot:rgba(30,41,59,0.12);
         --explainer-stage-bg:#f1ece1; --canvas-grid-line:rgba(2,132,199,0.08);
@@ -2329,7 +2792,7 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
     .dnode:hover rect, .dnode:focus-visible rect { stroke-width:2.6; }
     .script-summary { cursor:pointer; color:var(--accent); font-weight:700; }
     body { margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif; line-height:1.55; }
-    .wrap { max-width:960px; margin:0 auto; }
+    .wrap { max-width:1080px; margin:0 auto; }
     .hero { background:linear-gradient(145deg,var(--card),var(--panel)); border:1px solid var(--border); border-radius:14px; padding:20px; margin-bottom:16px; }
     .pills { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-size:12px; font-weight:700; }
     .pill { padding:3px 10px; border-radius:999px; border:1px solid var(--border); background:var(--bg); }
@@ -2445,6 +2908,85 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
        prefers-reduced-motion rule above). */
     .dash-flow { stroke-dasharray:5 4; animation:flowDash 1.4s linear infinite; }
     @keyframes flowDash { to { stroke-dashoffset:-18; } }
+    /* Story 17.2 — VibeCompass Wide-Stage Browser Brief (max-width 1080px, 62/38 split) */
+    .vc-wide-shell { background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:var(--rounded-shell); padding:var(--canvas-padding); margin-bottom:18px; }
+    .vc-wide-header { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:12px; padding-bottom:14px; border-bottom:1px solid var(--border); margin-bottom:16px; }
+    .vc-wide-identity { flex:1 1 360px; min-width:0; }
+    .vc-wide-badges { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; align-items:center; }
+    .vc-snapshot-badge, .vc-anchor-pill, .vc-freshness-pill { font-size:11px; font-weight:600; padding:3px 9px; border-radius:var(--rounded-full); border:1px solid var(--border); background:var(--bg-elevated); color:var(--text-secondary); }
+    .vc-snapshot-badge { border-color:var(--accent-border); background:var(--accent-soft); color:var(--accent); }
+    .vc-freshness-pill.is-live { border-color:var(--fresh-stroke); background:var(--fresh-soft); color:var(--fresh); }
+    .vc-freshness-pill.is-stale { border-color:var(--stale-stroke); background:var(--stale-soft); color:var(--stale); border-style:dashed; }
+    .vc-freshness-pill.is-degraded { border-color:var(--risk-border); background:var(--risk-soft); color:var(--risk); border-style:dashed; }
+    .vc-wide-title { margin:0 0 4px; font-size:18px; font-weight:700; line-height:1.3; color:var(--text-primary); }
+    .vc-wide-summary { margin:0; font-size:13px; color:var(--text-secondary); }
+    .vc-zoom-dial { display:inline-flex; flex-wrap:wrap; gap:4px; padding:4px; border-radius:var(--rounded-full); border:1px solid var(--border); background:var(--bg-elevated); }
+    .vc-zoom-notch { appearance:none; border:1px solid transparent; background:transparent; color:var(--text-secondary); border-radius:var(--rounded-full); padding:6px 12px; font-family:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+    .vc-zoom-notch[aria-checked="true"] { background:var(--bg-card); border-color:var(--accent-border); color:var(--text-primary); }
+    .vc-wide-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; align-items:start; }
+    @media (min-width:960px) { .vc-wide-grid { grid-template-columns:minmax(0,62fr) minmax(0,38fr); } }
+    .vc-wide-primary, .vc-wide-aside { min-width:0; display:flex; flex-direction:column; gap:14px; }
+    .vc-notch-panel { background:var(--bg-panel); border:1px solid var(--border); border-radius:var(--rounded-md); padding:var(--card-padding); }
+    .vc-section-heading { margin:0 0 8px; font-size:13.5px; font-weight:600; color:var(--text-primary); }
+    .vc-plain-headline { margin:0 0 10px; font-size:14px; font-weight:600; color:var(--text-primary); }
+    .vc-bullets { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+    .vc-bullet-item { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 10px; border-radius:var(--rounded-sm); border:1px solid var(--border); background:var(--bg-card); font-size:12.5px; }
+    .vc-bullet-label { font-size:11px; font-weight:700; padding:2px 7px; border-radius:var(--rounded-xs); background:var(--accent-soft); border:1px solid var(--accent-border); color:var(--accent); }
+    .vc-bullet-text { flex:1 1 200px; color:var(--text-primary); overflow-wrap:anywhere; }
+    .vc-file-link { appearance:none; display:inline-flex; align-items:center; padding:3px 8px; border-radius:var(--rounded-xs); border:1px solid var(--border-strong); background:var(--bg-card); color:var(--text-primary); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px; font-weight:600; cursor:pointer; max-width:100%; overflow-wrap:anywhere; text-align:left; }
+    .vc-file-link:hover { background:var(--accent-soft); border-color:var(--accent-border); color:var(--accent); }
+    .vc-flow-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+    .vc-flow-meta { font-size:11.5px; color:var(--text-secondary); }
+    .vc-flow-canvas { background:var(--bg-elevated); background-image:radial-gradient(var(--grid-dot) 1px, transparent 1px); background-size:18px 18px; border:1px solid var(--border); border-radius:var(--rounded-md); padding:8px; }
+    .vc-flow-canvas.is-live { border-color:var(--fresh-stroke); }
+    .vc-flow-canvas.is-stale { border-color:var(--stale-stroke); border-style:dashed; }
+    .vc-flow-canvas.is-degraded { border-color:var(--risk-border); border-style:dashed; }
+    .vc-flow-canvas-svg { width:100%; height:auto; display:block; }
+    .vc-flow-node, .vc-flow-edge { cursor:pointer; }
+    .vc-flow-node:focus-visible, .vc-flow-edge:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+    .vc-flow-hint { margin:8px 0 0; font-size:12px; color:var(--text-secondary); }
+    .vc-code-proof { display:flex; flex-direction:column; gap:12px; }
+    .vc-code-file { background:var(--bg-elevated); border:1px solid var(--border); border-radius:var(--rounded-md); padding:10px; }
+    .vc-code-file.is-focused-snippet { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent-border); }
+    .vc-code-file-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
+    .vc-code-file-name { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11.5px; color:var(--text-secondary); }
+    .vc-code-meta { font-size:11px; color:var(--text-secondary); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+    .vc-code-note { margin:0; font-size:12px; color:var(--text-secondary); }
+    .vc-code-hunk { margin-top:6px; border:1px solid var(--border-subtle); border-radius:var(--rounded-sm); overflow:hidden; }
+    .vc-code-hunk-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:5px 8px; background:var(--bg-card); border-bottom:1px solid var(--border); }
+    .vc-code-context { font-size:11px; color:var(--text-secondary); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+    .vc-code-lines { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11.5px; line-height:1.48; overflow-x:auto; }
+    .vc-code-line { display:grid; grid-template-columns:38px 16px minmax(0,1fr); gap:4px; padding:1px 8px; white-space:pre-wrap; word-break:break-word; }
+    .vc-code-line.is-added { background:var(--fresh-soft); }
+    .vc-code-line.is-removed { background:var(--risk-soft); }
+    .vc-code-num { color:var(--text-muted); text-align:right; user-select:none; }
+    .vc-code-sign { color:var(--text-secondary); user-select:none; }
+    .vc-code-text { color:var(--text-primary); }
+    .vc-detail-card, .vc-feedback-card { background:var(--bg-card); border:1px solid var(--border); border-radius:var(--rounded-md); padding:var(--card-padding); }
+    .vc-detail-body { margin:0 0 8px; font-size:12.5px; color:var(--text-secondary); overflow-wrap:anywhere; }
+    .vc-detail-anchors { display:flex; flex-wrap:wrap; gap:6px; }
+    .vc-feedback-label { display:block; font-size:12px; color:var(--text-secondary); margin-bottom:6px; }
+    .vc-note-input { width:100%; background:var(--bg-elevated); color:var(--text-primary); border:1px solid var(--border-strong); border-radius:var(--rounded-sm); padding:8px 10px; font-family:inherit; font-size:12.5px; resize:vertical; }
+    .vc-feedback-actions { margin-top:8px; display:flex; gap:8px; flex-wrap:wrap; }
+    .vc-prompt-preview { margin:8px 0 0; padding:8px 10px; background:var(--bg-elevated); border:1px solid var(--border); border-radius:var(--rounded-sm); font-size:11.5px; color:var(--text-primary); white-space:pre-wrap; overflow-wrap:anywhere; }
+    .vc-zcode-boundary { margin-top:10px; padding:8px 10px; border-radius:var(--rounded-sm); border:1px solid var(--border); background:var(--bg-elevated); font-size:11.5px; color:var(--text-secondary); }
+    .vc-study-guide-section { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
+    .vc-study-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+    .vc-study-sub { font-size:12px; color:var(--text-secondary); }
+    .vc-study-guide-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }
+    .vc-concept-card { background:var(--bg-card); border:1px solid var(--border); border-radius:var(--rounded-md); padding:var(--card-padding); display:flex; flex-direction:column; gap:8px; }
+    .vc-concept-card.is-muted { padding:10px 14px; background:var(--bg-elevated); }
+    .vc-concept-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    .vc-concept-title-group { display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0; }
+    .vc-concept-pill { font-size:10.5px; font-weight:700; padding:2px 7px; border-radius:var(--rounded-full); background:var(--guide-soft); border:1px solid var(--guide-border); color:var(--guide); }
+    .vc-concept-title { margin:0; font-size:13.5px; font-weight:700; color:var(--text-primary); }
+    .vc-mute-btn { appearance:none; border:1px solid var(--border-strong); background:var(--bg-elevated); color:var(--text-secondary); border-radius:var(--rounded-xs); padding:4px 8px; font-size:11px; font-weight:600; cursor:pointer; }
+    .vc-mute-btn:hover { border-color:var(--accent-border); color:var(--text-primary); }
+    .vc-concept-summary { margin:0 0 6px; font-size:12.5px; color:var(--text-primary); }
+    .vc-concept-repo { margin:0 0 8px; font-size:12px; color:var(--text-secondary); }
+    .vc-concept-anchors { display:flex; flex-wrap:wrap; gap:6px; }
+    .vc-empty-note { margin:0; font-size:12.5px; color:var(--text-secondary); }
+    .vc-offline-toast { margin-top:12px; padding:8px 12px; border-radius:var(--rounded-sm); border:1px solid var(--fresh-stroke); background:var(--fresh-soft); color:var(--text-primary); font-size:12px; font-weight:600; }
     /* Story 6.6 — Field Desk Light semantic wash overrides placed after base
        rules so cascade applies >= 13.3:1 ink over soft fills in light mode. */
     @media (prefers-color-scheme: light) {
@@ -2471,19 +3013,26 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
       .wait-badge.reply,
       .pill.grammar,
       .missing-banner strong,
-      .unclear-title { color:var(--text-primary); }
+      .unclear-title,
+      .vc-snapshot-badge,
+      .vc-freshness-pill,
+      .vc-bullet-label,
+      .vc-file-link:hover,
+      .vc-concept-pill,
+      .vc-offline-toast { color:var(--text-primary); }
     }
   </style>
 </head>
 <body data-xray-mode="plain">
 <div class="wrap">
+${vcWideBriefMarkup}
   <div class="hero radar-card" role="region" aria-label="10 second radar summary">
     <div class="radar-top">
       <div class="radar-badges">
         <span class="pill ${verdictCls}" id="radarVerdictPill">${escapeHtml(verdict)}</span>
         <span class="pill ${verifyCls}" id="radarVerifyCount">${escapeHtml(verifyText)}</span>
       </div>
-      <button class="xray-toggle" id="btnXrayToggle" type="button" data-mode="plain" aria-pressed="false" aria-label="Toggle X-Ray Plain and Technical view" title="Swap Plain STE-80 and Technical symbols locally (no network)">⚡ X-Ray</button>
+      <button class="xray-toggle" id="btnXrayToggle" type="button" data-mode="plain" aria-pressed="false" aria-label="Toggle X-Ray Plain and Technical view" title="Swap Plain and Technical labels locally (no network)">⚡ X-Ray</button>
     </div>
     <h1 class="tldr-headline" id="tldrHeadline">${dual(
       d.xray?.plain?.headline || d.tldrHeadline,
@@ -2492,8 +3041,8 @@ export function generateStandaloneHtmlArtifact(panelState, options = {}) {
     )}</h1>
     <div class="radar-meta-row">
       <span class="pill ${isBug ? "bug" : "impl"}" id="activeModePill">${isBug ? "🐛 BUG FIX" : "🚀 IMPLEMENTATION"}</span>
-      <span class="pill">${escapeHtml(personaObj.badge)}</span>
-      <span class="pill ste">📖 ~${metrics.estimatedReadSeconds}s · ${escapeHtml(metrics.grade)} (${metrics.score}%)</span>
+      <span class="pill">VibeCompass</span>
+      <span class="pill ste">📖 ~${metrics.estimatedReadSeconds}s · ${escapeHtml(metrics.grade === "STE-80" ? "Clear" : metrics.grade)} (${metrics.score}%)</span>
       <span class="pill ${d.complexity?.level === "complex" ? "warn" : ""}">${d.complexity?.level === "complex" ? "🧩 Complex Workflow" : "⚡ Focused Turn"}</span>
       <span class="radar-time">${escapeHtml(timestamp)}</span>
     </div>
@@ -2604,13 +3153,17 @@ ${unclearMarkup}
       return String(cs.getPropertyValue(name) || "").trim();
     }
     return {
-      bgApp: v("--bg-app"), bgCard: v("--bg-card"), bgPanel: v("--bg-panel"), bgElevated: v("--bg-elevated"),
+      bgApp: v("--bg-app"), bgSurface: v("--bg-surface"), bgCard: v("--bg-card"), bgPanel: v("--bg-panel"), bgElevated: v("--bg-elevated"),
       border: v("--border"), borderStrong: v("--border-strong"), borderSubtle: v("--border-subtle"),
-      textPrimary: v("--text-primary"), textSecondary: v("--text-secondary"), textMuted: v("--text-muted"),
+      textPrimary: v("--text-primary"), textSecondary: v("--text-secondary"), textMuted: v("--text-muted"), textOnAccent: v("--text-on-accent"),
       accent: v("--accent"), accentSoft: v("--accent-soft"), accentBorder: v("--accent-border"),
+      fresh: v("--fresh") || v("--ok"), freshSoft: v("--fresh-soft") || v("--ok-soft"), freshStroke: v("--fresh-stroke") || v("--ok-border"),
+      stale: v("--stale") || v("--warn"), staleSoft: v("--stale-soft") || v("--warn-soft"), staleStroke: v("--stale-stroke") || v("--warn-border"),
       ok: v("--ok"), okSoft: v("--ok-soft"), okBorder: v("--ok-border"),
       warn: v("--warn"), warnSoft: v("--warn-soft"), warnBorder: v("--warn-border"),
       risk: v("--risk"), riskSoft: v("--risk-soft"), riskBorder: v("--risk-border"),
+      guide: v("--guide") || v("--purple"), guideSoft: v("--guide-soft"), guideBorder: v("--guide-border"),
+      gridDot: v("--grid-dot") || v("--border"),
       explainerStageBg: v("--explainer-stage-bg"), canvasGridLine: v("--canvas-grid-line")
     };
   }
@@ -3281,8 +3834,391 @@ ${unclearMarkup}
     var note = document.getElementById("installOfflineNote");
     if (note && note.removeAttribute) note.removeAttribute("hidden");
   });
+
+  // ---- Story 17.2 — VibeCompass Wide-Stage Browser Brief offline controller ----
+  var vcCi = (DATA && DATA.changeInspector) ? DATA.changeInspector : {};
+  var vcNotchesData = vcCi.notches || {};
+  var vcFlowData = vcNotchesData.concreteFlow || {};
+  var vcFlowNodes = Array.isArray(vcFlowData.nodes) ? vcFlowData.nodes.slice(0, 16) : [];
+  var vcFlowEdges = Array.isArray(vcFlowData.edges) ? vcFlowData.edges : [];
+  var vcInitVs = (DATA && DATA.viewState) ? DATA.viewState : {};
+  var vcInitSel = (vcInitVs && vcInitVs.selection) ? vcInitVs.selection : {};
+  var vcValidNotches = ["plain-why", "concrete-flow", "exact-code"];
+  var vcState = {
+    notchId: vcValidNotches.indexOf(vcInitVs.notchId) !== -1 ? vcInitVs.notchId : "plain-why",
+    filePath: vcInitSel.filePath || null,
+    nodeId: vcInitSel.nodeId || null,
+    activeEdgeId: vcInitVs.activeEdgeId || null,
+    mutedIds: Array.isArray(DATA && DATA.mutedStudyConcepts) ? DATA.mutedStudyConcepts.slice() : []
+  };
+  var vcToastTimer = null;
+
+  function vcShowToast(msg){
+    var toastEl = document.getElementById("vcOfflineToast");
+    if (!toastEl) return;
+    toastEl.textContent = String(msg || "");
+    if (toastEl.removeAttribute) toastEl.removeAttribute("hidden");
+    if (toastEl.style) toastEl.style.display = "block";
+    if (vcToastTimer) clearTimeout(vcToastTimer);
+    vcToastTimer = setTimeout(function(){
+      if (toastEl.setAttribute) toastEl.setAttribute("hidden", "");
+      if (toastEl.style) toastEl.style.display = "none";
+    }, 4000);
+  }
+
+  function vcCopyText(text, onDone){
+    var clip = typeof navigator !== "undefined" && navigator && navigator.clipboard ? navigator.clipboard : null;
+    if (clip && typeof clip.writeText === "function") {
+      try {
+        var res = clip.writeText(text);
+        if (res && typeof res.then === "function") {
+          res.then(function(){ onDone(true); }, function(){ onDone(false); });
+          return;
+        }
+        onDone(true);
+        return;
+      } catch (e) {}
+    }
+    onDone(false);
+  }
+
+  function vcSafeId(raw){
+    return String(raw || "item").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || "item";
+  }
+
+  function vcSetNotch(nextNotchId, shouldFocus){
+    if (vcValidNotches.indexOf(nextNotchId) === -1) nextNotchId = "plain-why";
+    vcState.notchId = nextNotchId;
+    var dial = document.getElementById("vcZoomDial");
+    var radios = dial && dial.querySelectorAll ? dial.querySelectorAll(".vc-zoom-notch") : [];
+    for (var i = 0; i < radios.length; i++) {
+      var r = radios[i];
+      var isOn = r.getAttribute("data-notch") === nextNotchId;
+      r.setAttribute("aria-checked", isOn ? "true" : "false");
+      r.setAttribute("tabindex", isOn ? "0" : "-1");
+      if (shouldFocus && isOn && typeof r.focus === "function") r.focus();
+    }
+    var panelMap = [
+      { id: "vcNotchPanelPlainWhy", notch: "plain-why" },
+      { id: "vcNotchPanelConcreteFlow", notch: "concrete-flow" },
+      { id: "vcNotchPanelExactCode", notch: "exact-code" }
+    ];
+    for (var j = 0; j < panelMap.length; j++) {
+      var pEl = document.getElementById(panelMap[j].id);
+      if (!pEl) continue;
+      var active = panelMap[j].notch === nextNotchId;
+      if (active) {
+        if (pEl.removeAttribute) pEl.removeAttribute("hidden");
+        if (pEl.style) pEl.style.display = "block";
+      } else {
+        if (pEl.setAttribute) pEl.setAttribute("hidden", "");
+        if (pEl.style) pEl.style.display = "none";
+      }
+    }
+  }
+
+  function vcBindFileLink(btn){
+    if (!btn || btn._vcBound) return;
+    btn._vcBound = true;
+    function activate(){
+      var ref = btn.getAttribute("data-file-ref") || "";
+      var fp = btn.getAttribute("data-file-path") || "";
+      if (!ref) return;
+      vcHandleFileLinkActivate(ref, fp);
+    }
+    btn.addEventListener("click", activate);
+    btn.addEventListener("keydown", function(e){
+      if (e.key === "Enter" || e.key === " ") {
+        if (e.preventDefault) e.preventDefault();
+        activate();
+      }
+    });
+  }
+
+  function vcHandleFileLinkActivate(fileRef, filePath){
+    vcState.filePath = filePath || vcState.filePath;
+    var codePane = document.getElementById("vcCodeProofPane");
+    var matchedSnippet = null;
+    if (codePane && codePane.querySelectorAll && filePath) {
+      var files = codePane.querySelectorAll(".vc-code-file");
+      for (var i = 0; i < files.length; i++) {
+        if (files[i].classList) files[i].classList.remove("is-focused-snippet");
+        if (files[i].getAttribute("data-file-path") === filePath && !matchedSnippet) {
+          matchedSnippet = files[i];
+        }
+      }
+    }
+    if (matchedSnippet) {
+      vcSetNotch("exact-code", false);
+      if (matchedSnippet.classList) matchedSnippet.classList.add("is-focused-snippet");
+      if (typeof matchedSnippet.scrollIntoView === "function") {
+        matchedSnippet.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+    vcCopyText(fileRef, function(copied){
+      if (matchedSnippet) {
+        vcShowToast(copied ? "Copied " + fileRef + " and scrolled to snippet" : "Jumped to " + fileRef);
+      } else {
+        vcShowToast(copied ? "Copied " + fileRef : "Reference: " + fileRef + " (copy unavailable)");
+      }
+    });
+  }
+
+  function vcUpdateDetailCard(summaryText, anchorRef, anchorFilePath){
+    var bodyEl = document.getElementById("vcNodeDetailBody");
+    var anchorsEl = document.getElementById("vcNodeDetailAnchors");
+    if (bodyEl) {
+      bodyEl.textContent = summaryText || "Select a flow box, arrow, or file link to inspect its role and jump to its code snippet.";
+    }
+    if (anchorsEl) {
+      anchorsEl.innerHTML = "";
+      if (anchorRef) {
+        var btn = document.createElement("button");
+        btn.setAttribute("type", "button");
+        btn.className = "vc-file-link";
+        btn.setAttribute("data-file-ref", anchorRef);
+        btn.setAttribute("data-file-path", anchorFilePath || "");
+        btn.textContent = anchorRef;
+        vcBindFileLink(btn);
+        anchorsEl.appendChild(btn);
+      }
+    }
+  }
+
+  function vcRenderFlowCanvas(){
+    var svgEl = document.getElementById("vcFlowCanvasSvg");
+    if (!svgEl) return;
+    var T = resolveTokens();
+    var W = 760;
+    if (!vcFlowNodes.length) {
+      if (svgEl.setAttribute) svgEl.setAttribute("viewBox", "0 0 760 140");
+      svgEl.innerHTML = '<text x="380" y="74" text-anchor="middle" fill="' + esc(T.textSecondary) + '" font-size="13">No flow nodes captured for this snapshot.</text>';
+      return;
+    }
+    var cols = vcFlowNodes.length <= 2 ? vcFlowNodes.length : 3;
+    var padX = 28;
+    var padY = 24;
+    var colGap = 30;
+    var rowGap = 48;
+    var nodeW = cols === 3 ? 214 : 260;
+    var nodeH = 54;
+    var rows = Math.ceil(vcFlowNodes.length / cols);
+    var H = padY * 2 + rows * nodeH + Math.max(0, rows - 1) * rowGap;
+    if (svgEl.setAttribute) svgEl.setAttribute("viewBox", "0 0 " + W + " " + H);
+
+    var pos = {};
+    var nodesMarkup = "";
+    for (var i = 0; i < vcFlowNodes.length; i++) {
+      var n = vcFlowNodes[i];
+      var col = i % cols;
+      var row = Math.floor(i / cols);
+      var x = padX + col * (nodeW + colGap);
+      var y = padY + row * (nodeH + rowGap);
+      var cx = x + nodeW / 2;
+      var cy = y + nodeH / 2;
+      pos[n.id] = { x: x, y: y, w: nodeW, h: nodeH, cx: cx, cy: cy, node: n };
+      var isSel = vcState.nodeId === n.id;
+      var strokeColor = isSel ? T.accent : (n.risk === "high" ? T.risk : T.borderStrong);
+      var fillColor = isSel ? T.accentSoft : T.bgCard;
+      var titleText = String(n.label || n.filePath || n.id).slice(0, 24);
+      var subText = String(n.sublabel || n.role || "").slice(0, 28);
+      nodesMarkup += '<g class="vc-flow-node" id="vcFlowNode_' + esc(vcSafeId(n.id)) + '" tabindex="0" role="button" aria-pressed="' + (isSel ? "true" : "false") + '" aria-label="' + esc(titleText) + '" data-node-id="' + esc(n.id) + '">' +
+        '<rect x="' + x + '" y="' + y + '" width="' + nodeW + '" height="' + nodeH + '" rx="8" fill="' + esc(fillColor) + '" stroke="' + esc(strokeColor) + '" stroke-width="' + (isSel ? "2.4" : "1.5") + '" />' +
+        '<text x="' + (x + 12) + '" y="' + (y + 23) + '" fill="' + esc(T.textPrimary) + '" font-size="11.5" font-weight="700">' + esc(titleText) + '</text>' +
+        (subText ? '<text x="' + (x + 12) + '" y="' + (y + 40) + '" fill="' + esc(T.textSecondary) + '" font-size="10">' + esc(subText) + '</text>' : "") +
+        '</g>';
+    }
+
+    var edgesMarkup = "";
+    for (var ei = 0; ei < vcFlowEdges.length; ei++) {
+      var e = vcFlowEdges[ei];
+      var a = pos[e.from];
+      var b = pos[e.to];
+      if (!a || !b) continue;
+      var edgeId = String(e.id || ("e" + (ei + 1)));
+      var isEdgeSel = vcState.activeEdgeId === edgeId;
+      var mx = Math.round((a.cx + b.cx) / 2);
+      var my = Math.round((a.cy + b.cy) / 2);
+      var stepNum = e.stepNumber || (ei + 1);
+      var edgeStroke = isEdgeSel ? T.accent : T.borderStrong;
+      edgesMarkup += '<g class="vc-flow-edge" id="vcFlowEdge_' + esc(vcSafeId(edgeId)) + '" tabindex="0" role="button" aria-pressed="' + (isEdgeSel ? "true" : "false") + '" aria-label="' + esc("Step " + stepNum + ": " + (e.verb || "connects")) + '" data-edge-id="' + esc(edgeId) + '">' +
+        '<line x1="' + a.cx + '" y1="' + a.cy + '" x2="' + b.cx + '" y2="' + b.cy + '" stroke="' + esc(edgeStroke) + '" stroke-width="' + (isEdgeSel ? "2.4" : "1.6") + '" marker-end="url(#vcFlowArrow)" />' +
+        '<circle cx="' + mx + '" cy="' + my + '" r="9" fill="' + esc(isEdgeSel ? T.accent : T.bgCard) + '" stroke="' + esc(T.accent) + '" stroke-width="1.5" />' +
+        '<text x="' + mx + '" y="' + (my + 3.5) + '" text-anchor="middle" fill="' + esc(isEdgeSel ? T.textOnAccent : T.textPrimary) + '" font-size="9.5" font-weight="700">' + esc(stepNum) + '</text>' +
+        '</g>';
+    }
+
+    var defs = '<defs><marker id="vcFlowArrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="' + esc(T.accent) + '" /></marker></defs>';
+    svgEl.innerHTML = defs + edgesMarkup + nodesMarkup;
+
+    var nodeEls = svgEl.querySelectorAll ? svgEl.querySelectorAll(".vc-flow-node") : [];
+    for (var ni = 0; ni < nodeEls.length; ni++) {
+      (function(gEl){
+        function onNode(fromKb){
+          var nid = gEl.getAttribute("data-node-id");
+          var found = vcFlowNodes.find(function(x){ return x.id === nid; });
+          if (!found) return;
+          vcState.activeEdgeId = null;
+          if (vcState.nodeId === found.id) {
+            vcState.nodeId = null;
+            vcState.filePath = null;
+            vcUpdateDetailCard(null, null, null);
+          } else {
+            vcState.nodeId = found.id;
+            vcState.filePath = found.filePath || null;
+            var aRef = (found.anchor && found.anchor.ref) || (found.filePath ? found.filePath + ":1" : "");
+            var detail = (found.label || found.id) + " — " + (found.role || "Component") + " (risk: " + String(found.risk || "low").toUpperCase() + ")";
+            vcUpdateDetailCard(detail, aRef, found.filePath || "");
+          }
+          vcRenderFlowCanvas();
+          if (fromKb) {
+            var refocused = document.getElementById("vcFlowNode_" + vcSafeId(found.id));
+            if (refocused && typeof refocused.focus === "function") refocused.focus();
+          }
+        }
+        gEl.addEventListener("click", function(){ onNode(false); });
+        gEl.addEventListener("keydown", function(ev){
+          if (ev.key === "Enter" || ev.key === " ") {
+            if (ev.preventDefault) ev.preventDefault();
+            onNode(true);
+          }
+        });
+      })(nodeEls[ni]);
+    }
+
+    var edgeEls = svgEl.querySelectorAll ? svgEl.querySelectorAll(".vc-flow-edge") : [];
+    for (var eIdx = 0; eIdx < edgeEls.length; eIdx++) {
+      (function(gEl){
+        function onEdge(fromKb){
+          var eid = gEl.getAttribute("data-edge-id");
+          var found = vcFlowEdges.find(function(x, i){ return String(x.id || ("e" + (i + 1))) === eid; });
+          if (!found) return;
+          vcState.nodeId = null;
+          if (vcState.activeEdgeId === eid) {
+            vcState.activeEdgeId = null;
+            vcUpdateDetailCard(null, null, null);
+          } else {
+            vcState.activeEdgeId = eid;
+            var srcN = pos[found.from] ? pos[found.from].node : null;
+            var dstN = pos[found.to] ? pos[found.to].node : null;
+            var aRef = (found.anchor && found.anchor.ref) || (srcN && srcN.filePath ? srcN.filePath + ":1" : "");
+            var aFp = (found.anchor && found.anchor.filePath) || (srcN && srcN.filePath) || "";
+            var detail = "Step " + (found.stepNumber || 1) + ": " + ((srcN && srcN.label) || found.from) + " " + (found.verb || "connects") + " " + ((dstN && dstN.label) || found.to);
+            vcUpdateDetailCard(detail, aRef, aFp);
+          }
+          vcRenderFlowCanvas();
+          if (fromKb) {
+            var refocused = document.getElementById("vcFlowEdge_" + vcSafeId(eid));
+            if (refocused && typeof refocused.focus === "function") refocused.focus();
+          }
+        }
+        gEl.addEventListener("click", function(){ onEdge(false); });
+        gEl.addEventListener("keydown", function(ev){
+          if (ev.key === "Enter" || ev.key === " ") {
+            if (ev.preventDefault) ev.preventDefault();
+            onEdge(true);
+          }
+        });
+      })(edgeEls[eIdx]);
+    }
+  }
+
+  var vcDial = document.getElementById("vcZoomDial");
+  if (vcDial && vcDial.querySelectorAll) {
+    var dialBtns = vcDial.querySelectorAll(".vc-zoom-notch");
+    for (var di = 0; di < dialBtns.length; di++) {
+      (function(btn){
+        btn.addEventListener("click", function(){
+          vcSetNotch(btn.getAttribute("data-notch"), true);
+        });
+      })(dialBtns[di]);
+    }
+    vcDial.addEventListener("keydown", function(e){
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") return;
+      if (e.preventDefault) e.preventDefault();
+      var curIdx = vcValidNotches.indexOf(vcState.notchId);
+      if (curIdx === -1) curIdx = 0;
+      var nextIdx = curIdx;
+      if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % vcValidNotches.length;
+      else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + vcValidNotches.length) % vcValidNotches.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = vcValidNotches.length - 1;
+      vcSetNotch(vcValidNotches[nextIdx], true);
+    });
+  }
+
+  var vcWideRoot = document.getElementById("vcWideBrief");
+  if (vcWideRoot && vcWideRoot.querySelectorAll) {
+    var staticLinks = vcWideRoot.querySelectorAll(".vc-file-link");
+    for (var li = 0; li < staticLinks.length; li++) {
+      vcBindFileLink(staticLinks[li]);
+    }
+    var muteBtns = vcWideRoot.querySelectorAll(".vc-mute-btn");
+    for (var mi = 0; mi < muteBtns.length; mi++) {
+      (function(btn){
+        btn.addEventListener("click", function(){
+          var cid = btn.getAttribute("data-concept-id") || "";
+          var cardEl = document.getElementById("vcConceptCard_" + vcSafeId(cid));
+          var isMuted = vcState.mutedIds.indexOf(cid) !== -1;
+          if (isMuted) {
+            vcState.mutedIds = vcState.mutedIds.filter(function(x){ return x !== cid; });
+          } else {
+            vcState.mutedIds.push(cid);
+          }
+          var nextMuted = !isMuted;
+          btn.setAttribute("aria-pressed", nextMuted ? "true" : "false");
+          btn.textContent = nextMuted ? "Show again" : "Already know this";
+          if (cardEl) {
+            cardEl.setAttribute("data-muted", nextMuted ? "true" : "false");
+            if (cardEl.classList && cardEl.classList.toggle) cardEl.classList.toggle("is-muted", nextMuted);
+            var bodies = cardEl.querySelectorAll ? cardEl.querySelectorAll(".vc-concept-body") : [];
+            for (var bi = 0; bi < bodies.length; bi++) {
+              if (nextMuted) {
+                if (bodies[bi].setAttribute) bodies[bi].setAttribute("hidden", "");
+                if (bodies[bi].style) bodies[bi].style.display = "none";
+              } else {
+                if (bodies[bi].removeAttribute) bodies[bi].removeAttribute("hidden");
+                if (bodies[bi].style) bodies[bi].style.display = "block";
+              }
+            }
+          }
+        });
+      })(muteBtns[mi]);
+    }
+  }
+
+  var vcCopyBtn = document.getElementById("vcCopyPromptBtn");
+  if (vcCopyBtn) {
+    vcCopyBtn.addEventListener("click", function(){
+      var noteEl = document.getElementById("vcLocalNoteInput");
+      var noteText = noteEl && noteEl.value ? String(noteEl.value).trim() : "";
+      var scopeTarget = vcState.filePath || vcState.nodeId || "current workspace changes";
+      var promptText = "Follow up on " + scopeTarget + " (from offline brief): " + (noteText || "Explain the key changes and risks.");
+      var previewEl = document.getElementById("vcPromptPreview");
+      if (previewEl) {
+        previewEl.textContent = promptText;
+        if (previewEl.removeAttribute) previewEl.removeAttribute("hidden");
+        if (previewEl.style) previewEl.style.display = "block";
+      }
+      vcCopyText(promptText, function(copied){
+        vcShowToast(copied ? "Copied follow-up prompt for ZCode" : "Follow-up prompt ready below (copy unavailable)");
+      });
+    });
+  }
+
+  if (vcState.nodeId) {
+    var initNode = vcFlowNodes.find(function(x){ return x.id === vcState.nodeId; });
+    if (initNode) {
+      var initRef = (initNode.anchor && initNode.anchor.ref) || (initNode.filePath ? initNode.filePath + ":1" : "");
+      vcUpdateDetailCard((initNode.label || initNode.id) + " — " + (initNode.role || "Component"), initRef, initNode.filePath || "");
+    }
+  }
+  vcSetNotch(vcState.notchId, false);
+  vcRenderFlowCanvas();
+
   function rerenderVisuals(){
     renderDiagram();
+    vcRenderFlowCanvas();
     if(drawFrame) drawFrame();
   }
   try {
@@ -3299,11 +4235,17 @@ ${unclearMarkup}
 export function saveStandaloneHtmlArtifact(workspaceRoot, panelState, options = {}) {
   const html = generateStandaloneHtmlArtifact(panelState, options);
   const outDir = process.env.ZCODE_VISUALIZATION_DIR || join(workspaceRoot, ".zcode", "vibe-debrief-artifacts");
-  mkdirSync(outDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const fileName = `vibe-debrief-${stamp}.html`;
   const filePath = join(outDir, fileName);
-  writeFileSync(filePath, html, "utf8");
+  try {
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(filePath, html, "utf8");
+  } catch (err) {
+    const targetPath = err?.path || filePath || outDir;
+    const reason = err?.code || err?.message || "write error";
+    throw new Error(`Export failed: cannot write HTML artifact to ${targetPath} (${reason})`);
+  }
   return { filePath, fileName, bytes: Buffer.byteLength(html, "utf8") };
 }
 
@@ -5647,7 +6589,3719 @@ export function deriveChangeInspector(workspaceRoot, options = {}) {
   return ciDeriveWorkingTree(safeRoot, cache, gitStatus, shared);
 }
 
-export function buildFullPanelState(workspaceRoot) {
+// ============================================================================
+// Story 15.1 — Project Study Guide derivation (AD-8, FR-10, RULE-3, C5)
+// ============================================================================
+
+/** Exact empty-state copy from ux-vibecompass-v1/EXPERIENCE.md (State Patterns). */
+export const STUDY_GUIDE_EMPTY_STATE_COPY =
+  "No multi-file patterns detected yet — cards appear automatically as your codebase grows.";
+
+export const STUDY_GUIDE_LIMITS = Object.freeze({
+  maxCards: 8,
+  maxAnchorsPerCard: 3,
+  maxScannedCodeFiles: 80,
+  maxBytesPerFile: 256 * 1024,
+  maxCommits: 40,
+  cacheEntries: 32
+});
+
+const SG_CODE_EXTENSIONS = new Set([
+  ".js", ".mjs", ".cjs", ".ts", ".mts", ".tsx", ".jsx",
+  ".py", ".go", ".rs", ".java", ".rb", ".php"
+]);
+
+const SG_CONFIG_FILE_NAMES = new Set([
+  "package.json", "tsconfig.json", "jsconfig.json",
+  "pyproject.toml", "setup.py", "requirements.txt",
+  "go.mod", "cargo.toml", "agents.md", ".mcp.json",
+  "vite.config.js", "vite.config.ts", "webpack.config.js"
+]);
+
+// Bounded in-process lazy cache keyed by resolved workspace root.
+const studyGuideMemoryCache = new Map();
+
+function sgIsCodeFile(relPath) {
+  const ext = extname(String(relPath || "")).toLowerCase();
+  return SG_CODE_EXTENSIONS.has(ext);
+}
+
+function sgIsTestFile(relPath) {
+  return /\.test\.|\.spec\.|[\\/](?:tests?|__tests__|spec)[\\/]/i.test(String(relPath || ""));
+}
+
+function sgIsConfigFile(relPath) {
+  const base = basename(String(relPath || "")).toLowerCase();
+  return SG_CONFIG_FILE_NAMES.has(base);
+}
+
+function sgFnv1aHex(payload) {
+  let h = 0x811c9dc5;
+  const text = String(payload || "");
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+function sgComputeWatchedSignature(safeRoot, files) {
+  const entries = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    if (!f || typeof f.relPath !== "string" || ciIsInternalPath(f.relPath)) continue;
+    let mtimeMs = 0;
+    let size = Number.isFinite(f.size) ? f.size : 0;
+    try {
+      const s = statSync(join(safeRoot, f.relPath));
+      if (s.isFile()) {
+        mtimeMs = Math.trunc(s.mtimeMs || 0);
+        size = s.size;
+      }
+    } catch {
+      // keep fallback size
+    }
+    entries.push(`${f.relPath}\0${size}\0${mtimeMs}`);
+  }
+  entries.sort();
+  return sgFnv1aHex(entries.join("\n"));
+}
+
+function sgExtractComments(content) {
+  const lines = String(content || "").split(/\r?\n/);
+  const snippets = [];
+  let inBlock = false;
+  let blockLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (inBlock) {
+      if (trimmed.includes("*/")) {
+        const before = trimmed.split("*/")[0].replace(/^\*\s?/, "").trim();
+        if (before) blockLines.push(before);
+        const joined = blockLines.join(" ").replace(/\s+/g, " ").trim();
+        if (joined.length >= 12 && !/^[-=*_]{3,}$/.test(joined)) {
+          snippets.push({ line: i + 1, text: joined.slice(0, 180) });
+        }
+        inBlock = false;
+        blockLines = [];
+      } else {
+        const cleaned = trimmed.replace(/^\*\s?/, "").trim();
+        if (cleaned && !cleaned.startsWith("@")) blockLines.push(cleaned);
+      }
+      continue;
+    }
+    if (trimmed.startsWith("/*")) {
+      if (trimmed.includes("*/")) {
+        const inner = trimmed.slice(2, trimmed.indexOf("*/")).replace(/^\*\s?/, "").trim();
+        if (inner.length >= 12 && !/^[-=*_]{3,}$/.test(inner)) {
+          snippets.push({ line: i + 1, text: inner.slice(0, 180) });
+        }
+      } else {
+        inBlock = true;
+        const first = trimmed.slice(2).replace(/^\*\s?/, "").trim();
+        if (first) blockLines.push(first);
+      }
+      continue;
+    }
+    if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
+      const cleaned = trimmed.replace(/^\/\/+\s?|^#+\s?/, "").trim();
+      if (
+        cleaned.length >= 12 &&
+        !/^[-=*_]{3,}$/.test(cleaned) &&
+        !/^(?:eslint|prettier|ts-ignore|@ts-|type:\s)/i.test(cleaned)
+      ) {
+        snippets.push({ line: i + 1, text: cleaned.slice(0, 180) });
+      }
+    }
+  }
+  return { count: snippets.length, snippets: snippets.slice(0, 20) };
+}
+
+function sgBuildLineDeclarations(lines) {
+  const decls = [];
+  const jsDeclRe = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)/;
+  const pyDeclRe = /^(?:async\s+)?(?:def|class)\s+([A-Za-z_][\w]*)/;
+  const goDeclRe = /^func\s+(?:\([^)]+\)\s+)?([A-Za-z_][\w]*)/;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const m = trimmed.match(jsDeclRe) || trimmed.match(pyDeclRe) || trimmed.match(goDeclRe);
+    if (m) {
+      const name = m[1] || m[2] || m[3];
+      if (name) decls.push({ line: i + 1, name });
+    }
+  }
+  return decls;
+}
+
+function sgFindEnclosingSymbol(declarations, lineNum, fallbackSymbols = []) {
+  let chosen = null;
+  for (const d of declarations) {
+    if (d.line <= lineNum && lineNum - d.line <= 80) {
+      chosen = d;
+    } else if (d.line > lineNum) {
+      break;
+    }
+  }
+  if (chosen) return chosen.name;
+  return Array.isArray(fallbackSymbols) && fallbackSymbols[0] ? fallbackSymbols[0] : null;
+}
+
+function sgFindMatchingLines(fileRecord, patternRe, maxMatches = 3) {
+  const matches = [];
+  const lines = fileRecord.lines;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*") || trimmed.startsWith("#")) {
+      continue;
+    }
+    if (patternRe.test(raw)) {
+      const lineNum = i + 1;
+      const symbol = sgFindEnclosingSymbol(fileRecord.declarations, lineNum, fileRecord.symbols.exports);
+      matches.push({ line: lineNum, symbol });
+      if (matches.length >= maxMatches) break;
+    }
+  }
+  return matches;
+}
+
+function sgFindDeclarationLine(fileRecord, nameRe) {
+  for (const d of fileRecord.declarations) {
+    if (nameRe.test(d.name)) {
+      return { line: d.line, symbol: d.name };
+    }
+  }
+  return null;
+}
+
+function sgCollectAnchors(safeRoot, fileCache, candidates, maxAnchors = STUDY_GUIDE_LIMITS.maxAnchorsPerCard) {
+  const anchors = [];
+  const seenRefs = new Set();
+  for (const cand of candidates) {
+    if (anchors.length >= maxAnchors) break;
+    if (!cand || !cand.filePath || !cand.line) continue;
+    const verified = ciVerifyAnchor(safeRoot, fileCache, cand.filePath, cand.line, cand.symbol || null);
+    if (!verified || seenRefs.has(verified.ref)) continue;
+    seenRefs.add(verified.ref);
+    anchors.push(verified);
+  }
+  return anchors;
+}
+
+function sgAnchorFromDeclarationOrPattern(fileRecord, declNameRe, fallbackLineRe) {
+  const out = [];
+  const decl = declNameRe ? sgFindDeclarationLine(fileRecord, declNameRe) : null;
+  if (decl) out.push({ filePath: fileRecord.relPath, line: decl.line, symbol: decl.symbol });
+  if (fallbackLineRe) {
+    const hits = sgFindMatchingLines(fileRecord, fallbackLineRe, 2);
+    for (const h of hits) {
+      out.push({ filePath: fileRecord.relPath, line: h.line, symbol: h.symbol });
+    }
+  }
+  return out;
+}
+
+function sgSortByHotspot(files, hotspotMap) {
+  return [...files].sort((a, b) => {
+    if (a.isTest !== b.isTest) return a.isTest ? 1 : -1;
+    const ha = hotspotMap.get(a.relPath)?.commitCount || 0;
+    const hb = hotspotMap.get(b.relPath)?.commitCount || 0;
+    if (hb !== ha) return hb - ha;
+    return a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0;
+  });
+}
+
+function sgSignalSourcesForFiles(filePaths, ctx) {
+  const sources = new Set(["live-code"]);
+  if (ctx.staticSignals.fileCount > 0) sources.add("static");
+  if (ctx.gitHistory.hasGit && filePaths.some((p) => ctx.hotspotMap.has(p))) {
+    sources.add("git-history");
+  }
+  return [...sources];
+}
+
+function sgHotspotBonus(filePaths, ctx) {
+  let maxCommits = 0;
+  for (const p of filePaths) {
+    const c = ctx.hotspotMap.get(p)?.commitCount || 0;
+    if (c > maxCommits) maxCommits = c;
+  }
+  return Math.min(20, maxCommits * 4);
+}
+
+const STUDY_GUIDE_DETECTORS = [
+  {
+    id: "concept-retry-backoff",
+    slug: "retry-backoff",
+    title: "Retry with Backoff",
+    category: "Reliability",
+    summary: "Retries transient failures with a growing delay between attempts instead of failing on the first error.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        const hasRetryTerm = /\b(retry|retries|backoff|maxAttempts|attempt|retryDelaysMs)\b/i.test(rec.content);
+        const hasLoop = /\b(for|while)\s*\(/.test(rec.content) || /\bretry\w*\s*\(/.test(rec.content);
+        const hasDelay = /\b(sleep|sleepFn|sleepSync\w*|setTimeout|delay|wait|Math\.min|Math\.pow)\b|\*\*\s*\w+/i.test(rec.content);
+        return hasRetryTerm && (hasLoop || hasDelay);
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = [
+        ...sgAnchorFromDeclarationOrPattern(
+          primary,
+          /retry|backoff|delay/i,
+          /\b(retry|backoff|maxAttempts|sleep|setTimeout|Math\.min|Math\.pow|retryDelaysMs)\b/i
+        )
+      ];
+      const importers = [...(ctx.importGraph.reverseEdges.get(primary.relPath) || [])]
+        .filter((p) => !p.startsWith("node_modules:") && ctx.recordByPath.has(p))
+        .sort();
+      for (const impPath of importers) {
+        const impRec = ctx.recordByPath.get(impPath);
+        const line = ciFindImportLine(impRec.info, ctx.safeRoot, impPath, primary.relPath);
+        if (line) candidates.push({ filePath: impPath, line, symbol: impRec.symbols.exports[0] || null });
+      }
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set([primary.relPath, ...matching.slice(1, 3).map((r) => r.relPath), ...importers.slice(0, 2)])];
+      const leadSym = symbols[0] || basename(primary.relPath);
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Implemented via ${leadSym} in ${primary.relPath}${relatedFiles.length > 1 ? ` and called by ${relatedFiles[1]}` : ""}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 95 + sgHotspotBonus(relatedFiles, ctx) + Math.min(10, importers.length * 4)
+      };
+    }
+  },
+  {
+    id: "concept-atomic-file-rename",
+    slug: "atomic-file-rename",
+    title: "Atomic File Rename",
+    category: "Data & State",
+    summary: "Writes updates to a temporary sibling file first, then renames it into place so crashes never leave partial files.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        const hasRename = /\b(renameSync|fs\.rename|promises\.rename|os\.replace|os\.rename)\b|\brename\s*\(/i.test(rec.content);
+        const hasTempWrite = /(?:\.tmp\b|tempPath|tmpPath|sibling|mkdtemp)/i.test(rec.content) &&
+          /\b(writeFileSync|writeFile|writeText|write)\b/i.test(rec.content);
+        return hasRename && hasTempWrite;
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = [
+        ...sgAnchorFromDeclarationOrPattern(
+          primary,
+          /atomic|write|save|rename/i,
+          /\b(renameSync|fs\.rename|os\.replace|os\.rename)\b|\brename\s*\(/i
+        ),
+        ...sgFindMatchingLines(primary, /\b(writeFileSync|writeFile)\b/i, 1).map((h) => ({
+          filePath: primary.relPath,
+          line: h.line,
+          symbol: h.symbol
+        }))
+      ];
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      const leadSym = symbols[0] || basename(primary.relPath);
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Handled by ${leadSym} in ${primary.relPath} using a temporary sibling file swap.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 94 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-idempotency-lock",
+    slug: "idempotency-lock",
+    title: "Idempotency & Lock Guard",
+    category: "Reliability",
+    summary: "Checks or claims a unique key before running work so duplicate calls cannot repeat the same action.",
+    detect(ctx) {
+      const pattern = /\b(idempoten\w*|acquireLock|releaseLock|claimJob|workerLock|idempotencyKey)\b/i;
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        return sgFindMatchingLines(rec, pattern, 1).length > 0;
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /idempoten|lock|claim/i,
+        pattern
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Guarded by ${symbols[0] || basename(primary.relPath)} in ${primary.relPath}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 90 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-path-containment",
+    slug: "path-containment",
+    title: "Workspace Path Containment",
+    category: "Safety",
+    summary: "Resolves every file path against the project root before disk access so escaping paths are blocked.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        const hasGuard = /\b(resolveWorkspacePath|isEscaping\w*|realpathSync|isAbsolute)\b/.test(rec.content);
+        const hasCheck = /\brelative\s*\(|\.\.|startsWith\s*\(["']\.\./.test(rec.content);
+        return hasGuard && hasCheck;
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /resolveWorkspace|isEscaping|contain|safePath/i,
+        /\b(resolveWorkspacePath|isEscaping\w*|realpathSync)\b/
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Enforced by ${symbols[0] || basename(primary.relPath)} in ${primary.relPath}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 86 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-safe-subprocess",
+    slug: "safe-subprocess",
+    title: "Shell-Free Command Execution",
+    category: "Safety",
+    summary: "Runs external tools with fixed argument arrays instead of a shell string, blocking command injection.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        const hasSpawn = /\b(spawnSync|execFileSync|execFile|spawn)\s*\(/.test(rec.content);
+        const avoidsShell = /\bwindowsHide\b|\bargs\b|\[\s*["'-]/.test(rec.content) && !/shell\s*:\s*true/.test(rec.content);
+        return hasSpawn && avoidsShell;
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /runGit|spawn|exec/i,
+        /\b(spawnSync|execFileSync|execFile|spawn)\s*\(/
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Wrapped by ${symbols[0] || basename(primary.relPath)} in ${primary.relPath}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 82 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-bounded-cache",
+    slug: "bounded-cache",
+    title: "Bounded Lookup Cache",
+    category: "Performance",
+    summary: "Stores recent lookup results in a capped in-memory map so repeated checks skip redundant disk work.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        const hasMap = /\bnew\s+Map\s*\(/.test(rec.content);
+        const hasBounds = /\b\w*[Cc]ache\b/.test(rec.content) && /(\.size\s*>|\.clear\s*\(|max\w*)/.test(rec.content);
+        return hasMap && hasBounds;
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /cache/i,
+        /\b\w*[Cc]ache\w*\b\s*=\s*new\s+Map|\bcache\.(?:get|set|clear)\b/i
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Cached in ${primary.relPath}${symbols[0] ? ` inside ${symbols[0]}` : ""}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 76 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-timeout-fallback",
+    slug: "timeout-fallback",
+    title: "Timeout & Offline Fallback",
+    category: "Reliability",
+    summary: "Caps external requests with a strict deadline and falls back cleanly to local logic when they fail.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        const hasTimeout = /\b(AbortSignal\.timeout|AbortController|timeoutMs)\b/.test(rec.content);
+        const hasCatch = /\bcatch\b/.test(rec.content);
+        return hasTimeout && hasCatch;
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /try|fetch|timeout|fallback/i,
+        /\b(AbortSignal\.timeout|AbortController)\b/
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Enforced by ${symbols[0] || basename(primary.relPath)} in ${primary.relPath}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 78 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-html-escaping",
+    slug: "html-escaping",
+    title: "Output Escaping (XSS Guard)",
+    category: "Safety",
+    summary: "Escapes special characters before inserting text into HTML or scripts so user data cannot run as code.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        return /\bescapeHtml\b/.test(rec.content) && /&amp;|&lt;|&gt;/.test(rec.content);
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /escapeHtml/i,
+        /&amp;|&lt;|\\u003c/
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Applied by ${symbols[0] || "escapeHtml"} in ${primary.relPath}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 74 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-throw-free-boundary",
+    slug: "throw-free-boundary",
+    title: "Throw-Free Error Boundary",
+    category: "Reliability",
+    summary: "Catches file read and parse errors at module boundaries and returns a safe empty shape instead of crashing.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        const hasTryCatch = /\btry\s*\{[\s\S]{1,800}\}\s*catch\b/.test(rec.content);
+        const hasDiskOrParse = /\b(readFileSync|JSON\.parse|statSync|readdirSync)\b/.test(rec.content);
+        const hasSafeReturn = /return\s+(?:\{\s*(?:exists\s*:\s*false|ok\s*:\s*false|files\s*:\s*\[\])|null\b|\[\])/.test(rec.content);
+        return hasTryCatch && hasDiskOrParse && hasSafeReturn;
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /read|load|parse|extract|scan/i,
+        /return\s+(?:\{\s*(?:exists\s*:\s*false|ok\s*:\s*false|files\s*:\s*\[\])|null\b|\[\])/
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Implemented in ${primary.relPath}${symbols[0] ? ` (${symbols[0]})` : ""}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 72 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-message-bridge",
+    slug: "message-bridge",
+    title: "JSON-RPC Message Bridge",
+    category: "Architecture",
+    summary: "Exchanges structured JSON messages across process boundaries while keeping logs out of data streams.",
+    detect(ctx) {
+      const matching = sgSortByHotspot(ctx.codeRecords, ctx.hotspotMap).filter((rec) => {
+        if (rec.isTest) return false;
+        return /\bjsonrpc\b/.test(rec.content) && /\b(createInterface|postMessage|handleToolCall)\b/.test(rec.content);
+      });
+      if (matching.length === 0) return null;
+
+      const primary = matching[0];
+      const candidates = sgAnchorFromDeclarationOrPattern(
+        primary,
+        /handle|send|dispatch|bridge|message/i,
+        /\bjsonrpc\b/
+      );
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set(matching.slice(0, 3).map((r) => r.relPath))];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Wired in ${primary.relPath}${symbols[0] ? ` around ${symbols[0]}` : ""}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 70 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-shared-module-hub",
+    slug: "shared-module-hub",
+    title: "Shared Module Hub",
+    category: "Architecture",
+    summary: "Keeps shared helpers in one central module imported across multiple files so updates stay consistent.",
+    detect(ctx) {
+      const candidatesHubs = [];
+      for (const [targetPath, importersSet] of ctx.importGraph.reverseEdges.entries()) {
+        if (targetPath.startsWith("node_modules:")) continue;
+        const targetRec = ctx.recordByPath.get(targetPath);
+        if (!targetRec || targetRec.isTest) continue;
+        const importers = [...importersSet].filter((p) => ctx.recordByPath.has(p)).sort();
+        if (importers.length >= 2 || (importers.length >= 1 && ctx.nonTestCodeCount >= 2 && targetRec.symbols.exports.length >= 1)) {
+          candidatesHubs.push({ targetRec, importers });
+        }
+      }
+      if (candidatesHubs.length === 0) return null;
+      candidatesHubs.sort((a, b) => {
+        if (b.importers.length !== a.importers.length) return b.importers.length - a.importers.length;
+        return a.targetRec.relPath < b.targetRec.relPath ? -1 : 1;
+      });
+      const top = candidatesHubs[0];
+      // Require either >=2 importers or at least 1 importer when few specific cards matched
+      const candidates = [];
+      if (top.targetRec.declarations.length > 0) {
+        const expName = top.targetRec.symbols.exports[0];
+        const decl = expName
+          ? top.targetRec.declarations.find((d) => d.name === expName) || top.targetRec.declarations[0]
+          : top.targetRec.declarations[0];
+        candidates.push({ filePath: top.targetRec.relPath, line: decl.line, symbol: decl.name });
+      } else {
+        candidates.push({ filePath: top.targetRec.relPath, line: 1, symbol: top.targetRec.symbols.exports[0] || null });
+      }
+      for (const impPath of top.importers.slice(0, 2)) {
+        const impRec = ctx.recordByPath.get(impPath);
+        const line = ciFindImportLine(impRec.info, ctx.safeRoot, impPath, top.targetRec.relPath);
+        if (line) candidates.push({ filePath: impPath, line, symbol: impRec.symbols.exports[0] || null });
+      }
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [top.targetRec.relPath, ...top.importers.slice(0, 2)];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `${top.targetRec.relPath} exports shared helpers imported by ${top.importers.length} file(s).`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: (top.importers.length >= 2 ? 68 : 48) + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  },
+  {
+    id: "concept-automated-tests",
+    slug: "automated-tests",
+    title: "Automated Test Verification",
+    category: "Testing",
+    summary: "Exercises core modules with automated assertions so behavior changes stay verified after every edit.",
+    detect(ctx) {
+      const testRecs = sgSortByHotspot(
+        ctx.codeRecords.filter((r) => r.isTest && /\b(assert|expect|describe|it|test)\b/.test(r.content)),
+        ctx.hotspotMap
+      );
+      if (testRecs.length === 0 || ctx.nonTestCodeCount === 0) return null;
+
+      const primary = testRecs[0];
+      const candidates = [];
+      const testLines = sgFindMatchingLines(primary, /\b(?:describe|it|test)\s*\(/, 2);
+      for (const h of testLines) {
+        candidates.push({ filePath: primary.relPath, line: h.line, symbol: h.symbol });
+      }
+      if (candidates.length === 0) {
+        candidates.push({ filePath: primary.relPath, line: 1, symbol: null });
+      }
+      const importedTargets = [...(ctx.importGraph.adjacency.get(primary.relPath) || [])]
+        .filter((p) => !p.startsWith("node_modules:") && ctx.recordByPath.has(p));
+      if (importedTargets[0]) {
+        const targetRec = ctx.recordByPath.get(importedTargets[0]);
+        if (targetRec.declarations[0]) {
+          candidates.push({
+            filePath: targetRec.relPath,
+            line: targetRec.declarations[0].line,
+            symbol: targetRec.declarations[0].name
+          });
+        }
+      }
+      const anchors = sgCollectAnchors(ctx.safeRoot, ctx.fileCache, candidates);
+      if (anchors.length === 0) return null;
+
+      const symbols = anchors.map((a) => a.symbol).filter(Boolean);
+      const relatedFiles = [...new Set([primary.relPath, ...importedTargets.slice(0, 2)])];
+      return {
+        anchors,
+        symbols: [...new Set(symbols)],
+        relatedFiles,
+        inThisRepo: `Verified in ${primary.relPath}${importedTargets[0] ? ` targeting ${importedTargets[0]}` : ""}.`,
+        signalSources: sgSignalSourcesForFiles(relatedFiles, ctx),
+        score: 52 + sgHotspotBonus(relatedFiles, ctx)
+      };
+    }
+  }
+];
+
+function sgBuildEmptyPayload({
+  checkedAt,
+  projectType,
+  staticSignals,
+  gitHistory,
+  liveCode,
+  freshness
+}) {
+  return {
+    schemaVersion: 1,
+    derivedAt: checkedAt,
+    aiUsed: false,
+    isEmpty: true,
+    emptyMessage: STUDY_GUIDE_EMPTY_STATE_COPY,
+    projectType,
+    sources: {
+      staticSignals,
+      gitHistory,
+      liveCode
+    },
+    cards: [],
+    anchors: [],
+    freshness,
+    cacheHit: false,
+    refreshed: true
+  };
+}
+
+function sgCheckCacheFreshness(safeRoot, cachedGuide, allDiskFiles, checkedAt) {
+  if (!cachedGuide || typeof cachedGuide !== "object" || !Array.isArray(cachedGuide.cards)) {
+    return { fresh: false };
+  }
+  const f = cachedGuide.freshness;
+  if (!f || typeof f !== "object" || typeof f.watchedSignature !== "string") {
+    return { fresh: false };
+  }
+
+  const currentSignature = sgComputeWatchedSignature(safeRoot, allDiskFiles);
+  if (currentSignature !== f.watchedSignature) {
+    return { fresh: false };
+  }
+
+  if (hasGitMarker(safeRoot)) {
+    const assessed = assessFreshnessLocks(safeRoot, [f], { checkedAt });
+    const res = assessed?.results?.[0];
+    if (!res || res.status === "degraded" || res.stale || res.headChanged) {
+      return { fresh: false };
+    }
+    return {
+      fresh: true,
+      freshness: {
+        ...f,
+        status: "live",
+        stale: false,
+        reason: null,
+        checkedAt
+      }
+    };
+  }
+
+  return {
+    fresh: true,
+    freshness: {
+      ...f,
+      status: "live",
+      stale: false,
+      reason: null,
+      checkedAt
+    }
+  };
+}
+
+/**
+ * Derive the auto-maintained Project Study Guide (Story 15.1, FR-10, RULE-3, C5).
+ *
+ * Purely deterministic (git + filesystem only, zero network calls, zero AI keys)
+ * across AD-8's three automated sources:
+ * 1. Static repo signals (`deriveRepoStructure`, `classifyProjectType`, config files)
+ * 2. Git history signals (`buildChangeTimeline` hotspots behind `hasGitMarker`)
+ * 3. Live code signals (`extractFileSymbols`, `scanImportGraph`, comment extraction)
+ *
+ * Every emitted concept card names one real technique used in THIS repo,
+ * uses plain active copy (C3 rules), and carries 1–3 `file:line` anchors verified
+ * to resolve on disk at derivation time. Refresh is lazy via the Epic 9 freshness
+ * lock + workspace file signature (re-derives only on miss, `forceRefresh`, or
+ * detected disk/HEAD change — never invoked per turn).
+ *
+ * @param {string} workspaceRoot
+ * @param {{ checkedAt?: string, panelFreshness?: object, cachedGuide?: object, forceRefresh?: boolean, usePersistedCache?: boolean, persist?: boolean }} [options]
+ * @returns {object}
+ */
+export function deriveStudyGuide(workspaceRoot, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const checkedAt =
+    typeof opts.checkedAt === "string" && opts.checkedAt ? opts.checkedAt : new Date().toISOString();
+  const safeRoot = typeof workspaceRoot === "string" && workspaceRoot.trim() ? resolve(workspaceRoot) : null;
+  const emptyType = { language: "unknown", framework: "none", buildTool: "none", packageManager: "none" };
+
+  if (!safeRoot || !existsSync(safeRoot)) {
+    return sgBuildEmptyPayload({
+      checkedAt,
+      projectType: emptyType,
+      staticSignals: { fileCount: 0, codeFileCount: 0, testFileCount: 0, configFiles: [], projectType: emptyType },
+      gitHistory: { hasGit: false, gitUnavailable: false, commitCount: 0, hotspots: [] },
+      liveCode: { scannedFiles: 0, symbolCount: 0, importEdgeCount: 0, commentCount: 0 },
+      freshness: {
+        lock: "empty",
+        headSha: null,
+        files: {},
+        status: "live",
+        stale: false,
+        reason: null,
+        checkedAt,
+        watchedSignature: sgFnv1aHex("")
+      }
+    });
+  }
+
+  const structure = deriveRepoStructure(safeRoot, { maxFiles: 400, maxDirs: 200 });
+  const allDiskFiles = (Array.isArray(structure.files) ? structure.files : []).filter(
+    (f) => f && typeof f.relPath === "string" && !ciIsInternalPath(f.relPath)
+  );
+
+  // Lazy cache lookup: caller-provided -> in-process cache -> existing persisted state (read-only).
+  let candidateCache = opts.cachedGuide || studyGuideMemoryCache.get(safeRoot) || null;
+  if (!candidateCache && opts.usePersistedCache !== false) {
+    const statePath = getStateFilePath(safeRoot);
+    if (existsSync(statePath)) {
+      const persisted = loadPersistedState(safeRoot);
+      if (persisted?.studyGuide) candidateCache = persisted.studyGuide;
+    }
+  }
+
+  if (opts.forceRefresh !== true && candidateCache) {
+    const freshnessCheck = sgCheckCacheFreshness(safeRoot, candidateCache, allDiskFiles, checkedAt);
+    if (freshnessCheck.fresh) {
+      const hitResult = {
+        ...candidateCache,
+        freshness: freshnessCheck.freshness,
+        cacheHit: true,
+        refreshed: false
+      };
+      studyGuideMemoryCache.set(safeRoot, hitResult);
+      return hitResult;
+    }
+  }
+
+  // Full 3-source derivation (AD-8)
+  const fileCache = new Map();
+  const projectType = classifyProjectType(safeRoot);
+  const configFiles = allDiskFiles.filter((f) => sgIsConfigFile(f.relPath)).map((f) => f.relPath);
+  const codeFiles = allDiskFiles
+    .filter((f) => sgIsCodeFile(f.relPath))
+    .slice(0, STUDY_GUIDE_LIMITS.maxScannedCodeFiles);
+  const testFileCount = codeFiles.filter((f) => sgIsTestFile(f.relPath)).length;
+  const nonTestCodeCount = codeFiles.length - testFileCount;
+
+  const staticSignals = {
+    fileCount: allDiskFiles.length,
+    codeFileCount: codeFiles.length,
+    testFileCount,
+    configFiles,
+    projectType
+  };
+
+  // Source 2: Git history signals (guarded behind hasGitMarker so git-less repos spawn 0 git processes)
+  const hasGit = hasGitMarker(safeRoot);
+  let gitUnavailable = false;
+  let commitCount = 0;
+  let hotspots = [];
+  const hotspotMap = new Map();
+
+  if (hasGit) {
+    const gitStatus = getGitStatus(safeRoot);
+    if (!gitStatus) {
+      gitUnavailable = true;
+    } else {
+      const timeline = buildChangeTimeline(safeRoot, { maxCommits: STUDY_GUIDE_LIMITS.maxCommits, sinceDays: 0 });
+      const commits = Array.isArray(timeline?.commits) ? timeline.commits : [];
+      const fileTimeline = Array.isArray(timeline?.fileTimeline) ? timeline.fileTimeline : [];
+      commitCount = commits.length;
+      const sortedTimeline = [...fileTimeline]
+        .filter((e) => e && typeof e.relPath === "string" && !ciIsInternalPath(e.relPath))
+        .sort((a, b) => (b.commitCount - a.commitCount) || (a.relPath < b.relPath ? -1 : 1));
+      hotspots = sortedTimeline.slice(0, 10).map((e) => ({
+        filePath: e.relPath,
+        commitCount: e.commitCount,
+        lastTouched: e.lastTouched || null
+      }));
+      for (const e of sortedTimeline) {
+        hotspotMap.set(e.relPath, e);
+      }
+    }
+  }
+
+  const gitHistory = {
+    hasGit,
+    gitUnavailable,
+    commitCount,
+    hotspots
+  };
+
+  // Source 3: Live code signals (symbols, import graph, comments)
+  const codeFilePaths = codeFiles.map((f) => f.relPath);
+  const importGraph = codeFilePaths.length > 0
+    ? scanImportGraph(safeRoot, { filePaths: codeFilePaths, maxFiles: STUDY_GUIDE_LIMITS.maxScannedCodeFiles })
+    : { adjacency: new Map(), reverseEdges: new Map() };
+
+  const codeRecords = [];
+  const recordByPath = new Map();
+  let symbolCount = 0;
+  let commentCount = 0;
+
+  for (const relPath of codeFilePaths) {
+    const info = ciReadFileForAnchors(safeRoot, fileCache, relPath);
+    if (!info.exists || info.content === null) continue;
+    const symbols = extractFileSymbols(safeRoot, relPath);
+    const lines = info.content.split(/\r?\n/);
+    const declarations = sgBuildLineDeclarations(lines);
+    const comments = sgExtractComments(info.content);
+    symbolCount +=
+      symbols.exports.length +
+      symbols.functions.length +
+      symbols.classes.length;
+    commentCount += comments.count;
+
+    const record = {
+      relPath,
+      isTest: sgIsTestFile(relPath),
+      info,
+      content: info.content,
+      lines,
+      symbols,
+      declarations,
+      comments
+    };
+    codeRecords.push(record);
+    recordByPath.set(relPath, record);
+  }
+
+  let importEdgeCount = 0;
+  for (const targets of importGraph.adjacency.values()) {
+    importEdgeCount += targets.size;
+  }
+
+  const liveCode = {
+    scannedFiles: codeRecords.length,
+    symbolCount,
+    importEdgeCount,
+    commentCount
+  };
+
+  // Compute Epic 9 freshness lock over watched code + config files
+  const watchedRelPaths = [...new Set([...codeFilePaths, ...configFiles])].slice(0, STUDY_GUIDE_LIMITS.maxScannedCodeFiles);
+  const watchedSignature = sgComputeWatchedSignature(safeRoot, allDiskFiles);
+  let freshness;
+  if (hasGit) {
+    const captured = captureFreshnessLock(safeRoot, watchedRelPaths);
+    if (captured) {
+      freshness = {
+        ...captured,
+        status: "live",
+        stale: false,
+        reason: null,
+        checkedAt,
+        watchedSignature
+      };
+    } else {
+      freshness = {
+        lock: "empty",
+        headSha: opts.panelFreshness?.headSha || null,
+        files: {},
+        lockedAt: checkedAt,
+        status: "degraded",
+        stale: true,
+        reason: "git-unavailable",
+        checkedAt,
+        watchedSignature
+      };
+    }
+  } else {
+    freshness = {
+      lock: "empty",
+      headSha: null,
+      files: {},
+      lockedAt: checkedAt,
+      status: "live",
+      stale: false,
+      reason: null,
+      checkedAt,
+      watchedSignature
+    };
+  }
+
+  // Synthesize concept cards from the 3 AD-8 sources
+  const ctx = {
+    safeRoot,
+    fileCache,
+    staticSignals,
+    gitHistory,
+    hotspotMap,
+    importGraph,
+    codeRecords,
+    recordByPath,
+    nonTestCodeCount
+  };
+
+  const detectedCards = [];
+  if (codeRecords.length > 0) {
+    for (const detector of STUDY_GUIDE_DETECTORS) {
+      const match = detector.detect(ctx);
+      if (!match || !Array.isArray(match.anchors) || match.anchors.length === 0) continue;
+      detectedCards.push({
+        id: detector.id,
+        slug: detector.slug,
+        title: detector.title,
+        category: detector.category,
+        summary: detector.summary,
+        inThisRepo: match.inThisRepo,
+        symbols: match.symbols,
+        anchors: match.anchors.slice(0, STUDY_GUIDE_LIMITS.maxAnchorsPerCard),
+        relatedFiles: match.relatedFiles,
+        signalSources: match.signalSources,
+        score: match.score
+      });
+    }
+  }
+
+  detectedCards.sort((a, b) => (b.score - a.score) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const cards = detectedCards.slice(0, STUDY_GUIDE_LIMITS.maxCards);
+
+  const flatAnchors = [];
+  const seenAnchorRefs = new Set();
+  for (const card of cards) {
+    for (const a of card.anchors) {
+      if (!seenAnchorRefs.has(a.ref)) {
+        seenAnchorRefs.add(a.ref);
+        flatAnchors.push(a);
+      }
+    }
+  }
+
+  const isEmpty = cards.length === 0;
+  const result = {
+    schemaVersion: 1,
+    derivedAt: checkedAt,
+    aiUsed: false,
+    isEmpty,
+    emptyMessage: isEmpty ? STUDY_GUIDE_EMPTY_STATE_COPY : null,
+    projectType,
+    sources: {
+      staticSignals,
+      gitHistory,
+      liveCode
+    },
+    cards,
+    anchors: flatAnchors,
+    freshness,
+    cacheHit: false,
+    refreshed: true
+  };
+
+  if (studyGuideMemoryCache.size >= STUDY_GUIDE_LIMITS.cacheEntries) {
+    const oldestKey = studyGuideMemoryCache.keys().next().value;
+    if (oldestKey !== undefined) studyGuideMemoryCache.delete(oldestKey);
+  }
+  studyGuideMemoryCache.set(safeRoot, result);
+
+  if (opts.persist === true) {
+    savePersistedState(safeRoot, {
+      studyGuide: {
+        ...result,
+        cacheHit: false,
+        refreshed: false
+      }
+    });
+  }
+
+  return result;
+}
+
+export function toggleMutedStudyConcept(workspaceRoot, conceptId, muted) {
+  const safeRoot = typeof workspaceRoot === "string" && workspaceRoot.trim()
+    ? resolve(workspaceRoot)
+    : process.cwd();
+  const id = typeof conceptId === "string" ? conceptId.trim().slice(0, 128) : "";
+  if (!id) {
+    const existingState = loadPersistedState(safeRoot);
+    return {
+      ok: false,
+      changed: false,
+      conceptId: "",
+      muted: false,
+      mutedStudyConcepts: normalizeMutedStudyConcepts(existingState.mutedStudyConcepts)
+    };
+  }
+  const current = loadPersistedState(safeRoot);
+  const existing = normalizeMutedStudyConcepts(current.mutedStudyConcepts);
+  const wasMuted = existing.includes(id);
+  const nextMuted = typeof muted === "boolean" ? muted : !wasMuted;
+  const nextList = nextMuted
+    ? [id, ...existing.filter((item) => item !== id)]
+    : existing.filter((item) => item !== id);
+  const saved = savePersistedState(safeRoot, {
+    mutedStudyConcepts: nextList
+  });
+  return {
+    ok: true,
+    changed: nextMuted !== wasMuted,
+    conceptId: id,
+    muted: nextMuted,
+    mutedStudyConcepts: saved.mutedStudyConcepts
+  };
+}
+
+// ============================================================================
+// Story 15.2 — Bounded ~20s Curator Stories with Offline Fallback (FR-11, SM-4)
+// ============================================================================
+
+export const CURATOR_STORY_LIMITS = Object.freeze({
+  maxSentencesPerBeat: 2,
+  maxWordsPerSentence: 22,
+  maxTotalWords: 66,      // ~20s at 3.0–3.3 words/sec (SM-4)
+  maxReadSeconds: 22,
+  maxAnchorsPerBeat: 3,
+  maxNeighbors: 4,
+  aiTimeoutMs: 3500
+});
+
+const CS_C3_BANNED_PATTERNS = [
+  /\bste[-\s]?80\b/i,
+  /\b(?:asd-)?ste[-\s]?100\b/i,
+  /\brungs?\b/i,
+  /\bdecoder\b/i,
+  /\bdebrief\b/i,
+  /\bflowdiff\b/i,
+  /\beli5\b/i,
+  /\bdiffs?\b/i,
+  /\bvibe[-\s]?mentor\b/i,
+  /\bvisual[-\s]?mapper\b/i,
+  /\bindie[-\s]?founder\b/i,
+  /\bvarious\s+(?:changes|updates|improvements|fixes)\b/i,
+  /\bplaceholder\b/i,
+  /\bas\s+discussed\s+(?:in\s+chat|earlier)\b/i
+];
+
+function csEscapeRegExp(str) {
+  return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function csSplitSentences(text) {
+  return String(text || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function csCountWords(text) {
+  const s = String(text || "").trim();
+  if (!s) return 0;
+  return s.split(/\s+/).filter(Boolean).length;
+}
+
+function csEnsureSentenceEnding(sentence) {
+  const s = String(sentence || "").trim().replace(/[,;:\-]+$/, "").trim();
+  if (!s) return "";
+  return /[.!?]$/.test(s) ? s : `${s}.`;
+}
+
+function csCapSentenceWords(sentence, maxWords = CURATOR_STORY_LIMITS.maxWordsPerSentence) {
+  const cleaned = String(sentence || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return csEnsureSentenceEnding(cleaned);
+  return csEnsureSentenceEnding(words.slice(0, maxWords).join(" "));
+}
+
+function csEnforceBeatBounds(rawText, maxSentences = CURATOR_STORY_LIMITS.maxSentencesPerBeat, maxWords = CURATOR_STORY_LIMITS.maxWordsPerSentence) {
+  const rawSentences = csSplitSentences(rawText);
+  const bounded = [];
+  for (const s of rawSentences) {
+    if (bounded.length >= maxSentences) break;
+    const capped = csCapSentenceWords(s, maxWords);
+    if (capped) bounded.push(capped);
+  }
+  return {
+    text: bounded.join(" "),
+    sentences: bounded
+  };
+}
+
+function csHasC3Violation(text, identifierTokens = []) {
+  let scrubbed = String(text || "");
+  const sortedTokens = [...new Set(identifierTokens.map((t) => String(t || "").trim()).filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  for (const tok of sortedTokens) {
+    scrubbed = scrubbed.split(tok).join(" ");
+  }
+  return CS_C3_BANNED_PATTERNS.some((rx) => rx.test(scrubbed));
+}
+
+function csSanitizeSnippet(text, maxWords = 12) {
+  let s = String(text || "")
+    .replace(/[`*_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "";
+  // Take first clause before sentence terminator so it never splits unexpectedly
+  const firstPeriod = s.search(/[.!?](?:\s|$)/);
+  if (firstPeriod > 0) s = s.slice(0, firstPeriod).trim();
+  // Strip any C3 banned copy terms from extracted comments or commit subjects
+  for (const rx of CS_C3_BANNED_PATTERNS) {
+    const globalRx = new RegExp(rx.source, rx.flags.includes("g") ? rx.flags : `${rx.flags}g`);
+    s = s.replace(globalRx, "").replace(/\s{2,}/g, " ").trim();
+  }
+  s = s.replace(/^[:;\-,\s]+|[:;\-,\s]+$/g, "").trim();
+  const words = s.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "";
+  if (words.length > maxWords) s = words.slice(0, maxWords).join(" ");
+  return s;
+}
+
+function csParseAnchorRef(rawRef) {
+  if (typeof rawRef !== "string") return { filePath: "", line: null };
+  const trimmed = rawRef.trim();
+  if (!trimmed) return { filePath: "", line: null };
+  const m = trimmed.match(/^(.+):(\d+)$/);
+  if (m && m[1]) {
+    const lineNum = Number(m[2]);
+    return {
+      filePath: m[1].trim(),
+      line: Number.isSafeInteger(lineNum) && lineNum >= 1 ? lineNum : null
+    };
+  }
+  return { filePath: trimmed, line: null };
+}
+
+function csNormalizeRawTarget(rawTarget) {
+  if (typeof rawTarget === "string") {
+    const trimmed = rawTarget.trim();
+    if (!trimmed) return { valid: false, reason: "invalid-target" };
+    const parsed = csParseAnchorRef(trimmed);
+    return {
+      valid: true,
+      kind: "file",
+      rawFilePath: parsed.filePath,
+      line: parsed.line,
+      symbol: null,
+      commitHash: null,
+      subject: null,
+      id: null
+    };
+  }
+  if (!rawTarget || typeof rawTarget !== "object" || Array.isArray(rawTarget)) {
+    return { valid: false, reason: "invalid-target" };
+  }
+  const rawAnchor = typeof rawTarget.anchorRef === "string" ? csParseAnchorRef(rawTarget.anchorRef) : { filePath: "", line: null };
+  const rawPathField =
+    typeof rawTarget.filePath === "string" && rawTarget.filePath.trim()
+      ? rawTarget.filePath.trim()
+      : typeof rawTarget.path === "string" && rawTarget.path.trim()
+      ? rawTarget.path.trim()
+      : typeof rawTarget.file === "string" && rawTarget.file.trim()
+      ? rawTarget.file.trim()
+      : rawAnchor.filePath;
+  const parsedPath = rawPathField ? csParseAnchorRef(rawPathField) : { filePath: "", line: null };
+  const rawSymbol = typeof rawTarget.symbol === "string" && rawTarget.symbol.trim() ? rawTarget.symbol.trim() : null;
+  const rawCommit = typeof rawTarget.commitHash === "string" && rawTarget.commitHash.trim() ? rawTarget.commitHash.trim() : null;
+  const rawSubject = typeof rawTarget.subject === "string" && rawTarget.subject.trim() ? rawTarget.subject.trim() : null;
+  const rawId = typeof rawTarget.id === "string" && rawTarget.id.trim() ? rawTarget.id.trim() : null;
+  const rawLine =
+    typeof rawTarget.line === "number" && Number.isSafeInteger(rawTarget.line) && rawTarget.line >= 1
+      ? rawTarget.line
+      : parsedPath.line || rawAnchor.line || null;
+
+  if (!parsedPath.filePath && !rawSymbol && !rawCommit) {
+    return { valid: false, reason: "invalid-target" };
+  }
+
+  const allowedKinds = new Set(["file", "symbol", "recent-change", "node", "edge"]);
+  let kind = typeof rawTarget.kind === "string" && allowedKinds.has(rawTarget.kind.trim()) ? rawTarget.kind.trim() : null;
+  if (!kind) {
+    if (rawCommit && !parsedPath.filePath && !rawSymbol) kind = "recent-change";
+    else if (rawSymbol) kind = "symbol";
+    else kind = "file";
+  }
+
+  return {
+    valid: true,
+    kind,
+    rawFilePath: parsedPath.filePath,
+    line: rawLine,
+    symbol: rawSymbol,
+    commitHash: rawCommit,
+    subject: rawSubject,
+    id: rawId
+  };
+}
+
+function csFindSymbolLineInLines(lines, symbolName) {
+  if (!Array.isArray(lines) || !symbolName) return null;
+  const declarations = sgBuildLineDeclarations(lines);
+  const exactDecl = declarations.find((d) => d.name === symbolName);
+  if (exactDecl) return exactDecl.line;
+
+  const esc = csEscapeRegExp(symbolName);
+  const declRe = new RegExp(
+    `(?:export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|class|const|let|var)|function|class|def|func|const|let|var)\\s+${esc}\\b|^\\s*(?:async\\s+)?${esc}\\s*\\(`
+  );
+  for (let i = 0; i < lines.length; i++) {
+    if (declRe.test(lines[i])) return i + 1;
+  }
+  const wordRe = new RegExp(`\\b${esc}\\b`);
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("#")) continue;
+    if (wordRe.test(lines[i])) return i + 1;
+  }
+  return null;
+}
+
+function csResolveSymbolAcrossRepo(safeRoot, fileCache, symbolName) {
+  const structure = deriveRepoStructure(safeRoot, { maxFiles: 400, maxDirs: 200 });
+  const codeFiles = (Array.isArray(structure.files) ? structure.files : [])
+    .filter((f) => f && typeof f.relPath === "string" && !ciIsInternalPath(f.relPath) && sgIsCodeFile(f.relPath))
+    .sort((a, b) => {
+      const ta = sgIsTestFile(a.relPath);
+      const tb = sgIsTestFile(b.relPath);
+      if (ta !== tb) return ta ? 1 : -1;
+      return a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0;
+    })
+    .slice(0, STUDY_GUIDE_LIMITS.maxScannedCodeFiles);
+
+  let fallbackCandidate = null;
+  for (const f of codeFiles) {
+    const info = ciReadFileForAnchors(safeRoot, fileCache, f.relPath);
+    if (!info.exists || info.content === null) continue;
+    const lines = info.content.split(/\r?\n/);
+    const decls = sgBuildLineDeclarations(lines);
+    const decl = decls.find((d) => d.name === symbolName);
+    if (decl) {
+      return { filePath: f.relPath, line: decl.line, info };
+    }
+    const syms = extractFileSymbols(safeRoot, f.relPath);
+    const inExtracted =
+      syms.exports.includes(symbolName) ||
+      syms.functions.includes(symbolName) ||
+      syms.classes.includes(symbolName);
+    const line = csFindSymbolLineInLines(lines, symbolName);
+    if (inExtracted && line) {
+      return { filePath: f.relPath, line, info };
+    }
+    if (!fallbackCandidate && line) {
+      fallbackCandidate = { filePath: f.relPath, line, info };
+    }
+  }
+  return fallbackCandidate;
+}
+
+function csPlainRolePhrase(relPath) {
+  const role = classifyFileRole(relPath).role;
+  if (role === "Test / Verification") return "automated test checks";
+  if (role === "Visual UI / View") return "visual interface logic";
+  if (role === "State / ViewModel") return "application state handling";
+  if (role === "Config / Docs") return "project setup and docs";
+  if (role === "Core Logic / Service") return "core project logic";
+  return "project behavior";
+}
+
+function csMatchStudyGuideCard(guide, filePath, symbol) {
+  const cards = Array.isArray(guide?.cards) ? guide.cards : [];
+  if (cards.length === 0) return null;
+
+  let best = null;
+  let bestScore = -1;
+
+  for (const card of cards) {
+    if (!card || typeof card.id !== "string") continue;
+    let matchScore = 0;
+    const anchors = Array.isArray(card.anchors) ? card.anchors : [];
+    const symbols = Array.isArray(card.symbols) ? card.symbols : [];
+    const relatedFiles = Array.isArray(card.relatedFiles) ? card.relatedFiles : [];
+
+    for (const a of anchors) {
+      if (a && a.filePath === filePath) {
+        matchScore += 100;
+        if (symbol && a.symbol === symbol) matchScore += 50;
+      }
+    }
+    if (symbol && symbols.includes(symbol)) {
+      matchScore += 40;
+    }
+    if (relatedFiles.includes(filePath)) {
+      matchScore += 30;
+    }
+
+    if (matchScore <= 0) continue;
+    const totalScore = matchScore * 1000 + (Number.isFinite(card.score) ? card.score : 0);
+    if (
+      totalScore > bestScore ||
+      (totalScore === bestScore && best && card.id < best.id)
+    ) {
+      bestScore = totalScore;
+      best = card;
+    }
+  }
+
+  return best;
+}
+
+function csComputeMetrics(beats) {
+  const s1 = csSplitSentences(beats.whyItExists.text);
+  const s2 = csSplitSentences(beats.conceptTechnique.text);
+  const s3 = csSplitSentences(beats.connectsTo.text);
+  const allSentences = [...s1, ...s2, ...s3];
+  const maxWordsInSentence = allSentences.reduce((max, s) => Math.max(max, csCountWords(s)), 0);
+  const totalWords = csCountWords(beats.whyItExists.text) + csCountWords(beats.conceptTechnique.text) + csCountWords(beats.connectsTo.text);
+  const estimatedReadSeconds = totalWords > 0 ? Math.max(1, Math.round(totalWords / 3.0)) : 0;
+  const withinBound =
+    s1.length >= 1 &&
+    s1.length <= CURATOR_STORY_LIMITS.maxSentencesPerBeat &&
+    s2.length >= 1 &&
+    s2.length <= CURATOR_STORY_LIMITS.maxSentencesPerBeat &&
+    s3.length >= 1 &&
+    s3.length <= CURATOR_STORY_LIMITS.maxSentencesPerBeat &&
+    maxWordsInSentence <= CURATOR_STORY_LIMITS.maxWordsPerSentence &&
+    totalWords <= CURATOR_STORY_LIMITS.maxTotalWords &&
+    estimatedReadSeconds <= CURATOR_STORY_LIMITS.maxReadSeconds;
+
+  return {
+    totalWords,
+    estimatedReadSeconds,
+    sentencesPerBeat: {
+      whyItExists: s1.length,
+      conceptTechnique: s2.length,
+      connectsTo: s3.length
+    },
+    withinBound
+  };
+}
+
+function csBalanceTotalWordBudget(beats) {
+  const keys = ["whyItExists", "conceptTechnique", "connectsTo"];
+  const countAll = () => keys.reduce((sum, k) => sum + csCountWords(beats[k].text), 0);
+
+  if (countAll() <= CURATOR_STORY_LIMITS.maxTotalWords) return;
+
+  // First pass: drop extra second sentences if total exceeds budget
+  for (const key of ["whyItExists", "connectsTo", "conceptTechnique"]) {
+    if (countAll() <= CURATOR_STORY_LIMITS.maxTotalWords) break;
+    const sents = csSplitSentences(beats[key].text);
+    if (sents.length > 1) {
+      // Prefer keeping the sentence with richer info (for conceptTechnique keep summary if > 1)
+      const kept = key === "conceptTechnique" ? sents[1] : sents[0];
+      const bounded = csEnforceBeatBounds(kept, 1, CURATOR_STORY_LIMITS.maxWordsPerSentence);
+      beats[key].text = bounded.text;
+      beats[key].sentences = bounded.sentences;
+    }
+  }
+
+  // Second pass: trim individual beat word counts proportionately if still over budget
+  if (countAll() > CURATOR_STORY_LIMITS.maxTotalWords) {
+    const perBeatMax = Math.floor(CURATOR_STORY_LIMITS.maxTotalWords / 3);
+    for (const key of keys) {
+      if (countAll() <= CURATOR_STORY_LIMITS.maxTotalWords) break;
+      const bounded = csEnforceBeatBounds(beats[key].text, 1, perBeatMax);
+      beats[key].text = bounded.text;
+      beats[key].sentences = bounded.sentences;
+    }
+  }
+}
+
+function csBuildFailureStory({ scopeKind, reason, checkedAt, title }) {
+  const reasonLine =
+    reason === "out-of-workspace"
+      ? "The requested target points outside the active project directory."
+      : reason === "invalid-target"
+      ? "No valid file, symbol, or change target was provided."
+      : "This target could not be found in the current workspace.";
+
+  const b1 = csEnforceBeatBounds(reasonLine);
+  const b2 = csEnforceBeatBounds("No matching study card applies because the target is unavailable.");
+  const b3 = csEnforceBeatBounds("Select an existing project file or symbol to trace connections.");
+
+  const beats = {
+    whyItExists: {
+      id: "whyItExists",
+      label: "Why it exists",
+      text: b1.text,
+      sentences: b1.sentences,
+      anchors: []
+    },
+    conceptTechnique: {
+      id: "conceptTechnique",
+      label: "Concept / Technique",
+      text: b2.text,
+      sentences: b2.sentences,
+      anchors: [],
+      cardId: null,
+      cardSlug: null,
+      cardTitle: null,
+      cardCategory: null
+    },
+    connectsTo: {
+      id: "connectsTo",
+      label: "Connects to",
+      text: b3.text,
+      sentences: b3.sentences,
+      anchors: [],
+      neighbors: []
+    }
+  };
+
+  return {
+    schemaVersion: 1,
+    ok: false,
+    found: false,
+    reason,
+    derivedAt: checkedAt,
+    target: {
+      kind: scopeKind || "file",
+      filePath: null,
+      symbol: null,
+      line: null,
+      anchor: null,
+      commitHash: null
+    },
+    title: title || "Unavailable target",
+    beats,
+    anchors: [],
+    spokenText: [b1.text, b2.text, b3.text].join(" "),
+    explainHandoff: {
+      scopeKind: scopeKind || "file",
+      filePath: null,
+      symbol: null,
+      anchorRef: null,
+      cardId: null,
+      title: title || "Unavailable target"
+    },
+    metrics: csComputeMetrics(beats),
+    aiUsed: false,
+    aiFallback: false,
+    aiFallbackReason: null
+  };
+}
+
+/**
+ * Pure deterministic 3-beat Museum Audio Guide story builder (Story 15.2, FR-11, SM-4).
+ *
+ * Derives a bounded ~20-second plain-English 3-beat story (`Why it exists`,
+ * `Concept / Technique` cross-linked to a real `deriveStudyGuide` card, and
+ * `Connects to` via `scanImportGraph`) from disk files, symbols, comments, and
+ * optional git history (behind `hasGitMarker`). Zero network calls, zero AI keys,
+ * zero `.zcode/` writes, and every emitted anchor verified on disk via `ciVerifyAnchor`.
+ *
+ * @param {string} workspaceRoot
+ * @param {string|object} target
+ * @param {{ checkedAt?: string, studyGuide?: object }} [options]
+ * @returns {object}
+ */
+export function buildDeterministicCuratorStory(workspaceRoot, target, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const checkedAt =
+    typeof opts.checkedAt === "string" && opts.checkedAt ? opts.checkedAt : new Date().toISOString();
+  const safeRoot = typeof workspaceRoot === "string" && workspaceRoot.trim() ? resolve(workspaceRoot) : null;
+  const parsed = csNormalizeRawTarget(target);
+
+  if (!safeRoot || !existsSync(safeRoot)) {
+    return csBuildFailureStory({
+      scopeKind: parsed.valid ? parsed.kind : "file",
+      reason: parsed.valid ? "target-not-found" : parsed.reason,
+      checkedAt,
+      title: "Unavailable workspace"
+    });
+  }
+
+  if (!parsed.valid) {
+    return csBuildFailureStory({
+      scopeKind: "file",
+      reason: parsed.reason,
+      checkedAt,
+      title: "Invalid target"
+    });
+  }
+
+  const fileCache = new Map();
+  let resolvedFilePath = null;
+  let resolvedLine = parsed.line;
+  let resolvedSymbol = parsed.symbol;
+  let resolvedCommitHash = parsed.commitHash;
+  let commitSubject = parsed.subject ? csSanitizeSnippet(parsed.subject, 10) : null;
+
+  // Check path containment BEFORE any disk read or git call
+  if (parsed.rawFilePath) {
+    const resolved = resolveWorkspacePath(safeRoot, parsed.rawFilePath);
+    if (!resolved || ciIsInternalPath(resolved.rel)) {
+      return csBuildFailureStory({
+        scopeKind: parsed.kind,
+        reason: "out-of-workspace",
+        checkedAt,
+        title: "Out-of-workspace target"
+      });
+    }
+    resolvedFilePath = resolved.rel;
+  }
+
+  // Git commit lookup (strictly behind hasGitMarker)
+  const hasGit = hasGitMarker(safeRoot);
+  if (hasGit && (parsed.kind === "recent-change" || parsed.commitHash)) {
+    const timeline = buildChangeTimeline(safeRoot, { maxCommits: 40, sinceDays: 0 });
+    const commits = Array.isArray(timeline?.commits) ? timeline.commits : [];
+    let matchedCommit = null;
+    if (parsed.commitHash) {
+      matchedCommit = commits.find(
+        (c) => c.hash === parsed.commitHash || (parsed.commitHash.length >= 4 && c.hash.startsWith(parsed.commitHash))
+      ) || null;
+    } else if (resolvedFilePath) {
+      matchedCommit = commits.find((c) => Array.isArray(c.files) && c.files.includes(resolvedFilePath)) || null;
+    } else {
+      matchedCommit = commits[0] || null;
+    }
+
+    if (matchedCommit) {
+      resolvedCommitHash = matchedCommit.hash;
+      if (!commitSubject && matchedCommit.subject) {
+        commitSubject = csSanitizeSnippet(matchedCommit.subject, 10);
+      }
+      if (!resolvedFilePath) {
+        for (const f of matchedCommit.files || []) {
+          if (ciIsInternalPath(f)) continue;
+          const res = resolveWorkspacePath(safeRoot, f);
+          if (!res || ciIsInternalPath(res.rel)) continue;
+          const info = ciReadFileForAnchors(safeRoot, fileCache, res.rel);
+          if (info.exists && info.content !== null) {
+            resolvedFilePath = res.rel;
+            break;
+          }
+        }
+      }
+    } else {
+      resolvedCommitHash = null;
+      if (!resolvedFilePath) {
+        return csBuildFailureStory({
+          scopeKind: parsed.kind,
+          reason: "target-not-found",
+          checkedAt,
+          title: "Change not found"
+        });
+      }
+    }
+  } else if (!hasGit && parsed.commitHash && !resolvedFilePath) {
+    return csBuildFailureStory({
+      scopeKind: parsed.kind,
+      reason: "target-not-found",
+      checkedAt,
+      title: "Change not found"
+    });
+  }
+
+  // Symbol lookup when filePath is omitted
+  if (!resolvedFilePath && resolvedSymbol) {
+    const symMatch = csResolveSymbolAcrossRepo(safeRoot, fileCache, resolvedSymbol);
+    if (!symMatch) {
+      return csBuildFailureStory({
+        scopeKind: parsed.kind,
+        reason: "target-not-found",
+        checkedAt,
+        title: resolvedSymbol
+      });
+    }
+    resolvedFilePath = symMatch.filePath;
+    if (!resolvedLine) resolvedLine = symMatch.line;
+  }
+
+  if (!resolvedFilePath) {
+    return csBuildFailureStory({
+      scopeKind: parsed.kind,
+      reason: "target-not-found",
+      checkedAt,
+      title: "Target not found"
+    });
+  }
+
+  const targetInfo = ciReadFileForAnchors(safeRoot, fileCache, resolvedFilePath);
+  if (!targetInfo.exists || targetInfo.content === null || targetInfo.lineCount < 1) {
+    return csBuildFailureStory({
+      scopeKind: parsed.kind,
+      reason: "target-not-found",
+      checkedAt,
+      title: basename(resolvedFilePath)
+    });
+  }
+
+  const targetLines = targetInfo.content.split(/\r?\n/);
+  const declarations = sgBuildLineDeclarations(targetLines);
+  const fileSymbols = extractFileSymbols(safeRoot, resolvedFilePath);
+  const fileComments = sgExtractComments(targetInfo.content);
+
+  // If symbol is explicitly specified with a filePath, locate its declaration line in that file
+  if (resolvedSymbol) {
+    const symLine = csFindSymbolLineInLines(targetLines, resolvedSymbol);
+    if (!symLine && parsed.kind === "symbol") {
+      return csBuildFailureStory({
+        scopeKind: parsed.kind,
+        reason: "target-not-found",
+        checkedAt,
+        title: resolvedSymbol
+      });
+    }
+    if (symLine && !resolvedLine) resolvedLine = symLine;
+  }
+
+  if (!resolvedLine || resolvedLine < 1 || resolvedLine > targetInfo.lineCount) {
+    if (declarations.length > 0) {
+      resolvedLine = declarations[0].line;
+    } else {
+      resolvedLine = 1;
+    }
+  }
+
+  if (!resolvedSymbol) {
+    resolvedSymbol =
+      sgFindEnclosingSymbol(declarations, resolvedLine, fileSymbols.exports) ||
+      fileSymbols.functions[0] ||
+      fileSymbols.classes[0] ||
+      null;
+  }
+
+  const targetAnchor = ciVerifyAnchor(safeRoot, fileCache, resolvedFilePath, resolvedLine, resolvedSymbol);
+  if (!targetAnchor) {
+    return csBuildFailureStory({
+      scopeKind: parsed.kind,
+      reason: "target-not-found",
+      checkedAt,
+      title: basename(resolvedFilePath)
+    });
+  }
+
+  // Latest commit touching this file (when git exists and no commitSubject yet)
+  if (hasGit && !commitSubject) {
+    const timeline = buildChangeTimeline(safeRoot, { maxCommits: 25, sinceDays: 0 });
+    const latestForFile = (timeline?.commits || []).find(
+      (c) => Array.isArray(c.files) && c.files.includes(resolvedFilePath)
+    );
+    if (latestForFile) {
+      if (!resolvedCommitHash) resolvedCommitHash = latestForFile.hash;
+      if (latestForFile.subject) commitSubject = csSanitizeSnippet(latestForFile.subject, 10);
+    }
+  }
+
+  // Study Guide card cross-link (lazy, read-only)
+  const guide = opts.studyGuide && Array.isArray(opts.studyGuide.cards)
+    ? opts.studyGuide
+    : deriveStudyGuide(safeRoot, { checkedAt });
+  const matchedCard = csMatchStudyGuideCard(guide, resolvedFilePath, resolvedSymbol);
+
+  // Import graph neighbors (outgoing imports + incoming callers)
+  const structure = deriveRepoStructure(safeRoot, { maxFiles: 400, maxDirs: 200 });
+  const codePathsSet = new Set(
+    (Array.isArray(structure.files) ? structure.files : [])
+      .filter((f) => f && typeof f.relPath === "string" && !ciIsInternalPath(f.relPath) && sgIsCodeFile(f.relPath))
+      .map((f) => f.relPath)
+      .slice(0, STUDY_GUIDE_LIMITS.maxScannedCodeFiles - 1)
+  );
+  codePathsSet.add(resolvedFilePath);
+  const importGraph = scanImportGraph(safeRoot, {
+    filePaths: [...codePathsSet],
+    maxFiles: STUDY_GUIDE_LIMITS.maxScannedCodeFiles
+  });
+
+  const outgoingPaths = [...(importGraph.adjacency.get(resolvedFilePath) || [])]
+    .filter((p) => p !== resolvedFilePath && !p.startsWith("node_modules:") && !ciIsInternalPath(p))
+    .sort();
+  const incomingPaths = [...(importGraph.reverseEdges.get(resolvedFilePath) || [])]
+    .filter((p) => p !== resolvedFilePath && !p.startsWith("node_modules:") && !ciIsInternalPath(p))
+    .sort();
+
+  const neighbors = [];
+  const seenNeighbors = new Set();
+  const pushNeighbor = (direction, nPath) => {
+    if (neighbors.length >= CURATOR_STORY_LIMITS.maxNeighbors) return;
+    const key = `${direction}:${nPath}`;
+    if (seenNeighbors.has(key)) return;
+    const nInfo = ciReadFileForAnchors(safeRoot, fileCache, nPath);
+    if (!nInfo.exists || nInfo.lineCount < 1) return;
+    let line = 1;
+    let nSym = null;
+    if (direction === "imported-by") {
+      const impLine = ciFindImportLine(nInfo, safeRoot, nPath, resolvedFilePath);
+      if (impLine) line = impLine;
+    } else if (nInfo.content !== null) {
+      const nDecls = sgBuildLineDeclarations(nInfo.content.split(/\r?\n/));
+      if (nDecls[0]) {
+        line = nDecls[0].line;
+        nSym = nDecls[0].name;
+      }
+    }
+    const anchor = ciVerifyAnchor(safeRoot, fileCache, nPath, line, nSym);
+    if (!anchor) return;
+    seenNeighbors.add(key);
+    neighbors.push({
+      direction,
+      filePath: nPath,
+      label: basename(nPath),
+      anchor
+    });
+  };
+
+  const maxPairs = Math.max(incomingPaths.length, outgoingPaths.length);
+  for (let i = 0; i < maxPairs && neighbors.length < CURATOR_STORY_LIMITS.maxNeighbors; i++) {
+    if (i < incomingPaths.length) pushNeighbor("imported-by", incomingPaths[i]);
+    if (i < outgoingPaths.length) pushNeighbor("imports", outgoingPaths[i]);
+  }
+
+  // Beat 1: Why it exists
+  const shortFile = basename(resolvedFilePath);
+  const subjectName = resolvedSymbol || shortFile;
+  const nearCommentObj =
+    fileComments.snippets.find((s) => s.line <= resolvedLine && resolvedLine - s.line <= 5) ||
+    fileComments.snippets[0] ||
+    null;
+  const cleanComment = nearCommentObj ? csSanitizeSnippet(nearCommentObj.text, 11) : "";
+  const plainRole = csPlainRolePhrase(resolvedFilePath);
+
+  let whyText = "";
+  if (parsed.kind === "recent-change" && commitSubject) {
+    whyText = `${shortFile} changed in "${commitSubject}" to update ${resolvedSymbol || plainRole}.`;
+  } else if (cleanComment) {
+    const loc = resolvedSymbol ? `${resolvedSymbol} in ${shortFile}` : shortFile;
+    whyText = `${loc} handles: ${cleanComment}.`;
+  } else if (fileSymbols.exports.length > 0) {
+    const expList = fileSymbols.exports.slice(0, 2).join(" and ");
+    whyText = `${shortFile} defines ${expList} for ${plainRole}.`;
+  } else {
+    whyText = `${shortFile} handles ${plainRole} in this project.`;
+  }
+  const b1 = csEnforceBeatBounds(whyText);
+  const b1Anchors = sgCollectAnchors(
+    safeRoot,
+    fileCache,
+    [
+      { filePath: targetAnchor.filePath, line: targetAnchor.line, symbol: targetAnchor.symbol },
+      ...(declarations[0] && declarations[0].line !== targetAnchor.line
+        ? [{ filePath: resolvedFilePath, line: declarations[0].line, symbol: declarations[0].name }]
+        : [])
+    ],
+    CURATOR_STORY_LIMITS.maxAnchorsPerBeat
+  );
+
+  // Beat 2: Concept / Technique (cross-linked to real Study Guide card when matched)
+  let conceptText = "";
+  let b2AnchorCandidates = [];
+  if (matchedCard) {
+    const cardSummary = csSanitizeSnippet(matchedCard.summary, 20);
+    const summarySentence = cardSummary ? csEnsureSentenceEnding(cardSummary) : "";
+    conceptText = summarySentence
+      ? `Applies ${matchedCard.title} (${matchedCard.category}). ${summarySentence}`
+      : `Applies ${matchedCard.title} (${matchedCard.category}) in this module.`;
+    const cardAnchorsForFile = (matchedCard.anchors || []).filter((a) => a.filePath === resolvedFilePath);
+    const otherCardAnchors = (matchedCard.anchors || []).filter((a) => a.filePath !== resolvedFilePath);
+    b2AnchorCandidates = [
+      ...cardAnchorsForFile.map((a) => ({ filePath: a.filePath, line: a.line, symbol: a.symbol })),
+      { filePath: targetAnchor.filePath, line: targetAnchor.line, symbol: targetAnchor.symbol },
+      ...otherCardAnchors.map((a) => ({ filePath: a.filePath, line: a.line, symbol: a.symbol }))
+    ];
+  } else {
+    if (fileSymbols.exports.length > 0) {
+      conceptText = `Exports ${fileSymbols.exports.slice(0, 2).join(" and ")} as direct helpers with no matched pattern card.`;
+    } else if (fileSymbols.functions.length > 0) {
+      conceptText = `Runs direct logic inside ${fileSymbols.functions.slice(0, 2).join(" and ")} in ${shortFile}.`;
+    } else {
+      conceptText = `Runs standalone script logic in ${shortFile} without a shared pattern card.`;
+    }
+    b2AnchorCandidates = [{ filePath: targetAnchor.filePath, line: targetAnchor.line, symbol: targetAnchor.symbol }];
+  }
+  const b2 = csEnforceBeatBounds(conceptText);
+  const b2Anchors = sgCollectAnchors(safeRoot, fileCache, b2AnchorCandidates, CURATOR_STORY_LIMITS.maxAnchorsPerBeat);
+
+  // Beat 3: Connects to
+  const importNames = neighbors.filter((n) => n.direction === "imports").map((n) => n.label).slice(0, 2);
+  const callerNames = neighbors.filter((n) => n.direction === "imported-by").map((n) => n.label).slice(0, 2);
+  let connectsText = "";
+  if (importNames.length > 0 && callerNames.length > 0) {
+    connectsText = `Imports ${importNames.join(" and ")} and supplies ${callerNames.join(" and ")}.`;
+  } else if (importNames.length > 0) {
+    connectsText = `Imports ${importNames.join(" and ")} to run its work.`;
+  } else if (callerNames.length > 0) {
+    connectsText = `Imported by ${callerNames.join(" and ")} across this project.`;
+  } else {
+    connectsText = `${shortFile} stands alone with no local imports or callers.`;
+  }
+  const b3 = csEnforceBeatBounds(connectsText);
+
+  const b3AnchorCandidates = [];
+  for (const n of neighbors) {
+    if (n.direction === "imports") {
+      const impLine = ciFindImportLine(targetInfo, safeRoot, resolvedFilePath, n.filePath);
+      if (impLine) b3AnchorCandidates.push({ filePath: resolvedFilePath, line: impLine, symbol: null });
+    }
+    b3AnchorCandidates.push({ filePath: n.anchor.filePath, line: n.anchor.line, symbol: n.anchor.symbol });
+  }
+  b3AnchorCandidates.push({ filePath: targetAnchor.filePath, line: targetAnchor.line, symbol: targetAnchor.symbol });
+  const b3Anchors = sgCollectAnchors(safeRoot, fileCache, b3AnchorCandidates, CURATOR_STORY_LIMITS.maxAnchorsPerBeat);
+
+  const beats = {
+    whyItExists: {
+      id: "whyItExists",
+      label: "Why it exists",
+      text: b1.text,
+      sentences: b1.sentences,
+      anchors: b1Anchors
+    },
+    conceptTechnique: {
+      id: "conceptTechnique",
+      label: "Concept / Technique",
+      text: b2.text,
+      sentences: b2.sentences,
+      anchors: b2Anchors,
+      cardId: matchedCard ? matchedCard.id : null,
+      cardSlug: matchedCard ? matchedCard.slug : null,
+      cardTitle: matchedCard ? matchedCard.title : null,
+      cardCategory: matchedCard ? matchedCard.category : null
+    },
+    connectsTo: {
+      id: "connectsTo",
+      label: "Connects to",
+      text: b3.text,
+      sentences: b3.sentences,
+      anchors: b3Anchors,
+      neighbors
+    }
+  };
+
+  csBalanceTotalWordBudget(beats);
+
+  const flatAnchors = [];
+  const seenRefs = new Set();
+  for (const a of [targetAnchor, ...b1Anchors, ...b2Anchors, ...b3Anchors, ...neighbors.map((n) => n.anchor)]) {
+    if (a && !seenRefs.has(a.ref)) {
+      seenRefs.add(a.ref);
+      flatAnchors.push(a);
+    }
+  }
+
+  const title = resolvedSymbol && resolvedSymbol !== shortFile ? `${resolvedSymbol} (${shortFile})` : resolvedFilePath;
+
+  return {
+    schemaVersion: 1,
+    ok: true,
+    found: true,
+    reason: null,
+    derivedAt: checkedAt,
+    target: {
+      kind: parsed.kind,
+      filePath: resolvedFilePath,
+      symbol: resolvedSymbol,
+      line: targetAnchor.line,
+      anchor: targetAnchor,
+      commitHash: resolvedCommitHash || null
+    },
+    title,
+    beats,
+    anchors: flatAnchors,
+    spokenText: [beats.whyItExists.text, beats.conceptTechnique.text, beats.connectsTo.text].filter(Boolean).join(" "),
+    explainHandoff: {
+      scopeKind: parsed.kind,
+      filePath: resolvedFilePath,
+      symbol: resolvedSymbol,
+      anchorRef: targetAnchor.ref,
+      cardId: matchedCard ? matchedCard.id : null,
+      title
+    },
+    metrics: csComputeMetrics(beats),
+    aiUsed: false,
+    aiFallback: false,
+    aiFallbackReason: null
+  };
+}
+
+function csCollectIdentifierTokens(story) {
+  const tokens = [
+    story?.target?.filePath,
+    story?.target?.filePath ? basename(story.target.filePath) : null,
+    story?.target?.symbol,
+    ...(story?.beats?.connectsTo?.neighbors || []).flatMap((n) => [n?.filePath, n?.label]),
+    ...(story?.anchors || []).flatMap((a) => [a?.filePath, a?.symbol])
+  ];
+  return tokens.filter((t) => typeof t === "string" && t.trim());
+}
+
+async function tryOptionalAiCuratorPolish(deterministicStory, options = {}) {
+  const apiKey = process.env.VIBE_DEBRIEF_OPENAI_KEY || process.env.OPENAI_API_KEY;
+  if (!apiKey || !String(apiKey).trim()) {
+    return { ok: false, reason: null, polished: null };
+  }
+  const baseUrl = String(
+    options.baseUrl || process.env.VIBE_DEBRIEF_OPENAI_BASE_URL || "https://api.openai.com/v1"
+  ).replace(/\/+$/, "");
+  const model = String(options.model || process.env.VIBE_DEBRIEF_MODEL || "gemini-2.5-flash");
+  const timeoutMs =
+    Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+      ? Math.min(Number(options.timeoutMs), 15000)
+      : CURATOR_STORY_LIMITS.aiTimeoutMs;
+
+  const sys = [
+    "Rewrite this 3-beat code guide into crisp, plain active English for a ~20-second audio read.",
+    "Keep each beat to 1 or 2 short sentences (<= 22 words per sentence, <= 66 words total across all 3 beats).",
+    "Keep real file paths and symbol names exact. Never use jargon like STE-80, Rungs, Decoder, Debrief, FlowDiff, ELI5, or Diff.",
+    'Return strict JSON: { "whyItExists": "...", "conceptTechnique": "...", "connectsTo": "..." }'
+  ].join("\n");
+
+  const userPayload = {
+    title: deterministicStory.title,
+    target: {
+      kind: deterministicStory.target?.kind,
+      filePath: deterministicStory.target?.filePath,
+      symbol: deterministicStory.target?.symbol
+    },
+    cardTitle: deterministicStory.beats?.conceptTechnique?.cardTitle || null,
+    neighbors: (deterministicStory.beats?.connectsTo?.neighbors || []).map((n) => ({
+      direction: n.direction,
+      filePath: n.filePath
+    })),
+    draft: {
+      whyItExists: deterministicStory.beats.whyItExists.text,
+      conceptTechnique: deterministicStory.beats.conceptTechnique.text,
+      connectsTo: deterministicStory.beats.connectsTo.text
+    }
+  };
+
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: sys },
+          { role: "user", content: JSON.stringify(userPayload) }
+        ],
+        temperature: 0.2
+      }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (err) {
+    const isTimeout =
+      err?.name === "TimeoutError" ||
+      err?.name === "AbortError" ||
+      /timeout|aborted/i.test(String(err?.message || ""));
+    return { ok: false, reason: isTimeout ? "timeout" : "network-error", polished: null };
+  }
+
+  if (!res || !res.ok) {
+    return { ok: false, reason: "http-error", polished: null };
+  }
+
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    return { ok: false, reason: "invalid-response", polished: null };
+  }
+
+  const rawContent = data?.choices?.[0]?.message?.content;
+  if (typeof rawContent !== "string" || !rawContent.trim()) {
+    return { ok: false, reason: "invalid-response", polished: null };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawContent);
+  } catch {
+    return { ok: false, reason: "invalid-response", polished: null };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, reason: "invalid-response", polished: null };
+  }
+
+  const rawBeats = {};
+  for (const key of ["whyItExists", "conceptTechnique", "connectsTo"]) {
+    if (typeof parsed[key] !== "string" || !parsed[key].trim()) {
+      return { ok: false, reason: "invalid-response", polished: null };
+    }
+    rawBeats[key] = parsed[key].replace(/\s+/g, " ").trim();
+  }
+
+  // Strict SM-4 & C3 post-validation before accepting AI prose
+  const identifierTokens = csCollectIdentifierTokens(deterministicStory);
+  const candidateBeats = {
+    whyItExists: {
+      ...deterministicStory.beats.whyItExists,
+      text: rawBeats.whyItExists,
+      sentences: csSplitSentences(rawBeats.whyItExists)
+    },
+    conceptTechnique: {
+      ...deterministicStory.beats.conceptTechnique,
+      text: rawBeats.conceptTechnique,
+      sentences: csSplitSentences(rawBeats.conceptTechnique)
+    },
+    connectsTo: {
+      ...deterministicStory.beats.connectsTo,
+      text: rawBeats.connectsTo,
+      sentences: csSplitSentences(rawBeats.connectsTo)
+    }
+  };
+
+  const metrics = csComputeMetrics(candidateBeats);
+  if (!metrics.withinBound) {
+    return { ok: false, reason: "policy-rejected", polished: null };
+  }
+
+  for (const key of ["whyItExists", "conceptTechnique", "connectsTo"]) {
+    if (csHasC3Violation(candidateBeats[key].text, identifierTokens)) {
+      return { ok: false, reason: "policy-rejected", polished: null };
+    }
+  }
+
+  return {
+    ok: true,
+    reason: null,
+    polished: {
+      beats: candidateBeats,
+      metrics,
+      spokenText: [candidateBeats.whyItExists.text, candidateBeats.conceptTechnique.text, candidateBeats.connectsTo.text].join(" ")
+    }
+  };
+}
+
+/**
+ * Bounded ~20s curator story builder with optional AI polish & offline fallback (Story 15.2).
+ *
+ * Always derives the complete 3-beat deterministic story first. Runs optional AI
+ * polish ONLY when `VIBE_DEBRIEF_OPENAI_KEY` or `OPENAI_API_KEY` is set and the target
+ * resolved cleanly (`ok === true`), falling back cleanly without throwing on any error,
+ * timeout, or C3/SM-4 policy rejection while preserving grounded anchors and card IDs.
+ *
+ * @param {string} workspaceRoot
+ * @param {string|object} target
+ * @param {{ checkedAt?: string, studyGuide?: object, timeoutMs?: number, baseUrl?: string, model?: string }} [options]
+ * @returns {Promise<object>}
+ */
+export async function buildCuratorStory(workspaceRoot, target, options = {}) {
+  const deterministic = buildDeterministicCuratorStory(workspaceRoot, target, options);
+  if (!deterministic.ok) {
+    return deterministic;
+  }
+
+  const aiResult = await tryOptionalAiCuratorPolish(deterministic, options);
+  if (!aiResult.ok) {
+    if (aiResult.reason) {
+      return {
+        ...deterministic,
+        aiUsed: false,
+        aiFallback: true,
+        aiFallbackReason: aiResult.reason
+      };
+    }
+    return deterministic;
+  }
+
+  return {
+    ...deterministic,
+    beats: aiResult.polished.beats,
+    spokenText: aiResult.polished.spokenText,
+    metrics: aiResult.polished.metrics,
+    aiUsed: true,
+    aiFallback: false,
+    aiFallbackReason: null
+  };
+}
+
+// ============================================================================
+// Story 16.1 — Side-Channel Isolation Contract & Scoped Context (FR-12, OQ-5)
+// ============================================================================
+
+export const SIDE_CHANNEL_TRANSPORT_ID = "mcp-server-isolated-get-state";
+
+export const SIDE_CHANNEL_SCOPE_KINDS = Object.freeze([
+  "file",
+  "symbol",
+  "node",
+  "edge",
+  "recent-change",
+  "ai-reply"
+]);
+
+export const SIDE_CHANNEL_STARTER_CHIPS = Object.freeze([
+  "Why is this needed?",
+  "Walk me through line by line"
+]);
+
+export const SIDE_CHANNEL_LIMITS = Object.freeze({
+  maxQuestionChars: 600,
+  maxQuoteChars: 800,
+  maxSnippetLines: 40,
+  maxSnippetChars: 2400,
+  maxSymbols: 12,
+  maxNeighbors: 6,
+  maxHunkLines: 30,
+  maxAnchors: 8,
+  maxAnswerChars: 2000,
+  aiTimeoutMs: 15000
+});
+
+const SIDE_CHANNEL_NO_KEY_NOTICE =
+  "No AI model key is configured — showing local facts from your files.";
+const SIDE_CHANNEL_TIMEOUT_NOTICE =
+  "Answer timed out after waiting for the model — showing local facts from your files. You can retry.";
+const SIDE_CHANNEL_FALLBACK_NOTICE =
+  "Could not reach a model answer right now — showing local facts from your files. You can retry.";
+
+function scStrOrNull(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function scEmptyContext(scopeKind = "file", overrides = {}) {
+  const safeKind = SIDE_CHANNEL_SCOPE_KINDS.includes(scopeKind) ? scopeKind : "file";
+  return {
+    schemaVersion: 1,
+    scopeKind: safeKind,
+    artifact: {
+      title: overrides.title || "Unavailable item",
+      filePath: overrides.filePath || null,
+      symbol: overrides.symbol || null,
+      line: overrides.line || null,
+      anchor: overrides.anchor || null,
+      commitHash: overrides.commitHash || null,
+      subject: overrides.subject || null,
+      quote: overrides.quote || null,
+      quoteSource: overrides.quoteSource || null
+    },
+    facts: {
+      role: null,
+      snippet: null,
+      symbols: [],
+      neighbors: [],
+      hunkSummary: null,
+      studyCard: null,
+      anchors: []
+    }
+  };
+}
+
+function scNormalizeScopeInput(scopeInput) {
+  if (typeof scopeInput === "string") {
+    const trimmed = scopeInput.trim();
+    if (!trimmed) return { valid: false, reason: "invalid-scope" };
+    const parsed = csParseAnchorRef(trimmed);
+    if (!parsed.filePath) return { valid: false, reason: "invalid-scope" };
+    return {
+      valid: true,
+      scopeKind: "file",
+      rawFilePath: parsed.filePath,
+      anchorFilePath: null,
+      line: parsed.line,
+      symbol: null,
+      commitHash: null,
+      subject: null,
+      title: null,
+      cardId: null,
+      source: null,
+      hasQuoteField: false,
+      rawQuote: null,
+      useLastAssistantMessage: undefined
+    };
+  }
+
+  if (!scopeInput || typeof scopeInput !== "object" || Array.isArray(scopeInput)) {
+    return { valid: false, reason: "invalid-scope" };
+  }
+
+  const rawKind = scStrOrNull(scopeInput.scopeKind) || scStrOrNull(scopeInput.kind);
+  if (rawKind && !SIDE_CHANNEL_SCOPE_KINDS.includes(rawKind)) {
+    return { valid: false, reason: "invalid-scope" };
+  }
+
+  const rawAnchorText = scStrOrNull(scopeInput.anchorRef) || "";
+  const parsedAnchor = rawAnchorText ? csParseAnchorRef(rawAnchorText) : { filePath: "", line: null };
+  const rawPathField =
+    scStrOrNull(scopeInput.filePath) ||
+    scStrOrNull(scopeInput.path) ||
+    scStrOrNull(scopeInput.file) ||
+    (parsedAnchor.filePath || null);
+  const parsedPath = rawPathField ? csParseAnchorRef(rawPathField) : { filePath: "", line: null };
+  const rawFilePath = parsedPath.filePath || null;
+  const anchorFilePath = parsedAnchor.filePath || null;
+
+  const rawLine =
+    typeof scopeInput.line === "number" && Number.isSafeInteger(scopeInput.line) && scopeInput.line >= 1
+      ? scopeInput.line
+      : parsedPath.line || parsedAnchor.line || null;
+
+  const symbol = scStrOrNull(scopeInput.symbol);
+  const commitHash = scStrOrNull(scopeInput.commitHash);
+  const subject = scStrOrNull(scopeInput.subject);
+  const title = scStrOrNull(scopeInput.title);
+  const cardId = scStrOrNull(scopeInput.cardId);
+  const source = scStrOrNull(scopeInput.source);
+  const hasQuoteField = typeof scopeInput.quote === "string";
+  const rawQuote = hasQuoteField ? scopeInput.quote.replace(/\s+/g, " ").trim() : null;
+  const useLastAssistantMessage = scopeInput.useLastAssistantMessage;
+
+  let scopeKind = rawKind;
+  if (!scopeKind) {
+    if (hasQuoteField || useLastAssistantMessage === true) scopeKind = "ai-reply";
+    else if (commitHash && !rawFilePath && !symbol) scopeKind = "recent-change";
+    else if (symbol) scopeKind = "symbol";
+    else scopeKind = "file";
+  }
+
+  if (scopeKind !== "ai-reply" && !rawFilePath && !symbol && !commitHash) {
+    return { valid: false, reason: "invalid-scope" };
+  }
+
+  return {
+    valid: true,
+    scopeKind,
+    rawFilePath,
+    anchorFilePath,
+    line: rawLine,
+    symbol,
+    commitHash,
+    subject,
+    title,
+    cardId,
+    source,
+    hasQuoteField,
+    rawQuote,
+    useLastAssistantMessage
+  };
+}
+
+function scBuildSnippet(lines, focusLine) {
+  if (!Array.isArray(lines) || lines.length === 0) return null;
+  const maxLines = SIDE_CHANNEL_LIMITS.maxSnippetLines;
+  const maxChars = SIDE_CHANNEL_LIMITS.maxSnippetChars;
+  const safeFocus = Math.max(1, Math.min(lines.length, Number(focusLine) || 1));
+  let startIdx = Math.max(0, safeFocus - 1 - 12);
+  let endIdx = Math.min(lines.length, startIdx + maxLines);
+  if (endIdx - startIdx < maxLines && startIdx > 0) {
+    startIdx = Math.max(0, endIdx - maxLines);
+  }
+
+  const kept = [];
+  let charCount = 0;
+  for (let i = startIdx; i < endIdx; i++) {
+    const lineText = lines[i];
+    const addition = (kept.length > 0 ? 1 : 0) + lineText.length;
+    if (kept.length > 0 && charCount + addition > maxChars) break;
+    if (kept.length === 0 && lineText.length > maxChars) {
+      kept.push(lineText.slice(0, maxChars));
+      charCount = maxChars;
+      break;
+    }
+    kept.push(lineText);
+    charCount += addition;
+  }
+
+  return {
+    startLine: startIdx + 1,
+    endLine: startIdx + kept.length,
+    text: kept.join("\n")
+  };
+}
+
+function scBuildFileHunkSummary(safeRoot, relPath, commitHash) {
+  if (!hasGitMarker(safeRoot) || !relPath) return null;
+  let patch = getGitPatchHunks(safeRoot, {
+    mode: "working-tree",
+    maxLinesPerHunk: SIDE_CHANNEL_LIMITS.maxHunkLines
+  });
+  let pf = ((patch && patch.files) || []).find((f) => f && f.filePath === relPath) || null;
+  if ((!pf || !Array.isArray(pf.hunks) || pf.hunks.length === 0) && commitHash) {
+    patch = getGitPatchHunks(safeRoot, {
+      mode: "commit",
+      commitRef: commitHash,
+      maxLinesPerHunk: SIDE_CHANNEL_LIMITS.maxHunkLines
+    });
+    pf = ((patch && patch.files) || []).find((f) => f && f.filePath === relPath) || null;
+  }
+  if (!pf || !Array.isArray(pf.hunks) || pf.hunks.length === 0) return null;
+
+  const lines = [];
+  for (const h of pf.hunks) {
+    if (lines.length >= SIDE_CHANNEL_LIMITS.maxHunkLines) break;
+    const headerSym = h.contextSymbol ? ` ${h.contextSymbol}` : "";
+    lines.push(`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@${headerSym}`);
+    for (const l of h.lines || []) {
+      if (lines.length >= SIDE_CHANNEL_LIMITS.maxHunkLines) break;
+      const prefix = l.type === "add" ? "+" : l.type === "del" ? "-" : " ";
+      lines.push(`${prefix}${l.text}`);
+    }
+  }
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
+function scExtractRefsFromQuote(safeRoot, fileCache, quoteText) {
+  const anchors = [];
+  const seenRefs = new Set();
+  const refRx = /(?:^|[\s(`"'\[])((?:\.\.[\\/])*(?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8})(?::(\d+))?(?=$|[\s)`"',.;:!?\]])/g;
+
+  for (const m of String(quoteText || "").matchAll(refRx)) {
+    if (anchors.length >= SIDE_CHANNEL_LIMITS.maxAnchors) break;
+    const candPath = m[1];
+    const candLine = m[2] ? Number(m[2]) : null;
+    const resolved = resolveWorkspacePath(safeRoot, candPath);
+    if (!resolved || ciIsInternalPath(resolved.rel)) continue;
+
+    const info = ciReadFileForAnchors(safeRoot, fileCache, resolved.rel);
+    if (!info.exists || info.lineCount < 1) continue;
+
+    let sym = null;
+    let line = candLine;
+    if (info.content !== null) {
+      const decls = sgBuildLineDeclarations(info.content.split(/\r?\n/));
+      if (!line) {
+        const mentionedDecl = decls.find((d) => new RegExp(`\\b${csEscapeRegExp(d.name)}\\b`).test(quoteText));
+        if (mentionedDecl) {
+          line = mentionedDecl.line;
+          sym = mentionedDecl.name;
+        }
+      } else {
+        sym = sgFindEnclosingSymbol(decls, line, extractFileSymbols(safeRoot, resolved.rel).exports);
+      }
+    }
+    const verified = ciVerifyAnchor(safeRoot, fileCache, resolved.rel, line || 1, sym);
+    if (!verified || seenRefs.has(verified.ref)) continue;
+    seenRefs.add(verified.ref);
+    anchors.push(verified);
+  }
+  return anchors;
+}
+
+function scMatchStudyCard(guide, filePath, symbol, explicitCardId) {
+  const cards = Array.isArray(guide?.cards) ? guide.cards : [];
+  if (explicitCardId) {
+    const exact = cards.find(
+      (c) =>
+        c &&
+        c.id === explicitCardId &&
+        ((Array.isArray(c.relatedFiles) && c.relatedFiles.includes(filePath)) ||
+          (Array.isArray(c.anchors) && c.anchors.some((a) => a && a.filePath === filePath)) ||
+          (symbol && Array.isArray(c.symbols) && c.symbols.includes(symbol)))
+    );
+    if (exact) return exact;
+  }
+  return csMatchStudyGuideCard(guide, filePath, symbol);
+}
+
+function scPackTargetFacts({
+  safeRoot,
+  fileCache,
+  resolvedFilePath,
+  resolvedLine,
+  resolvedSymbol,
+  resolvedCommitHash,
+  explicitCardId,
+  extraAnchors = [],
+  checkedAt,
+  studyGuide
+}) {
+  const targetInfo = ciReadFileForAnchors(safeRoot, fileCache, resolvedFilePath);
+  if (!targetInfo.exists || targetInfo.content === null || targetInfo.lineCount < 1) {
+    return null;
+  }
+
+  const targetLines = targetInfo.content.split(/\r?\n/);
+  const declarations = sgBuildLineDeclarations(targetLines);
+  const fileSymbols = extractFileSymbols(safeRoot, resolvedFilePath);
+
+  let effectiveLine = resolvedLine;
+  let effectiveSymbol = resolvedSymbol;
+  if (effectiveSymbol) {
+    const symLine = csFindSymbolLineInLines(targetLines, effectiveSymbol);
+    if (symLine && !effectiveLine) effectiveLine = symLine;
+  }
+  if (!effectiveLine || effectiveLine < 1 || effectiveLine > targetInfo.lineCount) {
+    effectiveLine = declarations.length > 0 ? declarations[0].line : 1;
+  }
+  if (!effectiveSymbol) {
+    effectiveSymbol =
+      sgFindEnclosingSymbol(declarations, effectiveLine, fileSymbols.exports) ||
+      fileSymbols.functions[0] ||
+      fileSymbols.classes[0] ||
+      null;
+  }
+
+  const targetAnchor = ciVerifyAnchor(safeRoot, fileCache, resolvedFilePath, effectiveLine, effectiveSymbol);
+  if (!targetAnchor) return null;
+
+  const symbols = [];
+  const seenSyms = new Set();
+  for (const sym of [
+    effectiveSymbol,
+    ...fileSymbols.exports,
+    ...fileSymbols.functions,
+    ...fileSymbols.classes,
+    ...declarations.map((d) => d.name)
+  ]) {
+    if (symbols.length >= SIDE_CHANNEL_LIMITS.maxSymbols) break;
+    if (typeof sym !== "string" || !sym.trim() || seenSyms.has(sym)) continue;
+    seenSyms.add(sym);
+    symbols.push(sym);
+  }
+
+  const structure = deriveRepoStructure(safeRoot, { maxFiles: 400, maxDirs: 200 });
+  const codePathsSet = new Set(
+    (Array.isArray(structure.files) ? structure.files : [])
+      .filter((f) => f && typeof f.relPath === "string" && !ciIsInternalPath(f.relPath) && sgIsCodeFile(f.relPath))
+      .map((f) => f.relPath)
+      .slice(0, STUDY_GUIDE_LIMITS.maxScannedCodeFiles - 1)
+  );
+  codePathsSet.add(resolvedFilePath);
+  const importGraph = scanImportGraph(safeRoot, {
+    filePaths: [...codePathsSet],
+    maxFiles: STUDY_GUIDE_LIMITS.maxScannedCodeFiles
+  });
+
+  const outgoingPaths = [...(importGraph.adjacency.get(resolvedFilePath) || [])]
+    .filter((p) => p !== resolvedFilePath && !p.startsWith("node_modules:") && !ciIsInternalPath(p))
+    .sort();
+  const incomingPaths = [...(importGraph.reverseEdges.get(resolvedFilePath) || [])]
+    .filter((p) => p !== resolvedFilePath && !p.startsWith("node_modules:") && !ciIsInternalPath(p))
+    .sort();
+
+  const neighbors = [];
+  const seenNeighbors = new Set();
+  const pushNeighbor = (direction, nPath) => {
+    if (neighbors.length >= SIDE_CHANNEL_LIMITS.maxNeighbors) return;
+    const key = `${direction}:${nPath}`;
+    if (seenNeighbors.has(key)) return;
+    const nInfo = ciReadFileForAnchors(safeRoot, fileCache, nPath);
+    if (!nInfo.exists || nInfo.lineCount < 1) return;
+    let nLine = 1;
+    let nSym = null;
+    if (direction === "imported-by") {
+      const impLine = ciFindImportLine(nInfo, safeRoot, nPath, resolvedFilePath);
+      if (impLine) nLine = impLine;
+    } else if (nInfo.content !== null) {
+      const nDecls = sgBuildLineDeclarations(nInfo.content.split(/\r?\n/));
+      if (nDecls[0]) {
+        nLine = nDecls[0].line;
+        nSym = nDecls[0].name;
+      }
+    }
+    const nAnchor = ciVerifyAnchor(safeRoot, fileCache, nPath, nLine, nSym);
+    if (!nAnchor) return;
+    seenNeighbors.add(key);
+    neighbors.push({ direction, filePath: nPath, anchor: nAnchor });
+  };
+
+  const maxPairs = Math.max(incomingPaths.length, outgoingPaths.length);
+  for (let i = 0; i < maxPairs && neighbors.length < SIDE_CHANNEL_LIMITS.maxNeighbors; i++) {
+    if (i < incomingPaths.length) pushNeighbor("imported-by", incomingPaths[i]);
+    if (i < outgoingPaths.length) pushNeighbor("imports", outgoingPaths[i]);
+  }
+
+  const guide =
+    studyGuide && Array.isArray(studyGuide.cards)
+      ? studyGuide
+      : deriveStudyGuide(safeRoot, { checkedAt, usePersistedCache: false });
+  const matchedCard = scMatchStudyCard(guide, resolvedFilePath, effectiveSymbol, explicitCardId);
+  const studyCard = matchedCard
+    ? {
+        id: matchedCard.id,
+        title: matchedCard.title,
+        summary: csSanitizeSnippet(matchedCard.summary, 28) || String(matchedCard.summary || "")
+      }
+    : null;
+
+  const anchorCandidates = [
+    ...extraAnchors,
+    { filePath: targetAnchor.filePath, line: targetAnchor.line, symbol: targetAnchor.symbol },
+    ...(declarations[0] && declarations[0].line !== targetAnchor.line
+      ? [{ filePath: resolvedFilePath, line: declarations[0].line, symbol: declarations[0].name }]
+      : []),
+    ...(matchedCard?.anchors || [])
+      .filter((a) => a && a.filePath === resolvedFilePath)
+      .map((a) => ({ filePath: a.filePath, line: a.line, symbol: a.symbol || null })),
+    ...neighbors.map((n) => ({ filePath: n.anchor.filePath, line: n.anchor.line, symbol: n.anchor.symbol }))
+  ];
+  const anchors = sgCollectAnchors(safeRoot, fileCache, anchorCandidates, SIDE_CHANNEL_LIMITS.maxAnchors);
+
+  return {
+    resolvedLine: effectiveLine,
+    resolvedSymbol: effectiveSymbol,
+    targetAnchor,
+    facts: {
+      role: classifyFileRole(resolvedFilePath).role,
+      snippet: scBuildSnippet(targetLines, effectiveLine),
+      symbols,
+      neighbors,
+      hunkSummary: scBuildFileHunkSummary(safeRoot, resolvedFilePath, resolvedCommitHash),
+      studyCard,
+      anchors
+    }
+  };
+}
+
+/**
+ * Pure, read-only scoped-context packer for the private side-channel (Story 16.1, FR-12).
+ *
+ * Accepts Story 15.4 `explainHandoff` objects, `"ai-reply"` on-click quote requests,
+ * string `<filePath>` / `<filePath>:<line>` refs, and `{ kind, path, file, line, subject }`
+ * aliases. Validates containment BEFORE any disk or git access, reads `lastAssistantMessage`
+ * ONLY when `scopeKind === "ai-reply"` is explicitly requested and no transient `quote` is
+ * given, never writes to `.zcode/`, and packs strictly the referenced artifact plus bounded
+ * deterministic facts for that artifact.
+ *
+ * @param {string} workspaceRoot
+ * @param {string|object} scopeInput
+ * @param {{ checkedAt?: string, studyGuide?: object }} [options]
+ * @returns {object}
+ */
+export function buildSideChannelScope(workspaceRoot, scopeInput, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const checkedAt =
+    typeof opts.checkedAt === "string" && opts.checkedAt ? opts.checkedAt : new Date().toISOString();
+  const safeRoot = typeof workspaceRoot === "string" && workspaceRoot.trim() ? resolve(workspaceRoot) : null;
+  const parsed = scNormalizeScopeInput(scopeInput);
+
+  if (!parsed.valid) {
+    return {
+      ok: false,
+      isolated: true,
+      scopeFound: false,
+      reason: parsed.reason,
+      derivedAt: checkedAt,
+      scopedContext: scEmptyContext("file", { title: "Invalid target" })
+    };
+  }
+
+  if (!safeRoot || !existsSync(safeRoot)) {
+    return {
+      ok: false,
+      isolated: true,
+      scopeFound: false,
+      reason: "target-not-found",
+      derivedAt: checkedAt,
+      scopedContext: scEmptyContext(parsed.scopeKind, { title: "Unavailable workspace" })
+    };
+  }
+
+  // Containment check BEFORE any disk read, git call, or state read
+  let resolvedFilePath = null;
+  if (parsed.rawFilePath) {
+    const resolved = resolveWorkspacePath(safeRoot, parsed.rawFilePath);
+    if (!resolved || ciIsInternalPath(resolved.rel)) {
+      return {
+        ok: false,
+        isolated: true,
+        scopeFound: false,
+        reason: "out-of-workspace",
+        derivedAt: checkedAt,
+        scopedContext: scEmptyContext(parsed.scopeKind, { title: "Out-of-workspace target" })
+      };
+    }
+    resolvedFilePath = resolved.rel;
+  }
+  if (parsed.anchorFilePath && parsed.anchorFilePath !== parsed.rawFilePath) {
+    const anchorResolved = resolveWorkspacePath(safeRoot, parsed.anchorFilePath);
+    if (!anchorResolved || ciIsInternalPath(anchorResolved.rel)) {
+      return {
+        ok: false,
+        isolated: true,
+        scopeFound: false,
+        reason: "out-of-workspace",
+        derivedAt: checkedAt,
+        scopedContext: scEmptyContext(parsed.scopeKind, { title: "Out-of-workspace target" })
+      };
+    }
+  }
+
+  const fileCache = new Map();
+
+  // On-click AI-reply quote path (SM-5-compliant user-pulled scope)
+  if (parsed.scopeKind === "ai-reply") {
+    let quote = null;
+    let quoteSource = null;
+
+    if (parsed.rawQuote) {
+      quote = parsed.rawQuote.slice(0, SIDE_CHANNEL_LIMITS.maxQuoteChars);
+      quoteSource = "transient-context";
+    } else if (parsed.useLastAssistantMessage !== false) {
+      const persisted = loadPersistedState(safeRoot);
+      const rawAssistant =
+        typeof persisted?.lastAssistantMessage === "string"
+          ? persisted.lastAssistantMessage.replace(/\s+/g, " ").trim()
+          : "";
+      if (rawAssistant) {
+        quote = rawAssistant.slice(0, SIDE_CHANNEL_LIMITS.maxQuoteChars);
+        quoteSource = "last-assistant-message";
+      }
+    }
+
+    if (!quote) {
+      return {
+        ok: true,
+        isolated: true,
+        scopeFound: false,
+        reason: "no-reply-quote",
+        derivedAt: checkedAt,
+        scopedContext: scEmptyContext("ai-reply", { title: parsed.title || "Recent AI reply" })
+      };
+    }
+
+    const quoteAnchors = scExtractRefsFromQuote(safeRoot, fileCache, quote);
+    let primaryFile = resolvedFilePath;
+    if (primaryFile) {
+      const info = ciReadFileForAnchors(safeRoot, fileCache, primaryFile);
+      if (!info.exists || info.lineCount < 1) primaryFile = null;
+    }
+    if (!primaryFile && quoteAnchors.length > 0) {
+      primaryFile = quoteAnchors[0].filePath;
+    }
+
+    if (primaryFile) {
+      const matchedQuoteAnchor = quoteAnchors.find((a) => a.filePath === primaryFile) || null;
+      const packed = scPackTargetFacts({
+        safeRoot,
+        fileCache,
+        resolvedFilePath: primaryFile,
+        resolvedLine: parsed.line || matchedQuoteAnchor?.line || null,
+        resolvedSymbol: parsed.symbol || matchedQuoteAnchor?.symbol || null,
+        resolvedCommitHash: null,
+        explicitCardId: parsed.cardId,
+        extraAnchors: quoteAnchors,
+        checkedAt,
+        studyGuide: opts.studyGuide
+      });
+      if (packed) {
+        const primaryAnchor = matchedQuoteAnchor || packed.targetAnchor;
+        return {
+          ok: true,
+          isolated: true,
+          scopeFound: true,
+          reason: null,
+          derivedAt: checkedAt,
+          scopedContext: {
+            schemaVersion: 1,
+            scopeKind: "ai-reply",
+            artifact: {
+              title: parsed.title || "Recent AI reply",
+              filePath: primaryFile,
+              symbol: packed.resolvedSymbol,
+              line: primaryAnchor.line,
+              anchor: primaryAnchor,
+              commitHash: null,
+              subject: null,
+              quote,
+              quoteSource
+            },
+            facts: packed.facts
+          }
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      isolated: true,
+      scopeFound: true,
+      reason: null,
+      derivedAt: checkedAt,
+      scopedContext: {
+        schemaVersion: 1,
+        scopeKind: "ai-reply",
+        artifact: {
+          title: parsed.title || "Recent AI reply",
+          filePath: null,
+          symbol: parsed.symbol || null,
+          line: null,
+          anchor: quoteAnchors[0] || null,
+          commitHash: null,
+          subject: null,
+          quote,
+          quoteSource
+        },
+        facts: {
+          role: null,
+          snippet: null,
+          symbols: [],
+          neighbors: [],
+          hunkSummary: null,
+          studyCard: null,
+          anchors: quoteAnchors
+        }
+      }
+    };
+  }
+
+  // Non-ai-reply code/change scopes: NEVER read lastAssistantMessage
+  let resolvedLine = parsed.line;
+  let resolvedSymbol = parsed.symbol;
+  let resolvedCommitHash = parsed.commitHash;
+  let commitSubject = parsed.subject ? csSanitizeSnippet(parsed.subject, 12) : null;
+  const hasGit = hasGitMarker(safeRoot);
+
+  if (hasGit && (parsed.scopeKind === "recent-change" || parsed.commitHash)) {
+    const timeline = buildChangeTimeline(safeRoot, { maxCommits: 40, sinceDays: 0 });
+    const commits = Array.isArray(timeline?.commits) ? timeline.commits : [];
+    let matchedCommit = null;
+    if (parsed.commitHash) {
+      matchedCommit =
+        commits.find(
+          (c) =>
+            c.hash === parsed.commitHash ||
+            (parsed.commitHash.length >= 4 && c.hash.startsWith(parsed.commitHash))
+        ) || null;
+    } else if (resolvedFilePath) {
+      matchedCommit =
+        commits.find((c) => Array.isArray(c.files) && c.files.includes(resolvedFilePath)) || null;
+    } else {
+      matchedCommit = commits[0] || null;
+    }
+
+    if (matchedCommit) {
+      resolvedCommitHash = matchedCommit.hash;
+      if (!commitSubject && matchedCommit.subject) {
+        commitSubject = csSanitizeSnippet(matchedCommit.subject, 12);
+      }
+      if (!resolvedFilePath) {
+        for (const f of matchedCommit.files || []) {
+          if (ciIsInternalPath(f)) continue;
+          const res = resolveWorkspacePath(safeRoot, f);
+          if (!res || ciIsInternalPath(res.rel)) continue;
+          const info = ciReadFileForAnchors(safeRoot, fileCache, res.rel);
+          if (info.exists && info.lineCount >= 1) {
+            resolvedFilePath = res.rel;
+            break;
+          }
+        }
+      }
+    } else {
+      resolvedCommitHash = null;
+      if (!resolvedFilePath) {
+        return {
+          ok: false,
+          isolated: true,
+          scopeFound: false,
+          reason: "target-not-found",
+          derivedAt: checkedAt,
+          scopedContext: scEmptyContext(parsed.scopeKind, { title: "Change not found" })
+        };
+      }
+    }
+  } else if (!hasGit && parsed.commitHash && !resolvedFilePath) {
+    return {
+      ok: false,
+      isolated: true,
+      scopeFound: false,
+      reason: "target-not-found",
+      derivedAt: checkedAt,
+      scopedContext: scEmptyContext(parsed.scopeKind, { title: "Change not found" })
+    };
+  }
+
+  if (!resolvedFilePath && resolvedSymbol) {
+    const symMatch = csResolveSymbolAcrossRepo(safeRoot, fileCache, resolvedSymbol);
+    if (!symMatch) {
+      return {
+        ok: false,
+        isolated: true,
+        scopeFound: false,
+        reason: "target-not-found",
+        derivedAt: checkedAt,
+        scopedContext: scEmptyContext(parsed.scopeKind, { title: resolvedSymbol, symbol: resolvedSymbol })
+      };
+    }
+    resolvedFilePath = symMatch.filePath;
+    if (!resolvedLine) resolvedLine = symMatch.line;
+  }
+
+  if (!resolvedFilePath) {
+    return {
+      ok: false,
+      isolated: true,
+      scopeFound: false,
+      reason: "target-not-found",
+      derivedAt: checkedAt,
+      scopedContext: scEmptyContext(parsed.scopeKind, { title: "Target not found" })
+    };
+  }
+
+  const targetInfo = ciReadFileForAnchors(safeRoot, fileCache, resolvedFilePath);
+  if (!targetInfo.exists || targetInfo.content === null || targetInfo.lineCount < 1) {
+    return {
+      ok: false,
+      isolated: true,
+      scopeFound: false,
+      reason: "target-not-found",
+      derivedAt: checkedAt,
+      scopedContext: scEmptyContext(parsed.scopeKind, { title: basename(resolvedFilePath) })
+    };
+  }
+
+  if (resolvedSymbol) {
+    const targetLines = targetInfo.content.split(/\r?\n/);
+    const symLine = csFindSymbolLineInLines(targetLines, resolvedSymbol);
+    if (!symLine && parsed.scopeKind === "symbol") {
+      return {
+        ok: false,
+        isolated: true,
+        scopeFound: false,
+        reason: "target-not-found",
+        derivedAt: checkedAt,
+        scopedContext: scEmptyContext(parsed.scopeKind, {
+          title: resolvedSymbol,
+          filePath: resolvedFilePath,
+          symbol: resolvedSymbol
+        })
+      };
+    }
+    if (symLine && !resolvedLine) resolvedLine = symLine;
+  }
+
+  const packed = scPackTargetFacts({
+    safeRoot,
+    fileCache,
+    resolvedFilePath,
+    resolvedLine,
+    resolvedSymbol,
+    resolvedCommitHash,
+    explicitCardId: parsed.cardId,
+    checkedAt,
+    studyGuide: opts.studyGuide
+  });
+
+  if (!packed) {
+    return {
+      ok: false,
+      isolated: true,
+      scopeFound: false,
+      reason: "target-not-found",
+      derivedAt: checkedAt,
+      scopedContext: scEmptyContext(parsed.scopeKind, { title: basename(resolvedFilePath) })
+    };
+  }
+
+  const shortFile = basename(resolvedFilePath);
+  const title =
+    parsed.title ||
+    (packed.resolvedSymbol && packed.resolvedSymbol !== shortFile
+      ? `${packed.resolvedSymbol} (${shortFile})`
+      : resolvedFilePath);
+
+  return {
+    ok: true,
+    isolated: true,
+    scopeFound: true,
+    reason: null,
+    derivedAt: checkedAt,
+    scopedContext: {
+      schemaVersion: 1,
+      scopeKind: parsed.scopeKind,
+      artifact: {
+        title,
+        filePath: resolvedFilePath,
+        symbol: packed.resolvedSymbol,
+        line: packed.resolvedLine,
+        anchor: packed.targetAnchor,
+        commitHash: resolvedCommitHash || null,
+        subject: commitSubject || null,
+        quote: null,
+        quoteSource: null
+      },
+      facts: packed.facts
+    }
+  };
+}
+
+function scCollectIdentifierTokens(scopedContext) {
+  const artifact = scopedContext?.artifact || {};
+  const facts = scopedContext?.facts || {};
+  const tokens = [
+    artifact.filePath,
+    artifact.filePath ? basename(artifact.filePath) : null,
+    artifact.symbol,
+    ...(Array.isArray(facts.symbols) ? facts.symbols : []),
+    ...(Array.isArray(facts.neighbors)
+      ? facts.neighbors.flatMap((n) => [n?.filePath, n?.filePath ? basename(n.filePath) : null])
+      : []),
+    ...(Array.isArray(facts.anchors)
+      ? facts.anchors.flatMap((a) => [a?.filePath, a?.filePath ? basename(a.filePath) : null, a?.symbol])
+      : [])
+  ];
+  return tokens.filter((t) => typeof t === "string" && t.trim());
+}
+
+function scNormalizeQuestion(rawQuestion) {
+  if (typeof rawQuestion !== "string") return "";
+  return rawQuestion.trim().slice(0, SIDE_CHANNEL_LIMITS.maxQuestionChars);
+}
+
+function scBuildFactsSummary(scopedContext) {
+  const { scopeKind, artifact, facts } = scopedContext;
+  const rolePhrase = artifact.filePath ? csPlainRolePhrase(artifact.filePath) : "this area";
+  const parts = [];
+
+  if (scopeKind === "ai-reply") {
+    if (artifact.anchor) {
+      parts.push(`The selected reply points to ${artifact.anchor.ref} (${rolePhrase}).`);
+    } else {
+      parts.push("The selected reply stays inside this private drawer with no local file path.");
+    }
+  } else if (artifact.anchor) {
+    const label = artifact.symbol ? `${artifact.symbol} at ${artifact.anchor.ref}` : artifact.anchor.ref;
+    parts.push(`${label} handles ${rolePhrase}.`);
+  }
+
+  if (artifact.subject) {
+    parts.push(`Latest recorded change: "${artifact.subject}".`);
+  }
+  if (facts.studyCard?.title) {
+    parts.push(`Matches guide pattern ${facts.studyCard.title}.`);
+  }
+  if (Array.isArray(facts.symbols) && facts.symbols.length > 0) {
+    parts.push(`Key symbols here: ${facts.symbols.slice(0, 4).join(", ")}.`);
+  }
+  const importsList = (facts.neighbors || []).filter((n) => n.direction === "imports").map((n) => basename(n.filePath));
+  const callersList = (facts.neighbors || []).filter((n) => n.direction === "imported-by").map((n) => basename(n.filePath));
+  if (importsList.length > 0) {
+    parts.push(`Imports ${importsList.slice(0, 3).join(", ")}.`);
+  }
+  if (callersList.length > 0) {
+    parts.push(`Used by ${callersList.slice(0, 3).join(", ")}.`);
+  }
+
+  return parts.join(" ").slice(0, SIDE_CHANNEL_LIMITS.maxAnswerChars);
+}
+
+function scBuildDeterministicAnswerText(question, scopedContext, factsSummary) {
+  const { scopeKind, artifact, facts } = scopedContext;
+  const isWhy = /\b(why|need|needed|purpose|exist|reason)\b/i.test(question);
+  const isWalkthrough = /\b(walk|line|step|how|flow|order)\b/i.test(question);
+  const parts = [];
+
+  if (scopeKind === "ai-reply") {
+    if (artifact.anchor) {
+      parts.push(`The reply mentions ${artifact.anchor.ref}, which runs ${csPlainRolePhrase(artifact.filePath)}.`);
+    } else {
+      parts.push("This answer covers only the reply quote you clicked.");
+    }
+  } else if (isWhy) {
+    const label = artifact.symbol ? `${artifact.symbol} in ${artifact.filePath}` : artifact.filePath;
+    parts.push(`${label} provides ${csPlainRolePhrase(artifact.filePath)}.`);
+    if (facts.studyCard?.summary) {
+      parts.push(csEnsureSentenceEnding(csSanitizeSnippet(facts.studyCard.summary, 20)));
+    }
+    const callers = (facts.neighbors || []).filter((n) => n.direction === "imported-by").map((n) => n.filePath);
+    if (callers.length > 0) {
+      parts.push(`Other files rely on it: ${callers.slice(0, 2).join(", ")}.`);
+    }
+  } else if (isWalkthrough) {
+    if (facts.snippet && artifact.filePath) {
+      parts.push(
+        `Inspecting ${artifact.filePath} lines ${facts.snippet.startLine}-${facts.snippet.endLine}.`
+      );
+    }
+    if (Array.isArray(facts.symbols) && facts.symbols.length > 0) {
+      parts.push(`Defined items in order: ${facts.symbols.slice(0, 5).join(", ")}.`);
+    }
+    const importsList = (facts.neighbors || []).filter((n) => n.direction === "imports").map((n) => n.filePath);
+    if (importsList.length > 0) {
+      parts.push(`Calls into ${importsList.slice(0, 2).join(", ")}.`);
+    }
+  } else {
+    parts.push(factsSummary);
+  }
+
+  const combined = parts.filter(Boolean).join(" ").trim() || factsSummary;
+  return combined.slice(0, SIDE_CHANNEL_LIMITS.maxAnswerChars);
+}
+
+/**
+ * Pure, offline, deterministic side-channel answer builder (Story 16.1, OQ-5).
+ *
+ * Always produces C3-clean plain facts and disk-verified anchors with zero network
+ * calls and zero `.zcode/` writes. Supports `mode: "ask"` and `mode: "resolve-scope"`.
+ *
+ * @param {string} workspaceRoot
+ * @param {{ mode?: "ask"|"resolve-scope", question?: string, scope?: string|object }} [request]
+ * @param {{ checkedAt?: string, studyGuide?: object }} [options]
+ * @returns {object}
+ */
+export function buildDeterministicSideChannelAnswer(workspaceRoot, request = {}, options = {}) {
+  const req = request && typeof request === "object" && !Array.isArray(request) ? request : {};
+  const opts = options && typeof options === "object" ? options : {};
+  const checkedAt =
+    typeof opts.checkedAt === "string" && opts.checkedAt ? opts.checkedAt : new Date().toISOString();
+  const mode = req.mode === "resolve-scope" ? "resolve-scope" : "ask";
+  const question = scNormalizeQuestion(req.question);
+  const envKey = process.env.VIBE_DEBRIEF_OPENAI_KEY || process.env.OPENAI_API_KEY;
+  const aiKeyConfigured = Boolean(envKey && String(envKey).trim()) || typeof opts.transport === "function";
+
+  const scopeResult = buildSideChannelScope(workspaceRoot, req.scope, {
+    checkedAt,
+    studyGuide: opts.studyGuide
+  });
+
+  if (!scopeResult.ok) {
+    const failureText =
+      scopeResult.reason === "out-of-workspace"
+        ? "This target points outside the active project directory."
+        : scopeResult.reason === "invalid-scope"
+        ? "Select a valid file, symbol, change, or reply item to inspect."
+        : "This item could not be found in the current project.";
+    return {
+      schemaVersion: 1,
+      ok: false,
+      isolated: true,
+      mode,
+      transport: SIDE_CHANNEL_TRANSPORT_ID,
+      reason: scopeResult.reason,
+      scopeFound: false,
+      question,
+      starterChips: [...SIDE_CHANNEL_STARTER_CHIPS],
+      scopedContext: scopeResult.scopedContext,
+      answer: {
+        text: failureText,
+        factsSummary: failureText,
+        anchors: []
+      },
+      anchors: [],
+      aiKeyConfigured,
+      aiUsed: false,
+      aiFallback: false,
+      aiFallbackReason: null,
+      timedOut: false,
+      retryable: false,
+      statusNotice: failureText,
+      derivedAt: checkedAt
+    };
+  }
+
+  if (scopeResult.reason === "no-reply-quote" || !scopeResult.scopeFound) {
+    const emptyReplyText = "No recent AI reply is available yet for this session.";
+    return {
+      schemaVersion: 1,
+      ok: true,
+      isolated: true,
+      mode,
+      transport: SIDE_CHANNEL_TRANSPORT_ID,
+      reason: "no-reply-quote",
+      scopeFound: false,
+      question,
+      starterChips: [...SIDE_CHANNEL_STARTER_CHIPS],
+      scopedContext: scopeResult.scopedContext,
+      answer: {
+        text: emptyReplyText,
+        factsSummary: emptyReplyText,
+        anchors: []
+      },
+      anchors: [],
+      aiKeyConfigured,
+      aiUsed: false,
+      aiFallback: false,
+      aiFallbackReason: null,
+      timedOut: false,
+      retryable: false,
+      statusNotice: emptyReplyText,
+      derivedAt: checkedAt
+    };
+  }
+
+  if (mode === "ask" && !question) {
+    const promptMsg = "Type a question or pick a starter prompt to ask about this item.";
+    return {
+      schemaVersion: 1,
+      ok: false,
+      isolated: true,
+      mode,
+      transport: SIDE_CHANNEL_TRANSPORT_ID,
+      reason: "empty-question",
+      scopeFound: true,
+      question: "",
+      starterChips: [...SIDE_CHANNEL_STARTER_CHIPS],
+      scopedContext: scopeResult.scopedContext,
+      answer: {
+        text: promptMsg,
+        factsSummary: scBuildFactsSummary(scopeResult.scopedContext),
+        anchors: []
+      },
+      anchors: [],
+      aiKeyConfigured,
+      aiUsed: false,
+      aiFallback: false,
+      aiFallbackReason: null,
+      timedOut: false,
+      retryable: false,
+      statusNotice: promptMsg,
+      derivedAt: checkedAt
+    };
+  }
+
+  const anchors = Array.isArray(scopeResult.scopedContext.facts?.anchors)
+    ? scopeResult.scopedContext.facts.anchors
+    : [];
+  const factsSummary = scBuildFactsSummary(scopeResult.scopedContext);
+  const answerText =
+    mode === "resolve-scope"
+      ? factsSummary
+      : scBuildDeterministicAnswerText(question, scopeResult.scopedContext, factsSummary);
+
+  return {
+    schemaVersion: 1,
+    ok: true,
+    isolated: true,
+    mode,
+    transport: SIDE_CHANNEL_TRANSPORT_ID,
+    reason: null,
+    scopeFound: true,
+    question,
+    starterChips: [...SIDE_CHANNEL_STARTER_CHIPS],
+    scopedContext: scopeResult.scopedContext,
+    answer: {
+      text: answerText,
+      factsSummary,
+      anchors
+    },
+    anchors,
+    aiKeyConfigured,
+    aiUsed: false,
+    aiFallback: false,
+    aiFallbackReason: null,
+    timedOut: false,
+    retryable: false,
+    statusNotice: !aiKeyConfigured && mode === "ask" ? SIDE_CHANNEL_NO_KEY_NOTICE : null,
+    derivedAt: checkedAt
+  };
+}
+
+function scExtractModelAnswerText(rawPayload) {
+  if (typeof rawPayload === "string") {
+    const trimmed = rawPayload.trim();
+    return trimmed || null;
+  }
+  if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) {
+    return null;
+  }
+  if (typeof rawPayload.answer === "string" && rawPayload.answer.trim()) {
+    return rawPayload.answer.trim();
+  }
+  if (typeof rawPayload.text === "string" && rawPayload.text.trim()) {
+    return rawPayload.text.trim();
+  }
+  const choiceContent = rawPayload?.choices?.[0]?.message?.content;
+  if (typeof choiceContent === "string" && choiceContent.trim()) {
+    let parsed;
+    try {
+      parsed = JSON.parse(choiceContent);
+    } catch {
+      return null;
+    }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      if (typeof parsed.answer === "string" && parsed.answer.trim()) return parsed.answer.trim();
+      if (typeof parsed.text === "string" && parsed.text.trim()) return parsed.text.trim();
+    }
+  }
+  return null;
+}
+
+async function scInvokeIsolatedTransport(deterministic, request, options) {
+  const rawTimeout = request?.timeoutMs ?? options?.timeoutMs;
+  const timeoutMs =
+    Number.isFinite(Number(rawTimeout)) && Number(rawTimeout) > 0
+      ? Math.max(1, Math.min(Math.floor(Number(rawTimeout)), SIDE_CHANNEL_LIMITS.aiTimeoutMs))
+      : SIDE_CHANNEL_LIMITS.aiTimeoutMs;
+
+  const isolatedPayload = {
+    question: deterministic.question,
+    scopedContext: deterministic.scopedContext
+  };
+  const identifierTokens = scCollectIdentifierTokens(deterministic.scopedContext);
+
+  const validateCandidate = (rawText) => {
+    if (typeof rawText !== "string" || !rawText.trim()) {
+      return { ok: false, reason: "invalid-response", timedOut: false, text: null };
+    }
+    const cleaned = rawText.replace(/\s+/g, " ").trim().slice(0, SIDE_CHANNEL_LIMITS.maxAnswerChars);
+    if (csHasC3Violation(cleaned, identifierTokens)) {
+      return { ok: false, reason: "policy-rejected", timedOut: false, text: null };
+    }
+    return { ok: true, reason: null, timedOut: false, text: cleaned };
+  };
+
+  if (typeof options?.transport === "function") {
+    const controller = new AbortController();
+    let timer = null;
+    let didTimeout = false;
+    try {
+      const response = await Promise.race([
+        Promise.resolve(options.transport(isolatedPayload, { timeoutMs, signal: controller.signal })),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            didTimeout = true;
+            controller.abort(new Error("Side-channel transport timed out"));
+            reject(new Error("Side-channel transport timed out"));
+          }, timeoutMs);
+        })
+      ]);
+      const candidate = scExtractModelAnswerText(response);
+      return validateCandidate(candidate);
+    } catch (err) {
+      const isTimeout =
+        didTimeout ||
+        err?.name === "TimeoutError" ||
+        err?.name === "AbortError" ||
+        /timeout|aborted/i.test(String(err?.message || ""));
+      return {
+        ok: false,
+        reason: isTimeout ? "timeout" : "network-error",
+        timedOut: isTimeout,
+        text: null
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  const apiKey = process.env.VIBE_DEBRIEF_OPENAI_KEY || process.env.OPENAI_API_KEY;
+  if (!apiKey || !String(apiKey).trim()) {
+    return { ok: false, reason: null, timedOut: false, text: null };
+  }
+
+  const baseUrl = String(
+    options?.baseUrl || process.env.VIBE_DEBRIEF_OPENAI_BASE_URL || "https://api.openai.com/v1"
+  ).replace(/\/+$/, "");
+  const model = String(options?.model || process.env.VIBE_DEBRIEF_MODEL || "gemini-2.5-flash");
+
+  const sysPrompt = [
+    "Answer the user's question about ONLY the scoped artifact and facts provided.",
+    "Write short, plain active sentences. Keep real file paths and symbol names exact.",
+    "Never use jargon like STE-80, Rungs, Decoder, Debrief, FlowDiff, ELI5, or Diff.",
+    'Return strict JSON: { "answer": "..." }'
+  ].join("\n");
+
+  const controller = new AbortController();
+  let timer = null;
+  let didTimeout = false;
+  let res;
+  try {
+    timer = setTimeout(() => {
+      didTimeout = true;
+      controller.abort(new Error("Side-channel request timed out"));
+    }, timeoutMs);
+
+    res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: sysPrompt },
+          { role: "user", content: JSON.stringify(isolatedPayload) }
+        ],
+        temperature: 0.2
+      }),
+      signal: controller.signal
+    });
+  } catch (err) {
+    const isTimeout =
+      didTimeout ||
+      err?.name === "TimeoutError" ||
+      err?.name === "AbortError" ||
+      /timeout|aborted/i.test(String(err?.message || ""));
+    return {
+      ok: false,
+      reason: isTimeout ? "timeout" : "network-error",
+      timedOut: isTimeout,
+      text: null
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  if (!res || !res.ok) {
+    return { ok: false, reason: "http-error", timedOut: false, text: null };
+  }
+
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    return { ok: false, reason: "invalid-response", timedOut: false, text: null };
+  }
+
+  const candidate = scExtractModelAnswerText(data);
+  return validateCandidate(candidate);
+}
+
+export function normalizeSideChannelHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const question =
+      typeof item.question === "string"
+        ? item.question.replace(/\s+/g, " ").trim().slice(0, SIDE_CHANNEL_LIMITS.maxQuestionChars)
+        : "";
+    if (!question) continue;
+
+    const answer =
+      typeof item.answer === "string"
+        ? item.answer.trim().slice(0, SIDE_CHANNEL_LIMITS.maxAnswerChars)
+        : "";
+    const factsSummary =
+      typeof item.factsSummary === "string"
+        ? item.factsSummary.trim().slice(0, SIDE_CHANNEL_LIMITS.maxAnswerChars)
+        : "";
+    if (!answer && !factsSummary) continue;
+
+    const rawScope =
+      item.scope && typeof item.scope === "object" && !Array.isArray(item.scope) ? item.scope : {};
+    const rawKind = scStrOrNull(rawScope.scopeKind);
+    const scopeKind = rawKind && SIDE_CHANNEL_SCOPE_KINDS.includes(rawKind) ? rawKind : "file";
+    const filePath = scStrOrNull(rawScope.filePath);
+    const symbol = scStrOrNull(rawScope.symbol);
+    const line =
+      typeof rawScope.line === "number" && Number.isSafeInteger(rawScope.line) && rawScope.line >= 1
+        ? rawScope.line
+        : null;
+    const anchorRef =
+      scStrOrNull(rawScope.anchorRef) || (filePath && line ? `${filePath}:${line}` : null);
+    const title = scStrOrNull(rawScope.title);
+    const commitHash = scStrOrNull(rawScope.commitHash);
+    const subject = scStrOrNull(rawScope.subject);
+    const quote =
+      scopeKind === "ai-reply" && typeof rawScope.quote === "string" && rawScope.quote.trim()
+        ? rawScope.quote.replace(/\s+/g, " ").trim().slice(0, SIDE_CHANNEL_LIMITS.maxQuoteChars)
+        : null;
+    const quoteSource = quote ? scStrOrNull(rawScope.quoteSource) : null;
+
+    const anchors = [];
+    const seenRefs = new Set();
+    for (const a of Array.isArray(item.anchors) ? item.anchors : []) {
+      if (anchors.length >= SIDE_CHANNEL_LIMITS.maxAnchors) break;
+      let aFile = null;
+      let aLine = null;
+      let aSym = null;
+      let aRef = null;
+      if (typeof a === "string") {
+        const parsed = csParseAnchorRef(a);
+        if (parsed && parsed.filePath) {
+          aFile = parsed.filePath;
+          aLine = parsed.line || 1;
+          aRef = `${aFile}:${aLine}`;
+        }
+      } else if (a && typeof a === "object" && !Array.isArray(a)) {
+        aFile = scStrOrNull(a.filePath);
+        aLine =
+          typeof a.line === "number" && Number.isSafeInteger(a.line) && a.line >= 1 ? a.line : 1;
+        aSym = scStrOrNull(a.symbol);
+        aRef = scStrOrNull(a.ref) || (aFile ? `${aFile}:${aLine}` : null);
+      }
+      if (!aFile || !aRef || seenRefs.has(aRef)) continue;
+      seenRefs.add(aRef);
+      anchors.push(aSym ? { filePath: aFile, line: aLine, ref: aRef, symbol: aSym } : { filePath: aFile, line: aLine, ref: aRef });
+    }
+
+    const aiUsed = Boolean(item.aiUsed);
+    const aiKeyConfigured = Boolean(item.aiKeyConfigured);
+    const rawSourceKind = scStrOrNull(item.sourceKind);
+    const sourceKind =
+      rawSourceKind && ["ai", "local-facts", "timeout", "error"].includes(rawSourceKind)
+        ? rawSourceKind
+        : aiUsed
+          ? "ai"
+          : "local-facts";
+    const id = scStrOrNull(item.id)?.slice(0, 128) || `sc-${out.length + 1}`;
+    const createdAt = normalizeIsoTimestamp(item.createdAt) || new Date(0).toISOString();
+
+    out.push({
+      id,
+      createdAt,
+      question,
+      answer,
+      factsSummary,
+      anchors,
+      scope: {
+        scopeKind,
+        title,
+        filePath,
+        symbol,
+        line,
+        anchorRef,
+        commitHash,
+        subject,
+        quote,
+        quoteSource
+      },
+      aiUsed,
+      aiKeyConfigured,
+      sourceKind
+    });
+    if (out.length >= STATE_COLLECTION_LIMITS.sideChannelHistory) break;
+  }
+  return out;
+}
+
+export function listSideChannelHistory(workspaceRoot) {
+  const state = loadPersistedState(workspaceRoot);
+  return normalizeSideChannelHistory(state.sideChannelHistory);
+}
+
+export function recordSideChannelHistoryEntry(workspaceRoot, explainResult, options = {}) {
+  if (!explainResult || typeof explainResult !== "object" || Array.isArray(explainResult)) {
+    return listSideChannelHistory(workspaceRoot);
+  }
+  const opts = options && typeof options === "object" ? options : {};
+  const question = scNormalizeQuestion(explainResult.question);
+  const answerText =
+    typeof explainResult.answer?.text === "string"
+      ? explainResult.answer.text.trim().slice(0, SIDE_CHANNEL_LIMITS.maxAnswerChars)
+      : "";
+  const factsSummary =
+    typeof explainResult.answer?.factsSummary === "string"
+      ? explainResult.answer.factsSummary.trim().slice(0, SIDE_CHANNEL_LIMITS.maxAnswerChars)
+      : "";
+  if (!question || (!answerText && !factsSummary)) {
+    return listSideChannelHistory(workspaceRoot);
+  }
+
+  const sc =
+    explainResult.scopedContext && typeof explainResult.scopedContext === "object"
+      ? explainResult.scopedContext
+      : {};
+  const art = sc.artifact && typeof sc.artifact === "object" ? sc.artifact : {};
+  const scopeKind = SIDE_CHANNEL_SCOPE_KINDS.includes(sc.scopeKind) ? sc.scopeKind : "file";
+  const line =
+    typeof art.line === "number" && Number.isSafeInteger(art.line) && art.line >= 1 ? art.line : null;
+  const anchorRef =
+    scStrOrNull(art.anchor?.ref) || (art.filePath && line ? `${art.filePath}:${line}` : null);
+  const quote =
+    scopeKind === "ai-reply" && typeof art.quote === "string" && art.quote.trim()
+      ? art.quote.replace(/\s+/g, " ").trim().slice(0, SIDE_CHANNEL_LIMITS.maxQuoteChars)
+      : null;
+  const quoteSource = quote ? scStrOrNull(art.quoteSource) : null;
+  const sourceKind = explainResult.timedOut
+    ? "timeout"
+    : explainResult.aiFallback || explainResult.ok === false
+      ? "error"
+      : explainResult.aiUsed
+        ? "ai"
+        : "local-facts";
+  const createdAt =
+    normalizeIsoTimestamp(opts.createdAt || explainResult.derivedAt) || new Date().toISOString();
+  const id =
+    scStrOrNull(opts.id) ||
+    `sc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const normalized = normalizeSideChannelHistory([
+    {
+      id,
+      createdAt,
+      question,
+      answer: answerText,
+      factsSummary,
+      anchors: Array.isArray(explainResult.anchors)
+        ? explainResult.anchors
+        : Array.isArray(explainResult.answer?.anchors)
+          ? explainResult.answer.anchors
+          : [],
+      scope: {
+        scopeKind,
+        title: scStrOrNull(art.title),
+        filePath: scStrOrNull(art.filePath),
+        symbol: scStrOrNull(art.symbol),
+        line,
+        anchorRef,
+        commitHash: scStrOrNull(art.commitHash),
+        subject: scStrOrNull(art.subject),
+        quote,
+        quoteSource
+      },
+      aiUsed: Boolean(explainResult.aiUsed),
+      aiKeyConfigured: Boolean(explainResult.aiKeyConfigured),
+      sourceKind
+    }
+  ]);
+  if (normalized.length === 0) {
+    return listSideChannelHistory(workspaceRoot);
+  }
+
+  const current = loadPersistedState(workspaceRoot);
+  const existing = normalizeSideChannelHistory(current.sideChannelHistory);
+  const saved = savePersistedState(
+    workspaceRoot,
+    { sideChannelHistory: [normalized[0], ...existing] },
+    opts
+  );
+  return saved.sideChannelHistory;
+}
+
+/**
+ * Isolated side-channel Q&A entry point (Story 16.1, Story 16.3, FR-12, FR-13, C6, OQ-5).
+ *
+ * Sends strictly `{ question, scopedContext }` over an injectable `options.transport`
+ * or gated server-side env-key synthesis (`15,000ms` timeout cap) with zero main-thread
+ * context bleed, immutable disk-verified anchors, and clean deterministic fallback
+ * preserving `question` on timeout, error, or missing key. Supports `mode: "history"`
+ * (strictly read-only) and `persistHistory: true` on `mode: "ask"` via atomic
+ * `savePersistedState` (`STATE_COLLECTION_LIMITS.sideChannelHistory = 15`).
+ *
+ * @param {string} workspaceRoot
+ * @param {{ mode?: "ask"|"resolve-scope"|"history", question?: string, scope?: string|object, timeoutMs?: number, persistHistory?: boolean }} [request]
+ * @param {{ checkedAt?: string, studyGuide?: object, timeoutMs?: number, baseUrl?: string, model?: string, transport?: Function, persistHistory?: boolean }} [options]
+ * @returns {Promise<object>}
+ */
+export async function answerSideChannelQuestion(workspaceRoot, request = {}, options = {}) {
+  const req = request && typeof request === "object" && !Array.isArray(request) ? request : {};
+  const opts = options && typeof options === "object" ? options : {};
+  if (req.mode === "history") {
+    const checkedAt =
+      typeof opts.checkedAt === "string" && opts.checkedAt ? opts.checkedAt : new Date().toISOString();
+    return {
+      schemaVersion: 1,
+      ok: true,
+      isolated: true,
+      mode: "history",
+      transport: SIDE_CHANNEL_TRANSPORT_ID,
+      history: listSideChannelHistory(workspaceRoot),
+      derivedAt: checkedAt
+    };
+  }
+
+  const deterministic = buildDeterministicSideChannelAnswer(workspaceRoot, req, opts);
+  if (!deterministic.ok || !deterministic.scopeFound || deterministic.mode !== "ask") {
+    return deterministic;
+  }
+
+  const aiResult = await scInvokeIsolatedTransport(deterministic, req, opts);
+  let finalResult;
+  if (!aiResult.ok) {
+    if (aiResult.reason) {
+      finalResult = {
+        ...deterministic,
+        aiKeyConfigured: true,
+        aiUsed: false,
+        aiFallback: true,
+        aiFallbackReason: aiResult.reason,
+        timedOut: Boolean(aiResult.timedOut),
+        retryable: true,
+        statusNotice: aiResult.timedOut ? SIDE_CHANNEL_TIMEOUT_NOTICE : SIDE_CHANNEL_FALLBACK_NOTICE
+      };
+    } else {
+      finalResult = deterministic;
+    }
+  } else {
+    finalResult = {
+      ...deterministic,
+      answer: {
+        text: aiResult.text,
+        factsSummary: deterministic.answer.factsSummary,
+        anchors: deterministic.anchors
+      },
+      aiKeyConfigured: true,
+      aiUsed: true,
+      aiFallback: false,
+      aiFallbackReason: null,
+      timedOut: false,
+      retryable: false,
+      statusNotice: null
+    };
+  }
+
+  const shouldPersist = opts.persistHistory === true || req.persistHistory === true;
+  if (shouldPersist && finalResult.ok === true && finalResult.scopeFound !== false) {
+    const history = recordSideChannelHistoryEntry(workspaceRoot, finalResult, opts);
+    return {
+      ...finalResult,
+      history
+    };
+  }
+
+  return finalResult;
+}
+
+export function buildFullPanelState(workspaceRoot, options = {}) {
   const state = loadPersistedState(workspaceRoot);
   const memInfo = listZCodeMemories(workspaceRoot);
   const cheapestModels = discoverCheapestEnabledModels();
@@ -5751,12 +10405,25 @@ export function buildFullPanelState(workspaceRoot) {
     checkedAt: batchCheckedAt,
     panelFreshness: freshness
   });
+  const opts = options && typeof options === "object" ? options : {};
   const rhythm = normalizeRhythmState(state.rhythm);
   const resumeRecap = normalizeResumeRecap(state.resumeRecap);
   const changeInspector = deriveChangeInspector(workspaceRoot, {
     checkedAt: batchCheckedAt,
     panelFreshness: freshness
   });
+  const rawStudyGuide = opts.includeStudyGuide === false
+    ? (state.studyGuide || null)
+    : deriveStudyGuide(workspaceRoot, {
+        checkedAt: batchCheckedAt,
+        panelFreshness: freshness,
+        forceRefresh: opts.studyGuideRefresh === true
+      });
+  const mutedStudyConcepts = normalizeMutedStudyConcepts(state.mutedStudyConcepts);
+  const studyGuide =
+    rawStudyGuide && typeof rawStudyGuide === "object"
+      ? { ...rawStudyGuide, mutedConceptIds: [...mutedStudyConcepts] }
+      : null;
 
   return {
     projectName,
@@ -5780,6 +10447,8 @@ export function buildFullPanelState(workspaceRoot) {
     freshness,
     repoOverview,
     changeInspector,
+    studyGuide,
+    mutedStudyConcepts,
     resumeRecap,
     currentDebrief,
     plainTextScript: buildPlainTextScript(currentDebrief.explainerScenes || []),

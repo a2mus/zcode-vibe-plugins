@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import vm from "node:vm";
 
-import { generateStandaloneHtmlArtifact } from "../scripts/debrief-engine.mjs";
+import { generateStandaloneHtmlArtifact, saveStandaloneHtmlArtifact } from "../scripts/debrief-engine.mjs";
 import {
+  PANEL_HTML_PATH,
   buildPanelStateFixture,
+  contrastRatio,
+  createTempFixture,
   extractInlineScript,
   extractStyleContent,
   parseCssBlockVars,
-  resolveCssAliases
+  resolveCssAliases,
+  runMcpServer,
+  withEnv
 } from "./helpers.mjs";
 
 // ============================================================================
@@ -213,6 +218,7 @@ function createMiniDomDocument() {
   const elements = new Map();
   let activeEl = null;
   const canvasOps = [];
+  const scrolledIds = [];
 
   const recordingCtx = {
     fillStyle: "",
@@ -329,6 +335,9 @@ function createMiniDomDocument() {
       el.focus = () => {
         activeEl = el;
       };
+      el.scrollIntoView = () => {
+        scrolledIds.push(el.id);
+      };
       el.querySelectorAll = (selector) => walkAll(el, selector);
       el.getContext = () => (el.id === "sceneCanvas" ? recordingCtx : null);
       return el;
@@ -377,7 +386,7 @@ function createMiniDomDocument() {
     return out;
   }
 
-  return { doc, documentElement, body, canvasOps, getActiveElement: () => activeEl };
+  return { doc, documentElement, body, canvasOps, scrolledIds, getActiveElement: () => activeEl };
 }
 
 function escapeMinimal(text) {
@@ -388,7 +397,7 @@ function escapeMinimal(text) {
  * "Open" an exported artifact offline: parse its static markup and run the
  * inline script in a vm sandbox that deliberately exposes no network APIs.
  */
-function openArtifactOffline(artifactHtml, { theme = "dark" } = {}) {
+function openArtifactOffline(artifactHtml, { theme = "dark", clipboardAvailable = true } = {}) {
   const scriptSource = extractInlineScript(artifactHtml);
   const styleText = extractStyleContent(artifactHtml);
   const darkRaw = parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/);
@@ -400,7 +409,7 @@ function openArtifactOffline(artifactHtml, { theme = "dark" } = {}) {
   const light = resolveCssAliases({ ...darkRaw, ...lightRaw });
   let currentTable = theme === "light" ? light : dark;
 
-  const { doc, body, canvasOps, getActiveElement } = createMiniDomDocument();
+  const { doc, body, canvasOps, scrolledIds, getActiveElement } = createMiniDomDocument();
 
   // Parse the static body markup (script tag stripped) into the mini DOM and
   // carry the opening <body> attributes (data-xray-mode) onto the body node.
@@ -413,8 +422,21 @@ function openArtifactOffline(artifactHtml, { theme = "dark" } = {}) {
   parseMarkupInto(body, staticBodyHtml);
 
   const mediaListeners = [];
+  const copiedTexts = [];
   const sandbox = {
     document: doc,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    navigator: clipboardAvailable
+      ? {
+          clipboard: {
+            writeText(text) {
+              copiedTexts.push(String(text));
+              return Promise.resolve();
+            }
+          }
+        }
+      : {},
     getComputedStyle() {
       return {
         getPropertyValue(prop) {
@@ -444,6 +466,8 @@ function openArtifactOffline(artifactHtml, { theme = "dark" } = {}) {
     doc,
     body,
     canvasOps,
+    scrolledIds,
+    copiedTexts,
     getActiveElement,
     elements: doc._elements,
     getElementById: (id) => doc.getElementById(id),
@@ -955,3 +979,650 @@ describe("Story 7.3 — Stage 2 missing-plugin HTML fallback export", () => {
     assert.match(withAnalogy, /\.chip\s*\{[^}]*max-width:100%;\s*overflow-wrap:anywhere;\s*text-align:left/);
   });
 });
+
+// ============================================================================
+// Story 17.2 — Standalone offline HTML export parity & wired export triggers
+// ============================================================================
+
+describe("Story 17.2 — Standalone offline HTML export parity & wired triggers", () => {
+  function buildWideBriefFixture(overrides = {}) {
+    const base = buildPanelStateFixture({
+      projectName: "vibe-atlas",
+      debrief: {
+        tldrHeadline: "Added retry backoff and queue guard.",
+        touchedFiles: ["src/backoff.mjs", "src/retryQueue.mjs"],
+        diagramSpec: {
+          grammar: "flow-diff",
+          title: "Retry Pipeline",
+          nodes: [
+            { id: "n1", label: "backoff.mjs", sublabel: "src", role: "Core Logic / Service", file: "src/backoff.mjs", risk: "medium" },
+            { id: "n2", label: "retryQueue.mjs", sublabel: "src", role: "State / ViewModel", file: "src/retryQueue.mjs", risk: "low" }
+          ],
+          edges: [{ id: "e1", from: "n2", to: "n1", stepNumber: 1, label: "imports", risk: "low" }]
+        }
+      }
+    });
+    return {
+      ...base,
+      repoOverview: {
+        repoName: "vibe-atlas",
+        branch: "main",
+        shortHash: "a1b2c3d",
+        anchorLabel: "main · a1b2c3d",
+        summary: "Background queue service with bounded exponential backoff.",
+        freshness: { status: "live", stale: false }
+      },
+      changeInspector: {
+        schemaVersion: 1,
+        mode: "working-tree",
+        badge: { kind: "working-tree", label: "Working tree · 2 files" },
+        freshness: { status: "live", stale: false },
+        defaultSelection: { filePath: "src/backoff.mjs", nodeId: "n1" },
+        notches: {
+          plainWhy: {
+            label: "Plain Why",
+            headline: "Caps retry delay before re-queuing jobs.",
+            bullets: [
+              {
+                id: "b1",
+                label: "backoff.mjs",
+                text: "Bounds exponential delay at 6 attempts.",
+                anchor: { filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2", symbol: "computeDelay" },
+                relatedFiles: ["src/backoff.mjs"],
+                relatedNodeIds: ["n1"]
+              },
+              {
+                id: "b2",
+                label: "retryQueue.mjs",
+                text: "Passes attempt count to computeDelay.",
+                anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3", symbol: "enqueue" },
+                relatedFiles: ["src/retryQueue.mjs"],
+                relatedNodeIds: ["n2"]
+              }
+            ]
+          },
+          concreteFlow: {
+            label: "Concrete Flow",
+            maxSidebarNodes: 6,
+            totalFilesChanged: 2,
+            overflowCount: 0,
+            nodes: [
+              {
+                id: "n1",
+                index: 1,
+                label: "backoff.mjs",
+                sublabel: "src",
+                filePath: "src/backoff.mjs",
+                symbol: "computeDelay",
+                role: "Core Logic",
+                status: "modified",
+                risk: "high",
+                anchor: { filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2", symbol: "computeDelay" }
+              },
+              {
+                id: "n2",
+                index: 2,
+                label: "retryQueue.mjs",
+                sublabel: "src",
+                filePath: "src/retryQueue.mjs",
+                symbol: "enqueue",
+                role: "Queue Worker",
+                status: "modified",
+                risk: "low",
+                anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3", symbol: "enqueue" }
+              }
+            ],
+            edges: [
+              {
+                id: "e1",
+                stepNumber: 1,
+                from: "n2",
+                to: "n1",
+                verb: "imports",
+                kind: "import",
+                anchor: { filePath: "src/retryQueue.mjs", line: 1, ref: "src/retryQueue.mjs:1" }
+              }
+            ]
+          },
+          exactCode: {
+            label: "Exact Code",
+            files: [
+              {
+                filePath: "src/backoff.mjs",
+                nodeId: "n1",
+                status: "modified",
+                existsOnDisk: true,
+                isBinary: false,
+                added: 2,
+                removed: 1,
+                anchor: { filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2" },
+                hunks: [
+                  {
+                    newStart: 1,
+                    firstChangedLine: 2,
+                    context: "export function computeDelay(attempt)",
+                    anchor: { filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2" },
+                    lines: [
+                      { type: "context", newLine: 1, text: "export function computeDelay(attempt) {" },
+                      { type: "del", oldLine: 2, text: "  return attempt * 100;" },
+                      { type: "add", newLine: 2, text: "  const capped = Math.min(attempt, 6);" },
+                      { type: "add", newLine: 3, text: "  return capped * 200;" }
+                    ]
+                  }
+                ]
+              },
+              {
+                filePath: "src/retryQueue.mjs",
+                nodeId: "n2",
+                status: "modified",
+                existsOnDisk: true,
+                isBinary: false,
+                added: 1,
+                removed: 0,
+                anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3" },
+                hunks: [
+                  {
+                    newStart: 1,
+                    firstChangedLine: 3,
+                    context: "export class RetryQueue",
+                    anchor: { filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3" },
+                    lines: [
+                      { type: "context", newLine: 1, text: "import { computeDelay } from './backoff.mjs';" },
+                      { type: "add", newLine: 3, text: "  enqueue(job) { return computeDelay(job.attempts); }" }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      studyGuide: {
+        isEmpty: false,
+        cards: [
+          {
+            id: "concept-backoff",
+            slug: "exponential-backoff",
+            title: "Bounded Backoff",
+            category: "Resilience",
+            summary: "Caps retry delays so failing jobs do not stall workers forever.",
+            inThisRepo: "Implemented in computeDelay inside src/backoff.mjs.",
+            anchors: [{ filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2", symbol: "computeDelay" }]
+          },
+          {
+            id: "concept-queue",
+            slug: "queue-dispatch",
+            title: "Queue Dispatch",
+            category: "Architecture",
+            summary: "Separates scheduling policy from backoff math.",
+            inThisRepo: "Calls computeDelay from RetryQueue.enqueue.",
+            anchors: [{ filePath: "src/retryQueue.mjs", line: 3, ref: "src/retryQueue.mjs:3", symbol: "enqueue" }]
+          }
+        ]
+      },
+      ...overrides
+    };
+  }
+
+  function createPanelExportE2eHarness({ workspace, home, extraEnv = {}, initialWidth = 1040 }) {
+    const panelHtml = readFileSync(PANEL_HTML_PATH, "utf8");
+    const elements = new Map();
+    let activeElement = null;
+    const outboundMessages = [];
+    const toolCalls = [];
+    const pendingRpcPromises = [];
+    const windowListeners = new Map();
+    const docListeners = new Map();
+
+    function makeClassList(initial = []) {
+      const set = new Set(initial);
+      return {
+        add: (...cls) => cls.forEach((c) => set.add(c)),
+        remove: (...cls) => cls.forEach((c) => set.delete(c)),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (set.has(c)) { set.delete(c); return false; }
+            set.add(c); return true;
+          }
+          if (force) set.add(c); else set.delete(c);
+          return Boolean(force);
+        },
+        contains: (c) => set.has(c),
+        toArray: () => Array.from(set)
+      };
+    }
+
+    function parseChildren(html) {
+      const out = [];
+      const tagRe = /<(g|div|button|input|span|article|section)\s+([^>]*class="[^"]*(?:flow-node|flow-edge|file-line-link|concept-card|concept-mute-btn|concept-muted-pill|code-proof-file)[^"]*"[^>]*)>/gi;
+      for (const m of html.matchAll(tagRe)) {
+        const idMatch = m[2].match(/\bid="([^"]+)"/);
+        const child = makeEl(idMatch ? idMatch[1] : "", m[1]);
+        for (const a of m[2].matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
+          const val = unescapeEntities(a[2]);
+          child.setAttribute(a[1], val);
+          if (a[1] === "class") val.split(/\s+/).filter(Boolean).forEach((c) => child.classList.add(c));
+        }
+        out.push(child);
+      }
+      return out;
+    }
+
+    function makeEl(id, tagName = "div") {
+      const attrs = new Map();
+      const el = {
+        id,
+        tagName,
+        style: {},
+        value: "",
+        checked: false,
+        disabled: false,
+        hidden: false,
+        textContent: "",
+        _innerHTML: "",
+        _children: [],
+        classList: makeClassList(),
+        listeners: new Map(),
+        setAttribute(name, val) { attrs.set(name, String(val)); },
+        getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+        hasAttribute(name) { return attrs.has(name); },
+        removeAttribute(name) { attrs.delete(name); },
+        contains(t) { return t === el; },
+        addEventListener(type, fn) {
+          if (!this.listeners.has(type)) this.listeners.set(type, []);
+          this.listeners.get(type).push(fn);
+        },
+        dispatchEvent(ev) {
+          const evt = {
+            target: el,
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopPropagation() {},
+            ...ev
+          };
+          for (const fn of this.listeners.get(evt.type) || []) fn.call(this, evt);
+          return !evt.defaultPrevented;
+        },
+        focus() { activeElement = el; },
+        querySelectorAll(selector) {
+          if (selector.startsWith(".") && this._children.length > 0) {
+            const cls = selector.slice(1);
+            return this._children.filter((c) => c.classList.contains(cls));
+          }
+          return Array.from(elements.values()).filter((e) =>
+            selector.startsWith(".") ? e.classList.contains(selector.slice(1)) : selector.startsWith("#") ? e.id === selector.slice(1) : false
+          );
+        }
+      };
+      Object.defineProperty(el, "innerHTML", {
+        get() { return el._innerHTML; },
+        set(html) {
+          el._innerHTML = String(html ?? "");
+          el._children = parseChildren(el._innerHTML);
+          for (const c of el._children) {
+            if (c.id) elements.set(c.id, c);
+          }
+        }
+      });
+      if (id) elements.set(id, el);
+      return el;
+    }
+
+    for (const m of panelHtml.matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)([^>]*\bid="([^"]+)"[^>]*)>/g)) {
+      const tag = m[1].toLowerCase();
+      const attrsText = m[2];
+      const id = m[3];
+      const el = makeEl(id, tag);
+      for (const a of attrsText.matchAll(/([a-z0-9-]+)="([^"]*)"/gi)) {
+        const val = unescapeEntities(a[2]);
+        el.setAttribute(a[1], val);
+        if (a[1] === "class") val.split(/\s+/).filter(Boolean).forEach((c) => el.classList.add(c));
+      }
+      if (/\bhidden\b/i.test(attrsText)) el.hidden = true;
+      const styleMatch = attrsText.match(/\bstyle="([^"]*)"/i);
+      if (styleMatch && /display:\s*none/i.test(styleMatch[1])) el.style.display = "none";
+    }
+
+    const documentElement = makeEl("", "html");
+    const body = makeEl("", "body");
+
+    function dispatchWindowMessage(payload) {
+      for (const fn of windowListeners.get("message") || []) fn({ data: payload });
+    }
+
+    async function invokeMcp(name, args) {
+      const res = await runMcpServer({
+        messages: [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }],
+        cwd: workspace.root,
+        env: { ...home.env, ZCODE_WORKSPACE_ROOT: workspace.root, ZCODE_PROJECT_DIR: workspace.root, ...extraEnv }
+      });
+      assert.equal(res.exitCode, 0, `MCP ${name} exited ${res.exitCode}: ${res.stderr}`);
+      const frame = JSON.parse(res.stdout.trim().split("\n")[0]);
+      return frame.result;
+    }
+
+    const sandbox = {
+      console: { warn() {}, error() {}, log() {} },
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      performance,
+      navigator: { clipboard: { writeText: async () => {} } },
+      document: {
+        documentElement,
+        body,
+        getElementById: (id) => elements.get(id) || makeEl(id),
+        querySelectorAll: (sel) => Array.from(elements.values()).filter((e) => sel.startsWith(".") ? e.classList.contains(sel.slice(1)) : false),
+        addEventListener(type, fn) {
+          if (!docListeners.has(type)) docListeners.set(type, []);
+          docListeners.get(type).push(fn);
+        },
+        get activeElement() { return activeElement; }
+      },
+      getComputedStyle: () => ({ display: "inline-flex", getPropertyValue: () => "" }),
+      window: {
+        innerWidth: initialWidth,
+        speechSynthesis: { speak() {}, cancel() {} },
+        matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+        addEventListener(type, fn) {
+          if (!windowListeners.has(type)) windowListeners.set(type, []);
+          windowListeners.get(type).push(fn);
+        },
+        dispatchEvent(ev) {
+          for (const fn of windowListeners.get(ev.type) || []) fn(ev);
+        },
+        parent: {
+          postMessage(msg) {
+            outboundMessages.push(msg);
+            if (!msg || msg.id === undefined) return;
+            if (msg.method === "ui/initialize") {
+              queueMicrotask(() => dispatchWindowMessage({ jsonrpc: "2.0", id: msg.id, result: { hostContext: { theme: "dark" } } }));
+            } else if (msg.method === "tools/call") {
+              toolCalls.push(msg.params);
+              const p = invokeMcp(msg.params.name, msg.params.arguments || {}).then((toolResult) => {
+                dispatchWindowMessage({ jsonrpc: "2.0", id: msg.id, result: toolResult });
+              });
+              pendingRpcPromises.push(p);
+            }
+          }
+        }
+      }
+    };
+
+    vm.runInContext(extractInlineScript(panelHtml), vm.createContext(sandbox));
+
+    return {
+      elements,
+      toolCalls,
+      outboundMessages,
+      getActiveElement: () => activeElement,
+      async settle() {
+        for (let i = 0; i < 6; i++) {
+          if (pendingRpcPromises.length > 0) {
+            const batch = pendingRpcPromises.splice(0, pendingRpcPromises.length);
+            await Promise.all(batch);
+          }
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      }
+    };
+  }
+
+  it("embeds wide-split layout (1080px, 62/38 split), both DESIGN.md palettes, zero external refs, and parseable inline script", () => {
+    const html = generateStandaloneHtmlArtifact(buildWideBriefFixture(), {
+      viewState: { expanded: true, notchId: "concrete-flow", selection: { filePath: "src/backoff.mjs", nodeId: "n1" } }
+    });
+
+    // C1 zero external requests / scripts / links / eval
+    assert.equal(/https?:\/\//.test(html), false, "export must have zero http/https URLs");
+    assert.equal(/<script[^>]+src=/i.test(html), false, "export must have zero external script src");
+    assert.equal(/<link\b/i.test(html), false, "export must have zero external stylesheet links");
+    assert.equal(html.includes("eval("), false);
+    assert.equal(html.includes("new Function"), false);
+
+    const scriptSource = extractInlineScript(html);
+    assert.doesNotThrow(() => new vm.Script(scriptSource), "inline script must parse cleanly");
+    assert.equal(scriptSource.includes("fetch("), false);
+    assert.equal(/XMLHttpRequest|sendBeacon/i.test(scriptSource), false);
+
+    const styleText = extractStyleContent(html);
+    assert.match(styleText, /\.wrap\s*\{\s*max-width:1080px;/);
+    assert.match(styleText, /@media\s*\(min-width:960px\)\s*\{\s*\.vc-wide-grid\s*\{\s*grid-template-columns:minmax\(0,62fr\)\s+minmax\(0,38fr\)/);
+
+    const darkRaw = parseCssBlockVars(styleText, /:root\s*\{([\s\S]*?)\}/);
+    const lightRaw = parseCssBlockVars(styleText, /@media \(prefers-color-scheme: light\)\s*\{\s*:root\s*\{([\s\S]*?)\}/);
+    const dark = resolveCssAliases(darkRaw);
+    const light = resolveCssAliases({ ...darkRaw, ...lightRaw });
+    for (const token of ["--bg-app", "--bg-surface", "--bg-panel", "--bg-card", "--bg-elevated", "--accent", "--fresh", "--stale", "--risk", "--guide", "--rounded-shell", "--canvas-padding"]) {
+      assert.ok(dark[token], `Dark palette missing ${token}`);
+    }
+    for (const token of ["--bg-app", "--bg-surface", "--bg-panel", "--bg-card", "--bg-elevated", "--accent", "--fresh", "--stale", "--risk", "--guide"]) {
+      assert.ok(light[token], `Light palette missing ${token}`);
+      assert.ok(contrastRatio(light["--text-primary"], light["--bg-card"]) >= 4.5);
+    }
+
+    // Runtime theme flip updates wide flow canvas without dark-only leaks
+    const run = openArtifactOffline(html, { theme: "dark" });
+    const vcSvg = run.getElementById("vcFlowCanvasSvg");
+    assert.ok(vcSvg.innerHTML.includes("#38bdf8"), "dark wide flow SVG uses dark accent");
+    run.setTheme("light");
+    run.fireMediaChange();
+    assert.ok(vcSvg.innerHTML.includes("#0284c7"), "light wide flow SVG re-renders with light accent");
+    assert.equal(vcSvg.innerHTML.includes("#182130"), false, "light wide flow SVG must not leak dark card fill");
+  });
+
+  it("escapes hostile payloads across changeInspector, studyGuide, repoOverview, and viewState", () => {
+    const xss = '<script>alert("xss")</script>';
+    const imgXss = '<img src=x onerror="alert(2)">';
+    const fixture = buildWideBriefFixture({
+      repoOverview: {
+        repoName: `Repo ${xss}`,
+        anchorLabel: `main ${imgXss}`,
+        summary: `Summary ${xss}`
+      }
+    });
+    fixture.changeInspector.notches.plainWhy.headline = `Headline ${xss}`;
+    fixture.changeInspector.notches.plainWhy.bullets[0].text = `Bullet ${imgXss}`;
+    fixture.changeInspector.notches.concreteFlow.nodes[0].label = `Node ${imgXss}`;
+    fixture.studyGuide.cards[0].title = `Card ${xss}`;
+
+    const html = generateStandaloneHtmlArtifact(fixture, {
+      viewState: { notchId: "plain-why", selection: { filePath: `src/${imgXss}`, nodeId: "n1" } }
+    });
+
+    const dataLine = html.split("\n").find((l) => l.includes("var DATA ="));
+    assert.ok(dataLine);
+    assert.equal(dataLine.includes("<"), false, "DATA payload must escape every < as \\u003c");
+    const parsed = JSON.parse(dataLine.trim().replace(/^var DATA = /, "").replace(/;$/, ""));
+    assert.equal(parsed.changeInspector.notches.plainWhy.headline.includes("alert"), true);
+    assert.equal(/<script>alert/i.test(html), false, "hostile <script> must never appear unescaped");
+    assert.equal(/<img\b/i.test(html), false, "hostile <img> must never appear unescaped");
+    assert.match(html, /&lt;script&gt;alert/);
+
+    const run = openArtifactOffline(html);
+    assert.equal(/<img\b/i.test(run.getElementById("vcFlowCanvasSvg").innerHTML), false);
+  });
+
+  it("supports local zoom-dial, interactive 760px flow-canvas, code-proof <file>:<line> copy/scroll, Study Guide Already know this, and local feedback prompt", async () => {
+    const html = generateStandaloneHtmlArtifact(buildWideBriefFixture(), {
+      viewState: { expanded: true, notchId: "plain-why", selection: { filePath: "src/backoff.mjs", nodeId: "n1" } }
+    });
+    const run = openArtifactOffline(html, { clipboardAvailable: true });
+
+    // 1. 3-notch Zoom Dial (click + ArrowRight/ArrowLeft/Home/End)
+    const dial = run.getElementById("vcZoomDial");
+    const btnPlain = run.getElementById("vcZoomPlainWhy");
+    const btnFlow = run.getElementById("vcZoomConcreteFlow");
+    const btnCode = run.getElementById("vcZoomExactCode");
+    assert.equal(btnPlain.getAttribute("aria-checked"), "true");
+
+    dial.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault() {} });
+    assert.equal(btnFlow.getAttribute("aria-checked"), "true");
+    assert.equal(run.getElementById("vcNotchPanelConcreteFlow").hasAttribute("hidden"), false);
+
+    dial.dispatchEvent({ type: "keydown", key: "End", preventDefault() {} });
+    assert.equal(btnCode.getAttribute("aria-checked"), "true");
+    assert.equal(run.getElementById("vcNotchPanelExactCode").hasAttribute("hidden"), false);
+
+    dial.dispatchEvent({ type: "keydown", key: "Home", preventDefault() {} });
+    assert.equal(btnPlain.getAttribute("aria-checked"), "true");
+
+    btnFlow.dispatchEvent({ type: "click" });
+    assert.equal(btnFlow.getAttribute("aria-checked"), "true");
+
+    // 2. Interactive 760px flow-canvas node inspection
+    const vcSvg = run.getElementById("vcFlowCanvasSvg");
+    assert.equal(vcSvg.getAttribute("viewBox").startsWith("0 0 760 "), true);
+    const node2 = vcSvg.querySelectorAll(".vc-flow-node").find((g) => g.getAttribute("data-node-id") === "n2");
+    assert.ok(node2, "node n2 must render inside wide flow canvas");
+    node2.dispatchEvent({ type: "click" });
+    assert.match(run.getElementById("vcNodeDetailBody").textContent, /retryQueue\.mjs/);
+    assert.equal(run.getElementById("vcNodeDetailAnchors").querySelectorAll(".vc-file-link").length, 1);
+
+    // 3. <file>:<line> anchor copies ref and scrolls to snippet in Exact Code
+    const bulletAnchor = run.getElementById("vcPlainWhyBullets").querySelectorAll(".vc-file-link")[0];
+    assert.ok(bulletAnchor);
+    bulletAnchor.dispatchEvent({ type: "click" });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.ok(run.copiedTexts.includes("src/backoff.mjs:2"));
+    assert.equal(btnCode.getAttribute("aria-checked"), "true", "activating file anchor switches to Exact Code");
+    assert.equal(run.scrolledIds.includes("vcSnippet_src_backoff_mjs"), true, "must scroll matching code snippet into view");
+    assert.match(run.getElementById("vcOfflineToast").textContent, /src\/backoff\.mjs:2/);
+
+    // 4. Study Guide card local 'Already know this' toggle
+    const muteBtns = run.getElementById("vcStudyGuideGrid").querySelectorAll(".vc-mute-btn");
+    assert.equal(muteBtns.length, 2);
+    muteBtns[0].dispatchEvent({ type: "click" });
+    assert.equal(muteBtns[0].getAttribute("aria-pressed"), "true");
+    assert.equal(muteBtns[0].textContent, "Show again");
+    assert.equal(run.getElementById("vcConceptCard_concept-backoff").classList.contains("is-muted"), true);
+    muteBtns[0].dispatchEvent({ type: "click" });
+    assert.equal(muteBtns[0].getAttribute("aria-pressed"), "false");
+    assert.equal(muteBtns[0].textContent, "Already know this");
+
+    // 5. Local feedback note + Copy prompt for ZCode + ZCode-only boundary note
+    const noteInput = run.getElementById("vcLocalNoteInput");
+    noteInput.value = "Why cap attempts at 6 instead of 8?";
+    run.getElementById("vcCopyPromptBtn").dispatchEvent({ type: "click" });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.match(run.getElementById("vcPromptPreview").textContent, /Why cap attempts at 6 instead of 8\?/);
+    assert.ok(run.copiedTexts.some((t) => t.includes("Why cap attempts at 6 instead of 8?")));
+    assert.match(run.getElementById("vcZcodeOnlyNote").textContent, /vibe_debrief_confirm_lesson/);
+  });
+
+  it("e2e: activates BOTH #gearExportHtmlBtn and #wideShellExportHtmlBtn to write artifacts under ZCODE_VISUALIZATION_DIR and show confirmation toast", async () => {
+    const { workspace, home, cleanup } = createTempFixture({
+      workspace: {
+        files: {
+          "src/backoff.mjs": "export function computeDelay(attempt) {\n  return Math.min(attempt, 6) * 200;\n}\n",
+          "src/retryQueue.mjs": "import { computeDelay } from './backoff.mjs';\nexport function enqueue(n) { return computeDelay(n); }\n"
+        }
+      }
+    });
+    const vizDir = workspace.path("viz-out");
+
+    try {
+      const panel = createPanelExportE2eHarness({
+        workspace,
+        home,
+        extraEnv: { ZCODE_VISUALIZATION_DIR: vizDir },
+        initialWidth: 1040
+      });
+      await panel.settle();
+
+      // A. Activate settings-popover 'Export Offline HTML' (#gearExportHtmlBtn)
+      panel.elements.get("btnGearSettings").dispatchEvent({ type: "click" });
+      assert.equal(panel.elements.get("settingsPopover").classList.contains("open"), true);
+      panel.elements.get("gearExportHtmlBtn").dispatchEvent({ type: "click" });
+      await panel.settle();
+
+      assert.equal(panel.elements.get("settingsPopover").classList.contains("open"), false);
+      assert.equal(panel.elements.get("toastBanner").classList.contains("toast-ok"), true);
+      assert.match(panel.elements.get("toastText").textContent, /Exported HTML/);
+      const firstBatch = readdirSync(vizDir).filter((f) => f.endsWith(".html"));
+      assert.equal(firstBatch.length, 1, "settings-popover trigger must write .html artifact inside ZCODE_VISUALIZATION_DIR");
+
+      // B. Expand wide canvas, switch notch to concrete-flow, select node n1, activate #wideShellExportHtmlBtn
+      panel.elements.get("btnExpandCanvas").dispatchEvent({ type: "click" });
+      panel.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      panel.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+      const node1 = panel.elements.get("flowNode_n1");
+      assert.ok(node1, "flow node n1 must render");
+      node1.dispatchEvent({ type: "click" });
+      await panel.settle();
+
+      await new Promise((r) => setTimeout(r, 1050)); // ensure distinct 1s filename timestamp
+      panel.elements.get("wideShellExportHtmlBtn").dispatchEvent({ type: "click" });
+      await panel.settle();
+
+      assert.equal(panel.elements.get("toastBanner").classList.contains("toast-ok"), true);
+      assert.match(panel.elements.get("toastText").textContent, /Exported HTML/);
+      const secondBatch = readdirSync(vizDir).filter((f) => f.endsWith(".html")).sort();
+      assert.equal(secondBatch.length, 2, "wide-canvas-shell shortcut must write .html artifact inside ZCODE_VISUALIZATION_DIR");
+
+      const wideExportHtml = readFileSync(join(vizDir, secondBatch[1]), "utf8");
+      const dataLine = wideExportHtml.split("\n").find((l) => l.includes("var DATA ="));
+      const parsed = JSON.parse(dataLine.trim().replace(/^var DATA = /, "").replace(/;$/, ""));
+      assert.equal(parsed.viewState.expanded, true);
+      assert.equal(parsed.viewState.notchId, "concrete-flow");
+      assert.equal(parsed.viewState.selection.nodeId, "n1");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("e2e failure-path: surfaces exact unwritable path error in status-toast and preserves active canvas selection", async () => {
+    const { workspace, home, cleanup } = createTempFixture({
+      workspace: {
+        files: {
+          "src/backoff.mjs": "export function computeDelay(attempt) {\n  return Math.min(attempt, 6) * 200;\n}\n"
+        }
+      }
+    });
+    const blockedPath = workspace.write("not-a-directory", "regular file blocking mkdir");
+
+    try {
+      await withEnv({ ZCODE_VISUALIZATION_DIR: blockedPath }, () => {
+        assert.throws(
+          () => saveStandaloneHtmlArtifact(workspace.root, buildWideBriefFixture()),
+          (err) => err instanceof Error && err.message.includes(blockedPath)
+        );
+      });
+
+      const panel = createPanelExportE2eHarness({
+        workspace,
+        home,
+        extraEnv: { ZCODE_VISUALIZATION_DIR: blockedPath },
+        initialWidth: 1040
+      });
+      await panel.settle();
+
+      panel.elements.get("btnExpandCanvas").dispatchEvent({ type: "click" });
+      panel.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+      panel.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+      const node1 = panel.elements.get("flowNode_n1");
+      assert.ok(node1);
+      node1.dispatchEvent({ type: "click" });
+      await panel.settle();
+
+      panel.elements.get("wideShellExportHtmlBtn").dispatchEvent({ type: "click" });
+      await panel.settle();
+
+      const toast = panel.elements.get("toastBanner");
+      const toastText = panel.elements.get("toastText").textContent;
+      assert.equal(toast.classList.contains("toast-risk"), true, "unwritable export must show toast-risk");
+      assert.ok(toastText.includes(blockedPath), `error toast must include exact unwritable path (${blockedPath}), got: ${toastText}`);
+
+      // Active canvas selection must remain intact after failure
+      assert.equal(panel.elements.get("wideCanvasShell").getAttribute("data-wide-mode"), "true");
+      assert.equal(panel.elements.get("changeInspectorView").getAttribute("data-active-notch"), "concrete-flow");
+      assert.equal(panel.elements.get("changeInspectorView").getAttribute("data-selected-node"), "n1");
+    } finally {
+      cleanup();
+    }
+  });
+});
+

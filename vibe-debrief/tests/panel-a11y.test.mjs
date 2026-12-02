@@ -181,7 +181,13 @@ function createPanelDomEnvironment({
   failAcknowledge = false,
   initTheme = "dark",
   initialPersistedState = null,
-  clipboardMode = "ok"
+  clipboardMode = "ok",
+  speechMode = "ok",
+  curatorStoryResolver = null,
+  failCuratorStory = false,
+  explainResolver = null,
+  failExplainRequest = false,
+  holdLongTimers = false
 } = {}) {
   const elements = new Map();
   // Ids simulated as unresolvable (a real browser's setButtonBusy destroys
@@ -191,6 +197,9 @@ function createPanelDomEnvironment({
   let activeElement = null;
   let rafCalls = 0;
   let speechCancels = 0;
+  let timerSeq = 1;
+  const scheduledTimers = [];
+  const spokenUtterances = [];
   const outboundMessages = [];
   const toolCalls = [];
   const canvasDrawOps = [];
@@ -201,8 +210,15 @@ function createPanelDomEnvironment({
     language: initialPersistedState?.language || "en",
     activePersona: initialPersistedState?.activePersona || "vibe-mentor",
     ste100Enabled: initialPersistedState?.ste100Enabled !== undefined ? initialPersistedState.ste100Enabled : true,
-    preferredModel: initialPersistedState?.preferredModel || "auto-cheapest"
+    preferredModel: initialPersistedState?.preferredModel || "auto-cheapest",
+    mutedStudyConcepts: Array.isArray(initialPersistedState?.mutedStudyConcepts)
+      ? [...initialPersistedState.mutedStudyConcepts]
+      : []
   };
+  let mockStudyGuide =
+    initialPersistedState && "studyGuide" in initialPersistedState
+      ? initialPersistedState.studyGuide
+      : null;
   let mockTurnCount = initialPersistedState?.turnCount || 0;
   let mockRhythmState = initialPersistedState?.rhythm || {
     mode: "quiet",
@@ -211,6 +227,13 @@ function createPanelDomEnvironment({
     lastInspectedAt: null
   };
   let mockResumeRecap = initialPersistedState?.resumeRecap || null;
+  let mockLastAssistantMessage =
+    typeof initialPersistedState?.lastAssistantMessage === "string"
+      ? initialPersistedState.lastAssistantMessage
+      : "";
+  let mockSideChannelHistory = Array.isArray(initialPersistedState?.sideChannelHistory)
+    ? [...initialPersistedState.sideChannelHistory]
+    : [];
   let mockChangeInspector =
     initialPersistedState && "changeInspector" in initialPersistedState
       ? initialPersistedState.changeInspector
@@ -380,7 +403,7 @@ function createPanelDomEnvironment({
 
   function parseRenderedChildren(html) {
     const children = [];
-    const tagRe = /<(g|div|button|span)\s+([^>]*class="[^"]*(?:diagram-node-group|flow-node|flow-edge|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|concept-pill|stage1-drawer|popout-btn|stage1-close|pulse-dot|pulse-icon|pulse-label|file-line-link|code-proof-file|code-proof-hunk|code-proof-line)[^"]*"[^>]*)>/gi;
+    const tagRe = /<(g|div|button|span|article|section)\s+([^>]*class="[^"]*(?:diagram-node-group|flow-node|flow-edge|history-item|file-badge|scene-pill|action-chip|choice-item|proof-pill|btn-promote-audit|concept-pill|stage1-drawer|popout-btn|stage1-close|pulse-dot|pulse-icon|pulse-label|file-line-link|code-proof-file|code-proof-hunk|code-proof-line|concept-card|concept-card-pill|concept-mute-btn|concept-muted-pill|concept-card-anchor|curator-file-chip|symbol-chip|recent-change-row|curator-concept-jump|curator-neighbor-link|curator-beat|explain-answer-card|explain-scope-quote|explain-scope-anchor|explain-starter-chip|explain-retry-btn|explain-reply-trigger|explain-trigger-chip|explain-symbol-chip|explain-change-btn|explain-node-btn|explain-history-card)[^"]*"[^>]*)>/gi;
     for (const m of html.matchAll(tagRe)) {
       // Extract the id attribute if present so the element gets registered in the global map
       const idMatch = m[2].match(/\bid="([^"]+)"/);
@@ -544,6 +567,10 @@ function createPanelDomEnvironment({
     rhythm: mockRhythmState,
     resumeRecap: mockResumeRecap,
     changeInspector: mockChangeInspector,
+    mutedStudyConcepts: [...persistedSettings.mutedStudyConcepts],
+    studyGuide: mockStudyGuide
+      ? { ...mockStudyGuide, mutedConceptIds: [...persistedSettings.mutedStudyConcepts] }
+      : null,
     personas: [
       { id: "vibe-mentor", name: "Vibe Mentor", badge: "🧑‍💻 Vibe Mentor", tagline: "Plain clarity" },
       { id: "visual-mapper", name: "Visual Mapper", badge: "🗺️ Visual Mapper", tagline: "Diagrams first" }
@@ -575,15 +602,115 @@ function createPanelDomEnvironment({
     }
   });
 
+  class MockSpeechSynthesisUtterance {
+    constructor(text) {
+      this.text = String(text ?? "");
+      this.onend = null;
+      this.onerror = null;
+    }
+  }
+
+  function buildDefaultCuratorStory(target) {
+    const t = target && typeof target === "object" ? target : {};
+    const kind = t.kind || "file";
+    const filePath = t.filePath || (kind === "recent-change" ? "src/backoff.mjs" : "src/backoff.mjs");
+    const symbol = t.symbol || null;
+    const anchorRef = t.anchorRef || `${filePath}:${t.line || 1}`;
+    const anchor = { filePath, line: Number(t.line) || 1, ref: anchorRef, symbol };
+    const matchedCard =
+      (mockStudyGuide && Array.isArray(mockStudyGuide.cards) ? mockStudyGuide.cards : []).find((c) =>
+        (c.anchors || []).some((a) => a && a.filePath === filePath)
+      ) || null;
+    const neighborFile = filePath === "src/backoff.mjs" ? "src/retryQueue.mjs" : "src/backoff.mjs";
+    const whyText =
+      kind === "recent-change"
+        ? `Updated ${filePath} in recent work.`
+        : symbol
+          ? `${symbol} handles work in ${filePath}.`
+          : `${filePath} coordinates project work.`;
+    const conceptText = matchedCard
+      ? `Applies ${matchedCard.title} (${matchedCard.category}).`
+      : `Direct module logic inside ${filePath}.`;
+    const connectsText = `Connects with ${neighborFile} in this workspace.`;
+    return {
+      schemaVersion: 1,
+      ok: true,
+      found: true,
+      reason: null,
+      target: {
+        kind,
+        filePath,
+        symbol,
+        line: anchor.line,
+        anchor,
+        commitHash: t.commitHash || null
+      },
+      title: symbol ? `${symbol} (${filePath})` : filePath,
+      beats: {
+        whyItExists: { id: "whyItExists", label: "Why it exists", text: whyText, anchors: [anchor] },
+        conceptTechnique: {
+          id: "conceptTechnique",
+          label: "Concept / Technique",
+          text: conceptText,
+          anchors: [anchor],
+          cardId: matchedCard ? matchedCard.id : null,
+          cardSlug: matchedCard ? matchedCard.slug : null,
+          cardTitle: matchedCard ? matchedCard.title : null,
+          cardCategory: matchedCard ? matchedCard.category : null
+        },
+        connectsTo: {
+          id: "connectsTo",
+          label: "Connects to",
+          text: connectsText,
+          anchors: [anchor],
+          neighbors: [
+            {
+              direction: "imported-by",
+              filePath: neighborFile,
+              label: neighborFile.split("/").pop(),
+              anchor: { filePath: neighborFile, line: 1, ref: `${neighborFile}:1` }
+            }
+          ]
+        }
+      },
+      anchors: [anchor],
+      spokenText: `${whyText} ${conceptText} ${connectsText}`,
+      explainHandoff: {
+        scopeKind: kind,
+        filePath,
+        symbol,
+        anchorRef: anchor.ref,
+        cardId: matchedCard ? matchedCard.id : null,
+        commitHash: t.commitHash || null,
+        title: symbol ? `${symbol} (${filePath})` : filePath
+      }
+    };
+  }
+
   const sandbox = {
     console: { warn() {}, error() {}, log() {} },
-    setTimeout: (fn) => setTimeout(fn, 0),
-    clearTimeout: () => {},
+    setTimeout: (fn, delay = 0) => {
+      const ms = Number(delay) || 0;
+      if (holdLongTimers && ms >= 15000) {
+        const handle = { id: timerSeq++, fn, delay: ms, cleared: false, fired: false };
+        scheduledTimers.push(handle);
+        return handle;
+      }
+      return setTimeout(fn, 0);
+    },
+    clearTimeout: (handle) => {
+      if (handle && typeof handle === "object" && "cleared" in handle) {
+        handle.cleared = true;
+        return;
+      }
+      clearTimeout(handle);
+    },
     requestAnimationFrame: () => {
       rafCalls += 1;
       return rafCalls;
     },
     cancelAnimationFrame: () => {},
+    SpeechSynthesisUtterance: MockSpeechSynthesisUtterance,
     navigator:
       clipboardMode === "unavailable"
         ? {}
@@ -623,11 +750,18 @@ function createPanelDomEnvironment({
     },
     getComputedStyle: () => ({ display: "inline-flex", getPropertyValue: () => "" }),
     window: {
-      speechSynthesis: {
-        cancel() {
-          speechCancels += 1;
-        }
-      },
+      SpeechSynthesisUtterance: MockSpeechSynthesisUtterance,
+      speechSynthesis:
+        speechMode === "unavailable"
+          ? undefined
+          : {
+              speak(utterance) {
+                spokenUtterances.push({ text: utterance?.text ?? "", utterance });
+              },
+              cancel() {
+                speechCancels += 1;
+              }
+            },
       matchMedia: (q) => ({
         matches: q.includes("prefers-reduced-motion") ? Boolean(reducedMotion) : false,
         addEventListener() {},
@@ -669,6 +803,14 @@ function createPanelDomEnvironment({
               if (a.language) persistedSettings.language = a.language;
               if (a.preferredModel) persistedSettings.preferredModel = a.preferredModel;
               if (a.themePreference) persistedSettings.themePreference = a.themePreference;
+              if (typeof a.muteConceptId === "string" && a.muteConceptId.trim()) {
+                const cid = a.muteConceptId.trim().slice(0, 128);
+                const prev = persistedSettings.mutedStudyConcepts;
+                const nextMuted = typeof a.muted === "boolean" ? a.muted : !prev.includes(cid);
+                persistedSettings.mutedStudyConcepts = nextMuted
+                  ? [cid, ...prev.filter((x) => x !== cid)].slice(0, 50)
+                  : prev.filter((x) => x !== cid);
+              }
               queueMicrotask(() =>
                 dispatchWindowMessage({
                   jsonrpc: "2.0",
@@ -710,6 +852,214 @@ function createPanelDomEnvironment({
                   lastInspectedAt: "2026-12-01T12:00:00.000Z"
                 };
                 mockResumeRecap = null;
+              }
+              if (args.curatorTarget !== undefined && args.curatorTarget !== null) {
+                if (failCuratorStory) {
+                  queueMicrotask(() =>
+                    dispatchWindowMessage({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      error: { code: -32000, message: "Curator story failed" }
+                    })
+                  );
+                  return;
+                }
+                const base = buildMockPayload();
+                const resolved =
+                  typeof curatorStoryResolver === "function"
+                    ? curatorStoryResolver(args.curatorTarget, base)
+                    : buildDefaultCuratorStory(args.curatorTarget);
+                Promise.resolve(resolved)
+                  .then((story) => {
+                    dispatchWindowMessage({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      result: {
+                        structuredContent: {
+                          ...base,
+                          curatorStory: story
+                        }
+                      }
+                    });
+                  })
+                  .catch((err) => {
+                    dispatchWindowMessage({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      error: { code: -32000, message: err?.message || "Curator error" }
+                    });
+                  });
+                return;
+              }
+              if (args.explainRequest !== undefined && args.explainRequest !== null) {
+                if (failExplainRequest) {
+                  queueMicrotask(() =>
+                    dispatchWindowMessage({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      error: { code: -32000, message: "Explain request failed" }
+                    })
+                  );
+                  return;
+                }
+                const base = buildMockPayload();
+                const req = args.explainRequest;
+                const defaultAnchor = {
+                  filePath: (req.scope && req.scope.filePath) || "src/backoff.mjs",
+                  line: (req.scope && req.scope.line) || 1,
+                  ref: `${(req.scope && req.scope.filePath) || "src/backoff.mjs"}:${(req.scope && req.scope.line) || 1}`,
+                  symbol: (req.scope && req.scope.symbol) || "computeDelay"
+                };
+                let defaultResult;
+                if (req.mode === "history") {
+                  defaultResult = {
+                    schemaVersion: 1,
+                    ok: true,
+                    isolated: true,
+                    mode: "history",
+                    transport: "mcp-server-isolated-get-state",
+                    history: mockSideChannelHistory.slice(0, 15)
+                  };
+                } else if (req.mode === "resolve-scope" && req.scope && req.scope.scopeKind === "ai-reply") {
+                  const rawQuote = (req.scope.quote || mockLastAssistantMessage || "").trim();
+                  if (!rawQuote) {
+                    defaultResult = {
+                      schemaVersion: 1,
+                      ok: true,
+                      isolated: true,
+                      mode: "resolve-scope",
+                      reason: "no-reply-quote",
+                      scopeFound: false,
+                      statusNotice: "No recent AI reply is available yet for this session.",
+                      scopedContext: {
+                        schemaVersion: 1,
+                        scopeKind: "ai-reply",
+                        artifact: { title: "Latest AI reply", quote: null, quoteSource: null },
+                        facts: { anchors: [] }
+                      }
+                    };
+                  } else {
+                    const replyRefMatch = rawQuote.match(/([A-Za-z0-9_./-]+\.mjs):(\d+)/);
+                    const replyAnchor = replyRefMatch
+                      ? {
+                          filePath: replyRefMatch[1],
+                          line: Number(replyRefMatch[2]),
+                          ref: `${replyRefMatch[1]}:${replyRefMatch[2]}`
+                        }
+                      : defaultAnchor;
+                    defaultResult = {
+                      schemaVersion: 1,
+                      ok: true,
+                      isolated: true,
+                      mode: "resolve-scope",
+                      reason: null,
+                      scopeFound: true,
+                      scopedContext: {
+                        schemaVersion: 1,
+                        scopeKind: "ai-reply",
+                        artifact: {
+                          title: "Latest AI reply",
+                          filePath: replyAnchor.filePath,
+                          line: replyAnchor.line,
+                          anchor: replyAnchor,
+                          quote: rawQuote,
+                          quoteSource: req.scope.quote ? "transient-context" : "last-assistant-message"
+                        },
+                        facts: { anchors: [replyAnchor] }
+                      },
+                      anchors: [replyAnchor]
+                    };
+                  }
+                } else {
+                  defaultResult = {
+                    schemaVersion: 1,
+                    ok: true,
+                    isolated: true,
+                    mode: req.mode || "ask",
+                    transport: "mcp-server-isolated-get-state",
+                    reason: null,
+                    scopeFound: true,
+                    question: req.question || "",
+                    starterChips: ["Why is this needed?", "Walk me through line by line"],
+                    scopedContext: {
+                      schemaVersion: 1,
+                      scopeKind: (req.scope && req.scope.scopeKind) || "file",
+                      artifact: {
+                        title: (req.scope && req.scope.title) || defaultAnchor.filePath,
+                        filePath: defaultAnchor.filePath,
+                        symbol: defaultAnchor.symbol,
+                        line: defaultAnchor.line,
+                        anchor: defaultAnchor,
+                        quote: (req.scope && req.scope.quote) || null,
+                        quoteSource: (req.scope && req.scope.quote) ? "transient-context" : null
+                      },
+                      facts: { anchors: [defaultAnchor] }
+                    },
+                    answer: {
+                      text: `${defaultAnchor.filePath} handles retry timing in ${defaultAnchor.symbol}.`,
+                      factsSummary: `${defaultAnchor.symbol} lives at ${defaultAnchor.ref}.`,
+                      anchors: [defaultAnchor]
+                    },
+                    anchors: [defaultAnchor],
+                    aiKeyConfigured: false,
+                    aiUsed: false,
+                    aiFallback: false,
+                    aiFallbackReason: null,
+                    timedOut: false,
+                    retryable: false,
+                    statusNotice: "No AI model key is configured — showing local facts from your files."
+                  };
+                  if ((req.mode || "ask") === "ask" && req.persistHistory !== false && typeof explainResolver !== "function") {
+                    mockSideChannelHistory = [
+                      {
+                        id: `sc-mock-${mockSideChannelHistory.length + 1}`,
+                        question: req.question || "",
+                        answer: defaultResult.answer.text,
+                        factsSummary: defaultResult.answer.factsSummary,
+                        anchors: defaultResult.anchors,
+                        scope: {
+                          scopeKind: defaultResult.scopedContext.scopeKind,
+                          title: defaultResult.scopedContext.artifact.title,
+                          filePath: defaultResult.scopedContext.artifact.filePath,
+                          anchorRef: defaultAnchor.ref,
+                          quote: defaultResult.scopedContext.artifact.quote
+                        }
+                      },
+                      ...mockSideChannelHistory
+                    ].slice(0, 15);
+                    defaultResult.history = mockSideChannelHistory;
+                  }
+                }
+                const resolved =
+                  typeof explainResolver === "function"
+                    ? explainResolver(req, base)
+                    : defaultResult;
+                if (resolved === "__HANG__") {
+                  return;
+                }
+                Promise.resolve(resolved)
+                  .then((explainResult) => {
+                    if (explainResult === "__HANG__") return;
+                    dispatchWindowMessage({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      result: {
+                        structuredContent: {
+                          schemaVersion: 1,
+                          isolated: true,
+                          explainResult
+                        }
+                      }
+                    });
+                  })
+                  .catch((err) => {
+                    dispatchWindowMessage({
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      error: { code: -32000, message: err?.message || "Explain error" }
+                    });
+                  });
+                return;
               }
               queueMicrotask(() =>
                 dispatchWindowMessage({
@@ -761,10 +1111,31 @@ function createPanelDomEnvironment({
     copiedTexts,
     outboundMessages,
     toolCalls,
+    scheduledTimers,
+    triggerScheduledTimeouts(minMs = 15000) {
+      let fired = 0;
+      for (const entry of [...scheduledTimers]) {
+        if (!entry.cleared && !entry.fired && entry.delay >= minMs) {
+          entry.fired = true;
+          fired += 1;
+          entry.fn();
+        }
+      }
+      return fired;
+    },
     getPersistedSettings: () => ({ ...persistedSettings }),
     getActiveElement: () => activeElement,
     getRafCalls: () => rafCalls,
     getSpeechCancels: () => speechCancels,
+    spokenUtterances,
+    triggerSpeechEnd() {
+      const last = spokenUtterances.at(-1)?.utterance;
+      if (last && typeof last.onend === "function") last.onend();
+    },
+    triggerSpeechError() {
+      const last = spokenUtterances.at(-1)?.utterance;
+      if (last && typeof last.onerror === "function") last.onerror();
+    },
     dispatchDocumentEvent: (event) => {
       for (const fn of docListeners.get(event.type) || []) fn(event);
     },
@@ -782,6 +1153,9 @@ function createPanelDomEnvironment({
       }
       if (structuredContent && "changeInspector" in structuredContent) {
         mockChangeInspector = structuredContent.changeInspector;
+      }
+      if (structuredContent && "studyGuide" in structuredContent) {
+        mockStudyGuide = structuredContent.studyGuide;
       }
       dispatchWindowMessage({
         jsonrpc: "2.0",
@@ -916,25 +1290,29 @@ describe("Story 13.1 — Calm HUD popover, focus return, toast, Language & inert
     assert.equal(env.elements.get("toastBanner").classList.contains("toast-risk"), true);
   });
 
-  it("renders Export Offline HTML inert-with-tooltip and issues zero export RPCs on click or Enter/Space", async () => {
+  it("wires #gearExportHtmlBtn to vibe_debrief_export_html on click, Enter, and Space and shows confirmation toast", async () => {
     const env = createPanelDomEnvironment();
     await env.flush();
 
     const exportBtn = env.elements.get("gearExportHtmlBtn");
-    assert.equal(exportBtn.getAttribute("aria-disabled"), "true");
-    assert.equal(exportBtn.getAttribute("data-inert"), "true");
-    assert.match(exportBtn.getAttribute("title"), /Epic 17 Story 2/);
+    assert.equal(exportBtn.getAttribute("aria-disabled"), null);
+    assert.equal(exportBtn.getAttribute("data-inert"), null);
+    assert.equal(exportBtn.getAttribute("title"), "Save a standalone offline HTML brief");
 
     const callsBefore = env.toolCalls.length;
     exportBtn.dispatchEvent({ type: "click" });
+    await env.flush();
     exportBtn.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    await env.flush();
     exportBtn.dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
     await env.flush();
 
     const exportCalls = env.toolCalls
       .slice(callsBefore)
       .filter((c) => c.name === "vibe_debrief_export_html");
-    assert.equal(exportCalls.length, 0);
+    assert.equal(exportCalls.length, 3);
+    assert.equal(env.elements.get("toastBanner").classList.contains("toast-ok"), true);
+    assert.match(env.elements.get("toastText").textContent, /Exported HTML — vibe-debrief-test\.html/);
   });
 });
 
@@ -1363,28 +1741,42 @@ describe("Story 13.2 — Day-1 Repo Overview, exact 3 plain actions & conditiona
     assert.equal(overviewView.style.display, "flex");
     assert.equal(env.getActiveElement(), btn1);
 
-    // 2. Enter on second action -> preventDefault + opens stub
+    // 2. Enter on second action -> preventDefault + opens #studyGuideView & focuses #btnStudyGuideBack
+    const studyGuideView = env.elements.get("studyGuideView");
+    const studyGuideBackBtn = env.elements.get("btnStudyGuideBack");
     let prevented = 0;
     const trackPrevent = () => {
       prevented += 1;
     };
     btn2.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: trackPrevent });
     assert.equal(prevented, 1);
-    assert.equal(stubTitle.textContent, "Learn the concepts used here");
-    assert.equal(env.getActiveElement(), backBtn);
+    assert.equal(studyGuideView.style.display, "flex");
+    assert.equal(stubView.style.display, "none");
+    assert.equal(env.getActiveElement(), studyGuideBackBtn);
 
-    // Escape closes stub and restores focus to btn2
+    // Escape closes studyGuideView and restores focus to btn2
     env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault: trackPrevent });
     assert.equal(prevented, 2);
-    assert.equal(stubView.style.display, "none");
+    assert.equal(studyGuideView.style.display, "none");
     assert.equal(overviewView.style.display, "flex");
     assert.equal(env.getActiveElement(), btn2);
 
-    // 3. Space on third action -> preventDefault + opens stub
+    // 3. Space on third action -> preventDefault + opens #explainDrawer & focuses #explainQuestionInput
+    const explainDrawer = env.elements.get("explainDrawer");
+    const explainInput = env.elements.get("explainQuestionInput");
     btn3.dispatchEvent({ type: "keydown", key: " ", preventDefault: trackPrevent });
     assert.equal(prevented, 3);
-    assert.equal(stubTitle.textContent, "Explain this");
-    assert.equal(env.getActiveElement(), backBtn);
+    assert.equal(explainDrawer.getAttribute("data-drawer-open"), "true");
+    assert.equal(explainDrawer.style.display, "flex");
+    assert.equal(stubView.style.display, "none");
+    assert.equal(env.getActiveElement(), explainInput);
+
+    // Escape closes explainDrawer and restores focus to btn3
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault: trackPrevent });
+    assert.equal(prevented, 4);
+    assert.equal(explainDrawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(explainDrawer.style.display, "none");
+    assert.equal(env.getActiveElement(), btn3);
   });
 
   it("renders no-git mtime fallback with all 3 actions active, empty/trivial honesty note, and conditional #resumeRecapSlot", async () => {
@@ -2545,13 +2937,19 @@ describe("Story 14.3 — Visuals-first flow-canvas & 30-Second Mute Test proxy",
     assert.equal(node2After.classList.contains("is-selected"), true);
     assert.equal(node1After.classList.contains("is-connected"), true);
     assert.equal(node3After.classList.contains("is-connected"), true);
-    assert.equal(env.getActiveElement(), node2After, "focus must remain on activated SVG node");
     assert.equal(inspectorView.getAttribute("data-selected-node"), "n2");
     assert.equal(inspectorView.getAttribute("data-selected-file"), "src/retryQueue.mjs");
     assert.equal(tray.style.display, "flex");
     assert.equal(env.elements.get("flowSelectionTitle").textContent, "retryQueue.mjs");
+    // Story 15.4: activating node opens #curatorDrawer & Escape restores focus to flowNode_n2
+    const curatorDrawer = env.elements.get("curatorDrawer");
+    assert.equal(curatorDrawer.getAttribute("data-drawer-open"), "true");
+    assert.equal(env.getActiveElement(), env.elements.get("btnCuratorClose"));
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(curatorDrawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.getActiveElement(), node2After, "Escape must restore focus to activated SVG node");
 
-    // Activate edge e1 via Space key -> dims e2, connects n2 & n1
+    // Activate edge e1 via Space key -> dims e2, connects n2 & n1, opens drawer, Escape restores focus to flowEdge_e1
     const edge1 = env.elements.get("flowEdge_e1");
     assert.equal(edge1.getAttribute("role"), "button");
     assert.equal(edge1.getAttribute("tabindex"), "0");
@@ -2562,16 +2960,32 @@ describe("Story 14.3 — Visuals-first flow-canvas & 30-Second Mute Test proxy",
     assert.equal(edge1After.classList.contains("is-selected"), true);
     assert.equal(edge1After.classList.contains("is-highlighted"), true);
     assert.equal(edge2After.classList.contains("is-dimmed"), true);
-    assert.equal(env.getActiveElement(), edge1After, "focus must remain on activated SVG edge");
     assert.match(env.elements.get("flowSelectionTitle").textContent, /Step 1 · imports/);
+    assert.equal(curatorDrawer.getAttribute("data-drawer-open"), "true");
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(curatorDrawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.getActiveElement(), edge1After, "Escape must restore focus to activated SVG edge");
 
-    // Open guide hook -> sets data-curator-target and shows calm toast
+    // Open guide button -> sets data-curator-target and opens #curatorDrawer; Escape restores focus
     env.elements.get("btnFlowOpenCurator").dispatchEvent({ type: "click" });
     assert.ok(tray.getAttribute("data-curator-target"));
     assert.ok(inspectorView.getAttribute("data-curator-target"));
-    assert.match(env.elements.get("toastText").textContent, /Curator guide connects in Epic 15/);
+    assert.equal(curatorDrawer.getAttribute("data-drawer-open"), "true");
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(curatorDrawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.getActiveElement(), env.elements.get("btnFlowOpenCurator"));
 
-    // View exact code -> glides locally to exact-code preserving selection
+    // All canvas/guide RPCs are exclusively read-only vibe_debrief_get_state({ curatorTarget })
+    const canvasCalls = env.toolCalls.slice(callsBefore);
+    assert.ok(canvasCalls.length > 0);
+    for (const c of canvasCalls) {
+      assert.equal(c.name, "vibe_debrief_get_state");
+      assert.ok(c.arguments && c.arguments.curatorTarget);
+    }
+
+    // View exact code -> glides locally to exact-code preserving selection with zero RPCs
+    const callsBeforeNav = env.toolCalls.length;
+    const msgsBeforeNav = env.outboundMessages.length;
     env.elements.get("btnFlowOpenCodeProof").dispatchEvent({ type: "click" });
     assert.equal(env.elements.get("zoomNotchExactCode").getAttribute("aria-checked"), "true");
     assert.equal(inspectorView.getAttribute("data-selected-file"), "src/retryQueue.mjs");
@@ -2582,9 +2996,9 @@ describe("Story 14.3 — Visuals-first flow-canvas & 30-Second Mute Test proxy",
     assert.equal(tray.style.display, "none");
     assert.equal(env.getActiveElement(), env.elements.get("flowEdge_e1"));
 
-    // Zero outbound RPCs across all canvas interactions
-    assert.equal(env.toolCalls.length, callsBefore);
-    assert.equal(env.outboundMessages.length, msgsBefore);
+    // Zero outbound RPCs across zoom-dial and clear interactions
+    assert.equal(env.toolCalls.length, callsBeforeNav);
+    assert.equal(env.outboundMessages.length, msgsBeforeNav);
 
     // Live -> stale -> degraded push updates frame synchronously
     const staleFixture = makeRichFlowFixture();
@@ -2747,10 +3161,10 @@ describe("Story 14.4 — code-proof-pane & file-line-link proof jumps (Branch (b
     await env.flush();
 
     env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
-    const callsBefore = env.toolCalls.length;
-    const msgsBefore = env.outboundMessages.length;
 
-    // 1. Plain Why bullet proof chip via click
+    // 1. Plain Why bullet proof chip via click (zero RPCs)
+    const callsBeforeBullet = env.toolCalls.length;
+    const msgsBeforeBullet = env.outboundMessages.length;
     const bulletProof0 = env.elements.get("inspectorBulletProof0");
     assert.equal(bulletProof0.style.display, "inline-flex");
     assert.equal(bulletProof0.getAttribute("data-proof-ref"), "src/backoff.mjs:1");
@@ -2760,28 +3174,38 @@ describe("Story 14.4 — code-proof-pane & file-line-link proof jumps (Branch (b
     assert.equal(env.elements.get("toastText").textContent, "Copied src/backoff.mjs:1");
     assert.equal(env.elements.get("toastBanner").classList.contains("toast-ok"), true);
     assert.equal(env.getActiveElement(), bulletProof0);
+    assert.equal(env.toolCalls.length, callsBeforeBullet, "bullet proof chip must emit zero MCP tool calls");
+    assert.equal(env.outboundMessages.length, msgsBeforeBullet, "bullet proof chip must emit zero postMessage RPCs");
 
-    // 2. Concrete Flow node -> tray proof chip via Enter
+    // 2. Concrete Flow node -> tray proof chip via Enter (zero RPCs for the chip)
     env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
     env.elements.get("flowNode_n2").dispatchEvent({ type: "click" });
     const flowAnchorBtn = env.elements.get("flowSelectionAnchor");
     assert.equal(flowAnchorBtn.style.display, "inline-flex");
     assert.equal(flowAnchorBtn.getAttribute("data-proof-ref"), "src/retryQueue.mjs:3");
+    const callsBeforeNodeChip = env.toolCalls.length;
+    const msgsBeforeNodeChip = env.outboundMessages.length;
     flowAnchorBtn.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(env.copiedTexts.at(-1), "src/retryQueue.mjs:3");
     assert.equal(env.elements.get("toastText").textContent, "Copied src/retryQueue.mjs:3");
     assert.equal(env.getActiveElement(), flowAnchorBtn);
+    assert.equal(env.toolCalls.length, callsBeforeNodeChip, "node tray proof chip must emit zero MCP tool calls");
+    assert.equal(env.outboundMessages.length, msgsBeforeNodeChip, "node tray proof chip must emit zero postMessage RPCs");
 
-    // 3. Concrete Flow edge -> tray proof chip via Space
+    // 3. Concrete Flow edge -> tray proof chip via Space (zero RPCs for the chip)
     env.elements.get("flowEdge_e1").dispatchEvent({ type: "click" });
     assert.equal(flowAnchorBtn.getAttribute("data-proof-ref"), "src/retryQueue.mjs:1");
+    const callsBeforeEdgeChip = env.toolCalls.length;
+    const msgsBeforeEdgeChip = env.outboundMessages.length;
     flowAnchorBtn.dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(env.copiedTexts.at(-1), "src/retryQueue.mjs:1");
     assert.equal(env.elements.get("toastText").textContent, "Copied src/retryQueue.mjs:1");
+    assert.equal(env.toolCalls.length, callsBeforeEdgeChip, "edge tray proof chip must emit zero MCP tool calls");
+    assert.equal(env.outboundMessages.length, msgsBeforeEdgeChip, "edge tray proof chip must emit zero postMessage RPCs");
 
-    // 4. Exact Code pane file & hunk proof chips
+    // 4. Exact Code pane file & hunk proof chips (zero RPCs)
     env.elements.get("btnFlowOpenCodeProof").dispatchEvent({ type: "click" });
     const pane = env.elements.get("codeProofPane");
     assert.equal(pane.style.display, "flex");
@@ -2790,14 +3214,16 @@ describe("Story 14.4 — code-proof-pane & file-line-link proof jumps (Branch (b
     const firstHunkChip = renderedChips.find((c) => c.classList.contains("code-proof-hunk-link"));
     assert.ok(firstHunkChip, "hunk header proof chip present");
     const expectedRef = firstHunkChip.getAttribute("data-proof-ref");
+    const callsBeforeHunkChip = env.toolCalls.length;
+    const msgsBeforeHunkChip = env.outboundMessages.length;
     firstHunkChip.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(env.copiedTexts.at(-1), expectedRef);
     assert.equal(env.elements.get("toastText").textContent, `Copied ${expectedRef}`);
     assert.equal(env.getActiveElement(), firstHunkChip);
 
-    assert.equal(env.toolCalls.length, callsBefore, "chip activations must emit zero MCP tool calls");
-    assert.equal(env.outboundMessages.length, msgsBefore, "chip activations must emit zero postMessage RPCs");
+    assert.equal(env.toolCalls.length, callsBeforeHunkChip, "chip activations must emit zero MCP tool calls");
+    assert.equal(env.outboundMessages.length, msgsBeforeHunkChip, "chip activations must emit zero postMessage RPCs");
   });
 
   it("shows graceful warn toast fallback when navigator.clipboard is unavailable or rejects", async () => {
@@ -2820,5 +3246,1679 @@ describe("Story 14.4 — code-proof-pane & file-line-link proof jumps (Branch (b
     }
   });
 });
+
+describe("Story 15.3 — study-guide-grid, concept-card keyboard parity & Already-know mute", () => {
+  function makeStudyGuideFixture() {
+    return {
+      schemaVersion: 1,
+      isEmpty: false,
+      emptyMessage: null,
+      cards: [
+        {
+          id: "concept-atomic-file-rename",
+          slug: "atomic-file-rename",
+          title: "Atomic File Rename",
+          category: "Reliability",
+          summary: "Write changes to a sibling temporary file, then rename it over the live target.",
+          inThisRepo: "Protects saved state in scripts/debrief-engine.mjs.",
+          anchors: [
+            { filePath: "scripts/debrief-engine.mjs", line: 317, ref: "scripts/debrief-engine.mjs:317" },
+            { filePath: "scripts/debrief-engine.mjs", line: 331, ref: "scripts/debrief-engine.mjs:331" }
+          ]
+        },
+        {
+          id: "concept-retry-backoff",
+          slug: "retry-backoff",
+          title: "Retry With Backoff",
+          category: "Resilience",
+          summary: "Pause briefly between retries so transient Windows file locks clear.",
+          inThisRepo: "Retries transient rename errors across scripts/debrief-engine.mjs.",
+          anchors: [
+            { filePath: "scripts/debrief-engine.mjs", line: 335, ref: "scripts/debrief-engine.mjs:335" }
+          ]
+        }
+      ]
+    };
+  }
+
+  it("declares static #studyGuideView, #studyGuideGrid, exact empty-state copy, reduced-motion coverage, and zero quiz/score/curation controls", () => {
+    assert.match(PANEL_HTML, /<section[^>]*id="studyGuideView"[^>]*aria-labelledby="studyGuideHeading"/);
+    assert.match(PANEL_HTML, /id="studyGuideGrid"[^>]*role="region"[^>]*aria-label="Project study guide cards"/);
+    assert.match(
+      PANEL_HTML,
+      /id="studyGuideEmptyNote"[^>]*>No multi-file patterns detected yet — cards appear automatically as your codebase grows\.</
+    );
+    assert.match(PANEL_HTML, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.study-guide-grid[^}]*\.concept-card[^}]*\.concept-muted-pill/s);
+    assert.equal(/quiz|skill[- ]score|mastery/i.test(PANEL_HTML), false, "zero quizzes or skill scores allowed");
+  });
+
+  it("renders focusable concept cards, static span category pills, and embedded file-line-link chips with zero RPCs on open or copy", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: { studyGuide: makeStudyGuideFixture(), mutedStudyConcepts: [] }
+    });
+    await env.flush();
+
+    const callsBeforeOpen = env.toolCalls.length;
+    const msgsBeforeOpen = env.outboundMessages.length;
+
+    env.elements.get("actionLearnConcepts").dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("studyGuideView").style.display, "flex");
+    const grid = env.elements.get("studyGuideGrid");
+    assert.equal(grid.style.display, "grid");
+    assert.equal(env.elements.get("studyGuideEmptyNote").style.display, "none");
+    assert.equal(env.toolCalls.length, callsBeforeOpen, "opening study guide must emit zero RPCs");
+    assert.equal(env.outboundMessages.length, msgsBeforeOpen, "opening study guide must emit zero postMessage calls");
+
+    const cards = grid.querySelectorAll(".concept-card");
+    assert.equal(cards.length, 2);
+    for (const card of cards) {
+      assert.equal(card.tagName.toLowerCase(), "article");
+      assert.equal(card.getAttribute("tabindex"), "0");
+      assert.ok(card.getAttribute("aria-labelledby"));
+    }
+
+    // Concept category pills are static semantic <span>s (no role="button")
+    const pills = grid.querySelectorAll(".concept-card-pill");
+    assert.equal(pills.length, 2);
+    for (const pill of pills) {
+      assert.equal(pill.tagName.toLowerCase(), "span");
+      assert.equal(pill.getAttribute("role"), null);
+    }
+
+    // Card keyboard parity: Enter & Space toggle is-active when card itself is focused
+    const firstCard = env.elements.get("conceptCard-concept-atomic-file-rename");
+    firstCard.dispatchEvent({ type: "keydown", key: "Enter", target: firstCard, preventDefault() {} });
+    assert.equal(firstCard.classList.contains("is-active"), true);
+    firstCard.dispatchEvent({ type: "keydown", key: " ", target: firstCard, preventDefault() {} });
+    assert.equal(firstCard.classList.contains("is-active"), false);
+
+    // Embedded file-line-link chips copy <file>:<line> with toast and zero RPCs, without toggling card selection
+    const chips = grid.querySelectorAll(".concept-card-anchor");
+    assert.equal(chips.length, 3);
+    let stopped = false;
+    chips[0].dispatchEvent({
+      type: "keydown",
+      key: "Enter",
+      preventDefault() {},
+      stopPropagation() {
+        stopped = true;
+      }
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(stopped, true);
+    assert.equal(env.copiedTexts.at(-1), "scripts/debrief-engine.mjs:317");
+    assert.equal(env.elements.get("toastText").textContent, "Copied scripts/debrief-engine.mjs:317");
+    assert.equal(firstCard.classList.contains("is-active"), false);
+    assert.equal(env.toolCalls.length, callsBeforeOpen);
+  });
+
+  it("collapses card to muted single-line reference pill on Already know this (keyboard & click), transfers/restores focus, and reverses anytime", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: { studyGuide: makeStudyGuideFixture(), mutedStudyConcepts: [] }
+    });
+    await env.flush();
+
+    env.elements.get("actionLearnConcepts").dispatchEvent({ type: "click" });
+    const grid = env.elements.get("studyGuideGrid");
+    const muteBtns = grid.querySelectorAll(".concept-mute-btn");
+    assert.equal(muteBtns.length, 2);
+    assert.equal(muteBtns[0].tagName.toLowerCase(), "button");
+    assert.equal(muteBtns[0].getAttribute("aria-pressed"), "false");
+    assert.equal(muteBtns[0].getAttribute("aria-label"), "Already know this: Atomic File Rename");
+
+    // Mute via Space key
+    muteBtns[0].dispatchEvent({ type: "keydown", key: " ", preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const mutedPill = env.elements.get("conceptMutedPill-concept-atomic-file-rename");
+    assert.ok(mutedPill, "muted single-line pill must render");
+    assert.equal(mutedPill.tagName.toLowerCase(), "button");
+    assert.equal(mutedPill.getAttribute("aria-expanded"), "false");
+    assert.equal(mutedPill.getAttribute("aria-label"), "Show Atomic File Rename concept card again");
+    assert.equal(env.getActiveElement(), mutedPill, "focus must move to muted pill");
+
+    const muteCalls = env.toolCalls.filter((c) => c.name === "vibe_debrief_set_persona");
+    assert.equal(muteCalls.length, 1);
+    assert.deepEqual(
+      { ...muteCalls[0].arguments },
+      { muteConceptId: "concept-atomic-file-rename", muted: true }
+    );
+
+    // Reverse mute via Enter key -> restores full card and moves focus back to card
+    mutedPill.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {}, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const restoredCard = env.elements.get("conceptCard-concept-atomic-file-rename");
+    assert.equal(restoredCard.getAttribute("data-muted"), "false");
+    assert.equal(env.getActiveElement(), restoredCard, "focus must restore to unmuted card");
+
+    const unmuteCalls = env.toolCalls.filter((c) => c.name === "vibe_debrief_set_persona");
+    assert.equal(unmuteCalls.length, 2);
+    assert.deepEqual(
+      { ...unmuteCalls[1].arguments },
+      { muteConceptId: "concept-atomic-file-rename", muted: false }
+    );
+  });
+
+  it("rolls back optimistic mute and shows risk toast when vibe_debrief_set_persona RPC fails", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: { studyGuide: makeStudyGuideFixture(), mutedStudyConcepts: [] },
+      failToolCalls: true
+    });
+    await env.flush();
+
+    env.elements.get("actionLearnConcepts").dispatchEvent({ type: "click" });
+    const muteBtn = env.elements.get("studyGuideGrid").querySelectorAll(".concept-mute-btn")[0];
+    muteBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const cardAfterRollback = env.elements.get("conceptCard-concept-atomic-file-rename");
+    assert.equal(cardAfterRollback.getAttribute("data-muted"), "false");
+    assert.equal(env.elements.get("toastBanner").classList.contains("toast-risk"), true);
+    assert.match(env.elements.get("toastText").textContent, /Could not save study guide preference/);
+  });
+
+  it("renders exact Story 15.1 empty-state copy with hidden grid on empty/missing studyGuide and escapes hostile XSS strings", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        studyGuide: {
+          schemaVersion: 1,
+          isEmpty: true,
+          emptyMessage: "No multi-file patterns detected yet — cards appear automatically as your codebase grows.",
+          cards: []
+        }
+      }
+    });
+    await env.flush();
+
+    env.elements.get("actionLearnConcepts").dispatchEvent({ type: "click" });
+    assert.equal(env.elements.get("studyGuideGrid").style.display, "none");
+    assert.equal(env.elements.get("studyGuideGrid").innerHTML, "");
+    assert.equal(env.elements.get("studyGuideEmptyNote").style.display, "block");
+    assert.equal(
+      env.elements.get("studyGuideEmptyNote").textContent,
+      "No multi-file patterns detected yet — cards appear automatically as your codebase grows."
+    );
+
+    // Hostile XSS strings escaped cleanly
+    env.pushState({
+      studyGuide: {
+        schemaVersion: 1,
+        isEmpty: false,
+        cards: [
+          {
+            id: 'concept-"xss"',
+            slug: "xss",
+            title: '<img src=x onerror="alert(1)">',
+            category: '<b>Tech</b>',
+            summary: '<script>evil()</script>',
+            inThisRepo: 'In "quotes" & <tags>',
+            anchors: [{ filePath: 'src/<bad>.mjs', line: 9, ref: 'src/<bad>.mjs:9' }]
+          }
+        ]
+      }
+    });
+    const gridHtml = env.elements.get("studyGuideGrid").innerHTML;
+    assert.equal(/<img|<script|<b>/i.test(gridHtml), false, "XSS tags must be escaped");
+    assert.match(gridHtml, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
+  });
+});
+
+describe("Story 15.4 — curator-drawer: tap-anywhere Museum Audio Guide", () => {
+  function makeStudyGuideWithSymbols() {
+    return {
+      schemaVersion: 1,
+      isEmpty: false,
+      emptyMessage: null,
+      cards: [
+        {
+          id: "concept-retry-backoff",
+          slug: "retry-backoff",
+          title: "Retry With Backoff",
+          category: "Resilience",
+          summary: "Pause briefly between retries so transient locks clear.",
+          inThisRepo: "Implemented in src/backoff.mjs.",
+          anchors: [
+            {
+              filePath: "src/backoff.mjs",
+              line: 1,
+              ref: "src/backoff.mjs:1",
+              symbol: "computeDelay"
+            }
+          ]
+        }
+      ]
+    };
+  }
+
+  function assertArtifactTriggerEnumeration(html, scriptText) {
+    const ctx = vm.createContext({});
+    const regMatch = scriptText.match(/const CURATOR_ARTIFACT_TRIGGERS\s*=\s*Object\.freeze\(\{[\s\S]*?\}\);/);
+    assert.ok(regMatch, "CURATOR_ARTIFACT_TRIGGERS registry must exist");
+    vm.runInContext(`${regMatch[0]}\nthis.CURATOR_ARTIFACT_TRIGGERS = CURATOR_ARTIFACT_TRIGGERS;`, ctx);
+    const registry = ctx.CURATOR_ARTIFACT_TRIGGERS;
+
+    const requiredClasses = ["file-chip", "symbol-chip", "flow-node", "flow-edge", "recent-change-row"];
+    assert.deepEqual(Object.keys(registry).sort(), [...requiredClasses].sort());
+
+    const liveSampleCtx = vm.createContext({});
+    vm.runInContext(
+      [
+        "const FLOW_CANVAS_SIDEBAR_WIDTH = 460;",
+        "const FLOW_CANVAS_MAX_SIDEBAR_NODES = 6;",
+        "const CODE_PROOF_MAX_FILES = 24;",
+        "const CODE_PROOF_MAX_HUNKS_PER_FILE = 6;",
+        "const CODE_PROOF_MAX_LINES_PER_HUNK = 24;",
+        "const STUDY_GUIDE_MUTED_LIMIT = 50;",
+        "const STUDY_GUIDE_MAX_ANCHORS_PER_CARD = 3;",
+        extractFunctionSource(scriptText, "escapeHtml"),
+        extractFunctionSource(scriptText, "sanitizeFlowDomId"),
+        extractFunctionSource(scriptText, "truncateFlowText"),
+        extractFunctionSource(scriptText, "resolveFlowFreshnessState"),
+        extractFunctionSource(scriptText, "computeFlowCanvasLayout"),
+        extractFunctionSource(scriptText, "computeFlowHighlight"),
+        extractFunctionSource(scriptText, "buildFlowCanvasSvg"),
+        extractFunctionSource(scriptText, "formatFileLineRef"),
+        extractFunctionSource(scriptText, "buildFileLineLinkHtml"),
+        extractFunctionSource(scriptText, "orderExactCodeFiles"),
+        extractFunctionSource(scriptText, "buildCodeProofPaneHtml"),
+        extractFunctionSource(scriptText, "normalizeMutedConceptList"),
+        extractFunctionSource(scriptText, "sanitizeConceptDomId"),
+        extractFunctionSource(scriptText, "buildConceptCardHtml"),
+        extractFunctionSource(scriptText, "buildStudyGuideGridHtml")
+      ].join("\n"),
+      liveSampleCtx
+    );
+
+    const renderedCorpus = [
+      html,
+      liveSampleCtx.buildFlowCanvasSvg({
+        nodes: [{ id: "n1", index: 1, label: "backoff.mjs", filePath: "src/backoff.mjs", symbol: "computeDelay" }],
+        edges: [{ id: "e1", stepNumber: 1, from: "n1", to: "n2", verb: "imports" }].concat([]),
+      }),
+      liveSampleCtx.buildFlowCanvasSvg({
+        nodes: [
+          { id: "n1", index: 1, label: "backoff.mjs", filePath: "src/backoff.mjs", symbol: "computeDelay" },
+          { id: "n2", index: 2, label: "queue.mjs", filePath: "src/retryQueue.mjs" }
+        ],
+        edges: [{ id: "e1", stepNumber: 1, from: "n2", to: "n1", verb: "imports" }]
+      }),
+      liveSampleCtx.buildCodeProofPaneHtml({
+        files: [
+          {
+            filePath: "src/backoff.mjs",
+            existsOnDisk: true,
+            anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" },
+            hunks: [
+              {
+                newStart: 1,
+                firstChangedLine: 1,
+                context: "export function computeDelay(attempt)",
+                anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" },
+                lines: []
+              }
+            ]
+          }
+        ]
+      }),
+      liveSampleCtx.buildStudyGuideGridHtml(makeStudyGuideWithSymbols(), [])
+    ].join("\n");
+
+    for (const artifactClass of requiredClasses) {
+      const triggerAttr = `data-curator-trigger="${artifactClass}"`;
+      assert.ok(
+        renderedCorpus.includes(triggerAttr),
+        `Missing live trigger markup ${triggerAttr} for artifact class ${artifactClass}`
+      );
+      const spec = registry[artifactClass];
+      assert.ok(
+        renderedCorpus.includes(spec.className),
+        `Missing CSS/DOM trigger class ${spec.className} for artifact class ${artifactClass}`
+      );
+    }
+
+    assert.match(extractFunctionSource(scriptText, "handleFlowNodeActivate"), /openCuratorDrawerHook/);
+    assert.match(extractFunctionSource(scriptText, "handleFlowEdgeActivate"), /openCuratorDrawerHook/);
+    assert.match(extractFunctionSource(scriptText, "renderCodeProofPane"), /openCuratorDrawer/);
+    assert.match(extractFunctionSource(scriptText, "renderStudyGuide"), /openCuratorDrawer/);
+    assert.match(extractFunctionSource(scriptText, "renderResumeRecapSlot"), /openCuratorDrawer/);
+    assert.match(scriptText, /flowSelectionSymbol[\s\S]*openCuratorDrawer/);
+    assert.match(scriptText, /inspectorBulletGuide[\s\S]*openCuratorDrawer/);
+  }
+
+  it("static enumeration contract fails if ANY of the 5 artifact classes loses its trigger or wiring", () => {
+    const scriptText = extractInlineScript(PANEL_HTML);
+    assertArtifactTriggerEnumeration(PANEL_HTML, scriptText);
+
+    // Negative check: stripping any single artifact class trigger causes enumeration to fail
+    for (const cls of ["file-chip", "symbol-chip", "flow-node", "flow-edge", "recent-change-row"]) {
+      const strippedScript = scriptText.replaceAll(`data-curator-trigger="${cls}"`, "data-removed-trigger");
+      const strippedHtml = PANEL_HTML.replaceAll(`data-curator-trigger="${cls}"`, "data-removed-trigger");
+      assert.throws(
+        () => assertArtifactTriggerEnumeration(strippedHtml, strippedScript),
+        new RegExp(cls),
+        `Enumeration check must fail when ${cls} trigger is removed`
+      );
+    }
+  });
+
+  it("static speechSynthesis gating allows .speak() ONLY inside handleCuratorListenUserGesture bound to #btnCuratorListen", () => {
+    const scriptText = extractInlineScript(PANEL_HTML);
+    const speakMatches = [...scriptText.matchAll(/\.speak\s*\(/g)];
+    assert.equal(speakMatches.length, 1, "window.speechSynthesis.speak() may appear at most once in assets/panel.html");
+
+    const listenHandlerSrc = extractFunctionSource(scriptText, "handleCuratorListenUserGesture");
+    assert.equal(/\.speak\s*\(/.test(listenHandlerSrc), true, ".speak() must live inside handleCuratorListenUserGesture");
+
+    // Verify handleCuratorListenUserGesture is only called from #btnCuratorListen click/keydown listeners
+    const refMatches = [...scriptText.matchAll(/\bhandleCuratorListenUserGesture\b/g)];
+    // 1 definition + 2 listener calls (click + keydown)
+    assert.equal(refMatches.length, 3, "handleCuratorListenUserGesture must only be wired to click + keydown on #btnCuratorListen");
+    assert.match(
+      scriptText,
+      /const curatorListenBtn = document\.getElementById\("btnCuratorListen"\)[\s\S]{0,450}handleCuratorListenUserGesture[\s\S]{0,250}handleCuratorListenUserGesture/
+    );
+
+    // Never invoked in openCuratorDrawer, renderCuratorDrawer, renderPanelState, or initMcpApp
+    for (const fnName of ["openCuratorDrawer", "renderCuratorDrawer", "renderPanelState", "initMcpApp"]) {
+      const fnSrc = extractFunctionSource(scriptText, fnName);
+      assert.equal(/speechSynthesis\.speak|\.speak\s*\(|handleCuratorListenUserGesture/.test(fnSrc), false, `${fnName} must never auto-play speech`);
+    }
+  });
+
+  it("static and pure unit checks enforce #curatorDrawer ARIA, reduced-motion, Escape layering, focus restore, and Epic 16 handoff contract", () => {
+    const styleText = extractStyleContent(PANEL_HTML);
+    const scriptText = extractInlineScript(PANEL_HTML);
+
+    assert.match(
+      PANEL_HTML,
+      /<aside[^>]*class="[^"]*curator-drawer[^"]*"[^>]*id="curatorDrawer"[^>]*role="region"[^>]*aria-labelledby="curatorDrawerTitle"[^>]*data-drawer-open="false"[^>]*hidden/s
+    );
+    const stageStart = PANEL_HTML.indexOf('id="calmFocalStage"');
+    const stageEnd = PANEL_HTML.indexOf("</main>", stageStart);
+    const stageHtml = PANEL_HTML.slice(stageStart, stageEnd);
+    assert.ok(stageHtml.includes('id="curatorDrawer"'), "#curatorDrawer must live inside #calmFocalStage");
+    assert.match(PANEL_HTML, /<button[^>]*id="btnCuratorListen"[^>]*aria-pressed="false"/);
+    assert.match(PANEL_HTML, /<button[^>]*id="btnCuratorClose"/);
+    assert.match(PANEL_HTML, /<button[^>]*id="btnCuratorAskAbout"[^>]*>Ask about this →<\/button>/);
+    assert.match(
+      styleText,
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.curator-drawer[^}]*\.curator-listen-btn[^}]*\.curator-ask-btn/s
+    );
+
+    const closeFn = extractFunctionSource(scriptText, "closeCuratorDrawer");
+    assert.match(closeFn, /document\.getElementById\(triggerId\)/);
+    assert.match(closeFn, /target\.focus\(\)/);
+    assert.match(
+      scriptText,
+      /window\.addEventListener\("keydown"[\s\S]*if\s*\(uiState\.settingsPopoverOpen\)[\s\S]*else\s+if\s*\(uiState\.curatorDrawer\s*&&\s*uiState\.curatorDrawer\.open\)\s*\{[\s\S]*closeCuratorDrawer\(\{\s*restoreFocus:\s*true\s*\}\)[\s\S]*else\s+if\s*\(uiState\.activeFocalView\s*!==\s*"overview"\)/
+    );
+
+    // Pure unit checks for buildExplainHandoffPayload & buildCuratorSpokenText
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        "const EXPLAIN_HANDOFF_SCHEMA_VERSION = 1;",
+        extractFunctionSource(scriptText, "formatFileLineRef"),
+        extractFunctionSource(scriptText, "normalizeCuratorTriggerTarget"),
+        extractFunctionSource(scriptText, "buildCuratorSpokenText"),
+        extractFunctionSource(scriptText, "buildExplainHandoffPayload")
+      ].join("\n"),
+      ctx
+    );
+
+    const expectedKeys = [
+      "schemaVersion",
+      "source",
+      "scopeKind",
+      "filePath",
+      "symbol",
+      "anchorRef",
+      "cardId",
+      "commitHash",
+      "title"
+    ].sort();
+
+    for (const kind of ["file", "symbol", "node", "edge", "recent-change"]) {
+      const handoff = ctx.buildExplainHandoffPayload(
+        {
+          title: `Target ${kind}`,
+          target: {
+            kind,
+            filePath: "src/backoff.mjs",
+            symbol: kind === "symbol" ? "computeDelay" : null,
+            anchor: { filePath: "src/backoff.mjs", line: 4, ref: "src/backoff.mjs:4" },
+            commitHash: kind === "recent-change" ? "abc1234" : null
+          },
+          beats: {
+            whyItExists: { text: "Beat one." },
+            conceptTechnique: { text: "Beat two.", cardId: "concept-retry-backoff" },
+            connectsTo: { text: "Beat three." }
+          },
+          lastAssistantMessage: "MUST NOT LEAK"
+        },
+        null
+      );
+      assert.deepEqual(Object.keys(handoff).sort(), expectedKeys);
+      assert.equal(handoff.schemaVersion, 1);
+      assert.equal(handoff.source, "curator-drawer");
+      assert.equal(handoff.scopeKind, kind);
+      assert.equal(handoff.filePath, "src/backoff.mjs");
+      assert.equal(handoff.anchorRef, "src/backoff.mjs:4");
+      assert.equal(handoff.cardId, "concept-retry-backoff");
+      assert.equal("lastAssistantMessage" in handoff, false);
+    }
+
+    const spoken = ctx.buildCuratorSpokenText({
+      beats: {
+        whyItExists: { text: "First beat." },
+        conceptTechnique: { text: "Second beat." },
+        connectsTo: { text: "Third beat." }
+      }
+    });
+    assert.equal(spoken, "First beat. Second beat. Third beat.");
+  });
+
+  it("opens #curatorDrawer from ALL 5 artifact classes with opt-in speech, Concept jump, neighbor pivot, Epic 16 handoff, and Escape focus restore", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        studyGuide: makeStudyGuideWithSymbols(),
+        mutedStudyConcepts: [],
+        resumeRecap: {
+          headline: "2 updates since last session",
+          commits: [
+            { hash: "abcdef1234567", shortHash: "abcdef1", subject: "Harden retry backoff", files: ["src/backoff.mjs"] }
+          ]
+        }
+      }
+    });
+    await env.flush();
+
+    const drawer = env.elements.get("curatorDrawer");
+    const listenBtn = env.elements.get("btnCuratorListen");
+    const closeBtn = env.elements.get("btnCuratorClose");
+    const bodyEl = env.elements.get("curatorDrawerBody");
+    const askBtn = env.elements.get("btnCuratorAskAbout");
+
+    assert.equal(env.spokenUtterances.length, 0, "init must never invoke speechSynthesis.speak");
+
+    // 1. recent-change-row in #resumeRecapSlot
+    const recapRow = env.elements.get("resumeRecapRow_0");
+    assert.ok(recapRow, "resumeRecapRow_0 must render");
+    assert.equal(recapRow.getAttribute("data-curator-trigger"), "recent-change-row");
+    recapRow.dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    assert.equal(drawer.style.display, "flex");
+    assert.equal(env.getActiveElement(), closeBtn);
+    assert.equal(env.spokenUtterances.length, 0, "opening drawer must never auto-play audio");
+    assert.match(bodyEl.innerHTML, /data-beat-id="whyItExists"/);
+    assert.match(bodyEl.innerHTML, /data-beat-id="conceptTechnique"/);
+    assert.match(bodyEl.innerHTML, /data-beat-id="connectsTo"/);
+
+    // Embedded .file-line-link inside drawer copies with zero RPCs and keeps drawer open
+    const drawerAnchor = env.elements.get("curatorDrawerAnchor");
+    assert.equal(drawerAnchor.style.display, "inline-flex");
+    const callsBeforeDrawerChip = env.toolCalls.length;
+    drawerAnchor.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(env.toolCalls.length, callsBeforeDrawerChip);
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+
+    // Opt-in Listen / Stop via user gesture
+    listenBtn.dispatchEvent({ type: "click" });
+    assert.equal(env.spokenUtterances.length, 1);
+    assert.equal(listenBtn.textContent, "Stop");
+    assert.equal(listenBtn.getAttribute("aria-pressed"), "true");
+    const visibleBeatSpeech = env.spokenUtterances[0].text;
+    assert.match(visibleBeatSpeech, /Updated src\/backoff\.mjs/);
+    assert.match(visibleBeatSpeech, /Applies Retry With Backoff/);
+
+    // Speech end resets Listen button cleanly
+    env.triggerSpeechEnd();
+    assert.equal(listenBtn.textContent, "Listen");
+    assert.equal(listenBtn.getAttribute("aria-pressed"), "false");
+
+    // Speak again via Space, then Escape cancels active speech and restores focus to #resumeRecapRow_0
+    listenBtn.dispatchEvent({ type: "keydown", key: " ", preventDefault() {} });
+    assert.equal(env.spokenUtterances.length, 2);
+    const cancelsBeforeEsc = env.getSpeechCancels();
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(drawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.getSpeechCancels(), cancelsBeforeEsc + 1);
+    assert.equal(env.getActiveElement(), recapRow);
+
+    // 2. recent-change-row in #plainWhyBullets (#inspectorBulletGuide0)
+    env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    const bulletGuide = env.elements.get("inspectorBulletGuide0");
+    assert.equal(bulletGuide.style.display, "inline-flex");
+    bulletGuide.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {}, stopPropagation() {} });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    // Pivot via Beat 3 neighbor chip -> updates drawer in place while preserving outer triggerId
+    const neighborBtn = env.elements.get("curatorNeighbor_0");
+    assert.ok(neighborBtn, "Beat 3 neighbor button must render");
+    assert.equal(neighborBtn.getAttribute("data-curator-trigger"), "file-chip");
+    neighborBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-target-file"), "src/retryQueue.mjs");
+    // Escape still returns focus to outer #inspectorBulletGuide0 (never a detached internal button)
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(drawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.getActiveElement(), bulletGuide);
+    assert.equal(env.elements.get("changeInspectorView").style.display, "flex", "Escape closes drawer only");
+
+    // 3. flow-node + flow-edge + symbol-chip in #flowSelectionTray
+    env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+    env.elements.get("flowNode_n1").dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), env.elements.get("flowNode_n1"));
+
+    const traySymbol = env.elements.get("flowSelectionSymbol");
+    assert.equal(traySymbol.style.display, "inline-flex");
+    assert.equal(traySymbol.getAttribute("data-symbol"), "computeDelay");
+    traySymbol.dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    assert.equal(drawer.getAttribute("data-target-kind"), "symbol");
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), traySymbol);
+
+    // 4. file-chip & symbol-chip in #codeProofPane (Exact Code)
+    env.elements.get("zoomNotchExactCode").dispatchEvent({ type: "click" });
+    const proofFileChip = env.elements.get("codeProofFileChip_0");
+    const proofSymbolChip = env.elements.get("codeProofSymbol_0");
+    assert.ok(proofFileChip, "codeProofFileChip_0 must render for on-disk file");
+    assert.ok(proofSymbolChip, "codeProofSymbol_0 must render for symbol hunk");
+    proofFileChip.dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), proofFileChip);
+
+    proofSymbolChip.dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+
+    // Concept beat jump -> closes drawer and opens #studyGuideView focusing #conceptCard-concept-retry-backoff
+    const jumpBtn = env.elements.get("btnCuratorConceptJump");
+    assert.ok(jumpBtn, "Beat 2 concept jump must render when cardId is present");
+    jumpBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(drawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.elements.get("studyGuideView").style.display, "flex");
+    const focusedCard = env.elements.get("conceptCard-concept-retry-backoff");
+    assert.equal(focusedCard.classList.contains("is-active"), true);
+    assert.equal(env.getActiveElement(), focusedCard);
+
+    // 5. file-chip & symbol-chip inside #studyGuideGrid -> open drawer -> Ask about this -> Epic 16 handoff
+    const sgFileChip = env.elements.get("conceptFileChip_concept-retry-backoff_0");
+    const sgSymbolChip = env.elements.get("conceptSymbol_concept-retry-backoff_0");
+    assert.ok(sgFileChip && sgSymbolChip);
+    sgSymbolChip.dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+
+    const callsBeforeAsk = env.toolCalls.length;
+    const msgsBeforeAsk = env.outboundMessages.length;
+    askBtn.dispatchEvent({ type: "click" });
+    const explainDrawer = env.elements.get("explainDrawer");
+    assert.equal(drawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(explainDrawer.getAttribute("data-drawer-open"), "true");
+    assert.equal(explainDrawer.style.display, "flex");
+    assert.equal(env.elements.get("focalStubView").style.display, "none");
+    assert.equal(env.toolCalls.length, callsBeforeAsk, "Ask about this must emit zero MCP RPCs");
+    assert.equal(env.outboundMessages.length, msgsBeforeAsk, "Ask about this must emit zero ui/message frames");
+
+    const handoffAttr = explainDrawer.getAttribute("data-explain-handoff");
+    assert.ok(handoffAttr);
+    const parsedHandoff = JSON.parse(handoffAttr);
+    assert.equal(parsedHandoff.schemaVersion, 1);
+    assert.equal(parsedHandoff.source, "curator-drawer");
+    assert.equal(parsedHandoff.scopeKind, "symbol");
+    assert.equal(parsedHandoff.filePath, "src/backoff.mjs");
+    assert.equal(parsedHandoff.symbol, "computeDelay");
+    assert.equal(parsedHandoff.cardId, "concept-retry-backoff");
+  });
+
+  it("focuses muted pill on Concept beat jump when card is muted, degrades cleanly when speechSynthesis is unavailable, guards stale RPC races, and escapes XSS", async () => {
+    // 1. Muted concept card focus + unavailable speechSynthesis + RPC failure fallback
+    const envMuted = createPanelDomEnvironment({
+      speechMode: "unavailable",
+      failCuratorStory: true,
+      initialPersistedState: {
+        studyGuide: makeStudyGuideWithSymbols(),
+        mutedStudyConcepts: ["concept-retry-backoff"]
+      }
+    });
+    await envMuted.flush();
+
+    envMuted.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    envMuted.elements.get("inspectorBulletGuide0").dispatchEvent({ type: "click" });
+    await envMuted.flush();
+
+    const drawer = envMuted.elements.get("curatorDrawer");
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    assert.match(envMuted.elements.get("curatorDrawerStatus").textContent, /local guide/i);
+
+    envMuted.elements.get("btnCuratorListen").dispatchEvent({ type: "click" });
+    assert.equal(envMuted.elements.get("toastBanner").classList.contains("toast-warn"), true);
+    assert.match(envMuted.elements.get("toastText").textContent, /Audio playback is unavailable/);
+
+    const jumpBtn = envMuted.elements.get("btnCuratorConceptJump");
+    assert.ok(jumpBtn);
+    jumpBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(envMuted.getActiveElement(), envMuted.elements.get("conceptMutedPill-concept-retry-backoff"));
+
+    // 2. Stale RPC race guard + early Escape guard + XSS escaping + deleted file omission
+    let resolveFirst;
+    let resolveThird;
+    let callNum = 0;
+    const envRace = createPanelDomEnvironment({
+      curatorStoryResolver(target) {
+        callNum += 1;
+        if (callNum === 1) {
+          return new Promise((r) => {
+            resolveFirst = r;
+          });
+        }
+        if (callNum === 3) {
+          return new Promise((r) => {
+            resolveThird = r;
+          });
+        }
+        return {
+          schemaVersion: 1,
+          ok: true,
+          found: true,
+          target: { kind: "file", filePath: target.filePath, symbol: null, line: 1, anchor: { filePath: target.filePath, line: 1, ref: `${target.filePath}:1` } },
+          title: '<img onerror="xss()">',
+          beats: {
+            whyItExists: { text: 'Updated <script>alert(1)</script> "carefully".', anchors: [] },
+            conceptTechnique: { text: "Direct helper.", cardId: null, anchors: [] },
+            connectsTo: { text: "Stands alone.", neighbors: [], anchors: [] }
+          },
+          anchors: []
+        };
+      }
+    });
+    await envRace.flush();
+
+    envRace.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    envRace.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+    envRace.elements.get("flowNode_n1").dispatchEvent({ type: "click" });
+    envRace.elements.get("flowNode_n2").dispatchEvent({ type: "click" });
+    await envRace.flush();
+
+    // Now resolve stale first request -> must NOT overwrite second story
+    resolveFirst({
+      schemaVersion: 1,
+      ok: true,
+      found: true,
+      target: { kind: "node", filePath: "src/backoff.mjs", line: 1 },
+      title: "STALE_FIRST_TITLE",
+      beats: {
+        whyItExists: { text: "STALE_FIRST_BEAT", anchors: [] },
+        conceptTechnique: { text: "STALE", cardId: null, anchors: [] },
+        connectsTo: { text: "STALE", neighbors: [], anchors: [] }
+      },
+      anchors: []
+    });
+    await envRace.flush();
+
+    assert.equal(envRace.elements.get("curatorDrawerTitle").textContent, '<img onerror="xss()">');
+    const bodyHtml = envRace.elements.get("curatorDrawerBody").innerHTML;
+    assert.equal(bodyHtml.includes("STALE_FIRST_BEAT"), false, "stale RPC response must be dropped");
+    assert.equal(/<script>/i.test(bodyHtml), false, "XSS tags must be escaped in drawer body");
+    assert.match(bodyHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.equal(envRace.elements.get("btnCuratorConceptJump") === undefined || !bodyHtml.includes("btnCuratorConceptJump"), true, "null cardId omits concept jump button");
+
+    // Early Escape while 3rd request is in flight -> resolving late must NOT reopen closed drawer
+    envRace.elements.get("flowNode_n1").dispatchEvent({ type: "click" });
+    envRace.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(envRace.elements.get("curatorDrawer").getAttribute("data-drawer-open"), "false");
+    resolveThird({
+      schemaVersion: 1,
+      ok: true,
+      found: true,
+      target: { kind: "node", filePath: "src/backoff.mjs", line: 1 },
+      title: "SHOULD_NOT_REOPEN",
+      beats: {
+        whyItExists: { text: "Should stay closed.", anchors: [] },
+        conceptTechnique: { text: "None.", cardId: null, anchors: [] },
+        connectsTo: { text: "None.", neighbors: [], anchors: [] }
+      },
+      anchors: []
+    });
+    await envRace.flush();
+    assert.equal(envRace.elements.get("curatorDrawer").getAttribute("data-drawer-open"), "false");
+    assert.equal(envRace.elements.get("curatorDrawer").style.display, "none");
+
+    // Deleted file in #codeProofPane emits zero .curator-file-chip and zero .symbol-chip
+    envRace.pushState({
+      changeInspector: {
+        schemaVersion: 1,
+        mode: "working-tree",
+        badge: { kind: "working-tree", label: "Working tree · 1 deleted" },
+        notches: {
+          plainWhy: { label: "Plain Why", headline: "1 removed", bullets: [] },
+          concreteFlow: { label: "Concrete Flow", nodes: [], edges: [] },
+          exactCode: {
+            label: "Exact Code",
+            files: [{ filePath: "src/gone.mjs", existsOnDisk: false, status: "deleted", hunks: [] }]
+          }
+        }
+      }
+    });
+    envRace.elements.get("zoomNotchExactCode").dispatchEvent({ type: "click" });
+    const pane = envRace.elements.get("codeProofPane");
+    assert.equal(pane.querySelectorAll(".curator-file-chip").length, 0);
+    assert.equal(pane.querySelectorAll(".symbol-chip").length, 0);
+  });
+});
+
+describe("Story 16.2 — explain-drawer state machine, timeout/retry, no-key honesty & a11y", () => {
+  it("runs pure explain-drawer state-machine transitions (loading, answer, no-key, server/client 15s timeout, error, retry, stale seq, XSS & quote pill)", () => {
+    const scriptText = extractInlineScript(PANEL_HTML);
+    const fnNames = [
+      "escapeHtml",
+      "formatFileLineRef",
+      "buildFileLineLinkHtml",
+      "createExplainDrawerState",
+      "normalizeExplainDrawerScope",
+      "buildExplainScopeRpcPayload",
+      "mergeExplainResultScope",
+      "buildExplainLocalFacts",
+      "reduceExplainDrawerState",
+      "buildExplainScopePillHtml",
+      "buildExplainDrawerAnswersHtml"
+    ];
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        'const EXPLAIN_DRAWER_BADGE_TEXT = "Private · Never touches main chat";',
+        'const EXPLAIN_DRAWER_STARTER_CHIPS = Object.freeze(["Why is this needed?", "Walk me through line by line"]);',
+        "const EXPLAIN_DRAWER_TIMEOUT_MS = 15000;",
+        'const EXPLAIN_DRAWER_NO_KEY_NOTICE = "No AI model key is configured — showing local facts from your files.";',
+        'const EXPLAIN_DRAWER_TIMEOUT_NOTICE = "Answer timed out after 15 seconds — showing local facts from your files. Your question is kept below so you can retry.";',
+        'const EXPLAIN_DRAWER_ERROR_NOTICE = "Could not reach a model answer right now — showing local facts from your files. Your question is kept below so you can retry.";',
+        'const EXPLAIN_DRAWER_EMPTY_QUESTION_HINT = "Type a question or pick a starter prompt.";',
+        "const EXPLAIN_DRAWER_MAX_TURNS = 15;",
+        "const EXPLAIN_DRAWER_MAX_QUOTE_DISPLAY_CHARS = 180;",
+        ...fnNames.map((n) => extractFunctionSource(scriptText, n))
+      ].join("\n"),
+      ctx
+    );
+
+    const a1 = { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" };
+    const scope = ctx.normalizeExplainDrawerScope({
+      scopeKind: "symbol",
+      filePath: "src/backoff.mjs",
+      symbol: "computeDelay",
+      anchorRef: "src/backoff.mjs:1"
+    });
+    const localFacts = ctx.buildExplainLocalFacts(scope, {
+      changeInspector: {
+        mode: "working-tree",
+        notches: {
+          plainWhy: {
+            bullets: [{ text: "Caps retry delay exponentially.", anchor: a1, relatedFiles: ["src/backoff.mjs"] }]
+          }
+        }
+      }
+    });
+    assert.match(localFacts.summary, /Caps retry delay/);
+    assert.equal(localFacts.anchors[0].ref, "src/backoff.mjs:1");
+
+    // 1. open -> empty submit rejected -> submit -> answer
+    let st = ctx.createExplainDrawerState();
+    assert.equal(st.open, false);
+    assert.equal(st.phase, "idle");
+
+    st = ctx.reduceExplainDrawerState(st, { type: "open", scope, localFacts, triggerId: "actionExplainThis" });
+    assert.equal(st.open, true);
+    assert.equal(st.phase, "idle");
+
+    st = ctx.reduceExplainDrawerState(st, { type: "submit", question: "   " });
+    assert.equal(st.phase, "idle");
+    assert.match(st.hintMessage, /Type a question/);
+
+    st = ctx.reduceExplainDrawerState(st, { type: "input", value: "Why is this needed?" });
+    assert.equal(st.draftQuestion, "Why is this needed?");
+    assert.equal(st.hintMessage, "");
+
+    const seq1 = st.pendingRequestSeq + 1;
+    st = ctx.reduceExplainDrawerState(st, { type: "submit", question: "Why is this needed?", requestSeq: seq1 });
+    assert.equal(st.phase, "loading");
+    assert.equal(st.activeQuestion, "Why is this needed?");
+    assert.equal(st.preservedQuestion, "Why is this needed?");
+    assert.equal(st.pendingRequestSeq, seq1);
+
+    st = ctx.reduceExplainDrawerState(st, {
+      type: "resolve-success",
+      requestSeq: seq1,
+      explainResult: {
+        ok: true,
+        aiKeyConfigured: true,
+        aiUsed: true,
+        aiFallback: false,
+        timedOut: false,
+        retryable: false,
+        question: "Why is this needed?",
+        answer: { text: "Caps retry growth cleanly.", factsSummary: "Defined at src/backoff.mjs:1.", anchors: [a1] },
+        anchors: [a1]
+      }
+    });
+    assert.equal(st.phase, "answer");
+    assert.equal(st.turns.length, 1);
+    assert.equal(st.draftQuestion, "");
+    assert.equal(st.preservedQuestion, "");
+    assert.equal(st.retryable, false);
+    assert.equal(st.statusNotice, "");
+    assert.equal(st.turns[0].anchors[0].ref, "src/backoff.mjs:1");
+
+    // 2. loading -> server 15,000ms timeout -> question preserved -> retry -> answer
+    const seq2 = st.pendingRequestSeq + 1;
+    st = ctx.reduceExplainDrawerState(st, { type: "submit", question: "Why cap retries?", requestSeq: seq2 });
+    assert.equal(st.phase, "loading");
+
+    st = ctx.reduceExplainDrawerState(st, {
+      type: "resolve-success",
+      requestSeq: seq2,
+      explainResult: {
+        ok: true,
+        aiKeyConfigured: true,
+        aiUsed: false,
+        aiFallback: true,
+        aiFallbackReason: "timeout",
+        timedOut: true,
+        retryable: true,
+        question: "Why cap retries?",
+        statusNotice: "Answer timed out after 15 seconds — showing local facts from your files. Your question is kept below so you can retry.",
+        answer: { text: "Local facts from src/backoff.mjs.", factsSummary: "Caps retry delay exponentially.", anchors: [a1] },
+        anchors: [a1]
+      }
+    });
+    assert.equal(st.phase, "timeout");
+    assert.equal(st.timedOut, true);
+    assert.equal(st.retryable, true);
+    assert.equal(st.draftQuestion, "Why cap retries?");
+    assert.equal(st.preservedQuestion, "Why cap retries?");
+    assert.equal(st.turns.at(-1).anchors[0].ref, "src/backoff.mjs:1");
+
+    const seq3 = st.pendingRequestSeq + 1;
+    st = ctx.reduceExplainDrawerState(st, { type: "retry", requestSeq: seq3 });
+    assert.equal(st.phase, "loading");
+    assert.equal(st.activeQuestion, "Why cap retries?");
+
+    st = ctx.reduceExplainDrawerState(st, {
+      type: "resolve-success",
+      requestSeq: seq3,
+      explainResult: {
+        ok: true,
+        aiKeyConfigured: true,
+        aiUsed: true,
+        aiFallback: false,
+        timedOut: false,
+        retryable: false,
+        question: "Why cap retries?",
+        answer: { text: "Prevents unbounded delay growth.", factsSummary: "Defined at src/backoff.mjs:1.", anchors: [a1] },
+        anchors: [a1]
+      }
+    });
+    assert.equal(st.phase, "answer");
+    assert.equal(st.retryable, false);
+    assert.equal(st.draftQuestion, "");
+    assert.equal(st.preservedQuestion, "");
+    assert.equal(st.turns.length, 2);
+
+    // 3. client timeout & offline error preserve question verbatim + deterministic localFacts + anchors
+    const seq4 = st.pendingRequestSeq + 1;
+    st = ctx.reduceExplainDrawerState(st, { type: "submit", question: "Walk me through line by line", requestSeq: seq4 });
+    st = ctx.reduceExplainDrawerState(st, { type: "resolve-timeout", requestSeq: seq4 });
+    assert.equal(st.phase, "timeout");
+    assert.equal(st.retryable, true);
+    assert.equal(st.draftQuestion, "Walk me through line by line");
+    assert.equal(st.preservedQuestion, "Walk me through line by line");
+    assert.match(st.turns.at(-1).text, /Caps retry delay/);
+    assert.equal(st.turns.at(-1).anchors[0].ref, "src/backoff.mjs:1");
+
+    const seq5 = st.pendingRequestSeq + 1;
+    st = ctx.reduceExplainDrawerState(st, { type: "retry", requestSeq: seq5 });
+    st = ctx.reduceExplainDrawerState(st, { type: "resolve-error", requestSeq: seq5 });
+    assert.equal(st.phase, "error");
+    assert.equal(st.retryable, true);
+    assert.equal(st.draftQuestion, "Walk me through line by line");
+    assert.equal(st.preservedQuestion, "Walk me through line by line");
+
+    // 4. no-key honesty (OQ-5 zero-AI state, retryable === false)
+    const seq6 = st.pendingRequestSeq + 1;
+    st = ctx.reduceExplainDrawerState(st, { type: "submit", question: "Why is this needed?", requestSeq: seq6 });
+    st = ctx.reduceExplainDrawerState(st, {
+      type: "resolve-success",
+      requestSeq: seq6,
+      explainResult: {
+        ok: true,
+        aiKeyConfigured: false,
+        aiUsed: false,
+        aiFallback: false,
+        timedOut: false,
+        retryable: false,
+        question: "Why is this needed?",
+        statusNotice: "No AI model key is configured — showing local facts from your files.",
+        answer: { text: "Deterministic summary from files.", factsSummary: "Defined at src/backoff.mjs:1.", anchors: [a1] },
+        anchors: [a1]
+      }
+    });
+    assert.equal(st.phase, "no-key");
+    assert.equal(st.aiKeyConfigured, false);
+    assert.equal(st.retryable, false);
+    assert.equal(st.statusNotice, "No AI model key is configured — showing local facts from your files.");
+    assert.equal(st.draftQuestion, "");
+    assert.equal(st.turns.at(-1).anchors[0].ref, "src/backoff.mjs:1");
+
+    // 5. stale requestSeq after close is ignored without reopening
+    const seq7 = st.pendingRequestSeq + 1;
+    st = ctx.reduceExplainDrawerState(st, { type: "submit", question: "Late?", requestSeq: seq7 });
+    const turnsBeforeClose = st.turns.length;
+    st = ctx.reduceExplainDrawerState(st, { type: "close" });
+    assert.equal(st.open, false);
+    assert.equal(st.phase, "idle");
+
+    const afterStaleSuccess = ctx.reduceExplainDrawerState(st, {
+      type: "resolve-success",
+      requestSeq: seq7,
+      explainResult: { ok: true, question: "Late?", answer: { text: "Should ignore", anchors: [] }, anchors: [] }
+    });
+    assert.equal(afterStaleSuccess.open, false);
+    assert.equal(afterStaleSuccess.turns.length, turnsBeforeClose);
+    const afterStaleTimeout = ctx.reduceExplainDrawerState(st, { type: "resolve-timeout", requestSeq: seq7 });
+    assert.equal(afterStaleTimeout.open, false);
+
+    // 6. ai-reply quote truncation (>180 chars) & XSS escaping
+    const longQuote = "Use timingSafeEqual in src/auth.mjs:29 " + "x".repeat(220);
+    const replyScope = ctx.normalizeExplainDrawerScope({
+      scopeKind: "ai-reply",
+      title: '<img src=x onerror=alert(1)>',
+      quote: longQuote,
+      anchorRef: "src/auth.mjs:29",
+      filePath: "src/auth.mjs"
+    });
+    const scopeHtml = ctx.buildExplainScopePillHtml(replyScope);
+    assert.match(scopeHtml, /explain-scope-quote/);
+    assert.match(scopeHtml, /src\/auth\.mjs:29/);
+    assert.match(scopeHtml, /…<\/div>/);
+    assert.equal(/<img|<script|onerror=/i.test(scopeHtml), false);
+
+    const xssTurnState = ctx.createExplainDrawerState({
+      open: true,
+      phase: "answer",
+      scope: replyScope,
+      turns: [
+        {
+          id: "t-xss",
+          question: '<script>alert("q")</script>',
+          text: 'Answer <img src=x onerror="bad()"> & safe',
+          factsSummary: 'Fact "here" <b onclick=x>',
+          anchors: [a1],
+          sourceKind: "ai"
+        }
+      ]
+    });
+    const answersHtml = ctx.buildExplainDrawerAnswersHtml(xssTurnState);
+    assert.equal(/<script>|<img|<b /i.test(answersHtml), false);
+    assert.match(answersHtml, /&lt;script&gt;alert\(&quot;q&quot;\)&lt;\/script&gt;/);
+    assert.match(answersHtml, /file-line-link/);
+  });
+
+  it("enforces static explain-drawer markup, badge copy, starter chips, role=complementary, reduced-motion & zero ui/message", () => {
+    assert.match(
+      PANEL_HTML,
+      /<aside[^>]*id="explainDrawer"[^>]*role="complementary"[^>]*aria-labelledby="explainDrawerTitle"/s
+    );
+    assert.match(PANEL_HTML, /id="explainPrivateBadge"[^>]*>Private · Never touches main chat<\/span>/);
+    assert.match(PANEL_HTML, /id="explainStarterWhy"[^>]*>Why is this needed\?<\/button>/);
+    assert.match(PANEL_HTML, /id="explainStarterWalkthrough"[^>]*>Walk me through line by line<\/button>/);
+    assert.match(PANEL_HTML, /id="explainDrawerThinking"[^>]*role="status"[^>]*aria-live="polite"/s);
+    assert.match(PANEL_HTML, /id="explainDrawerNotice"[^>]*role="status"[^>]*aria-live="polite"/s);
+    assert.match(PANEL_HTML, /id="btnExplainRetry"[^>]*>Retry<\/button>/);
+    assert.match(PANEL_HTML, /<input[^>]*type="text"[^>]*id="explainQuestionInput"/s);
+    assert.match(PANEL_HTML, /id="btnExplainSend"[^>]*>Ask<\/button>/);
+    assert.match(PANEL_HTML, /id="btnExplainClose"/);
+    assert.equal(/ui\/message/.test(PANEL_HTML), false, "assets/panel.html must never emit ui/message");
+
+    const styleText = extractStyleContent(PANEL_HTML);
+    const reducedText = [
+      ...styleText.matchAll(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\s*\}/g)
+    ]
+      .map((m) => m[1])
+      .join("\n");
+    assert.ok(reducedText.length > 0, "prefers-reduced-motion block must exist");
+    for (const cls of [
+      ".explain-drawer",
+      ".explain-starter-chip",
+      ".explain-retry-btn",
+      ".explain-thinking-dot",
+      ".explain-send-btn"
+    ]) {
+      assert.ok(reducedText.includes(cls), `${cls} must be included in prefers-reduced-motion`);
+    }
+  });
+
+  it("handles DOM flows: #actionExplainThis open, empty validation, thinking -> answer -> file-line-link copy, no-key, 15s timeout -> Retry, ai-reply quote & Escape focus restore", async () => {
+    let mode = "answer";
+    const env = createPanelDomEnvironment({
+      holdLongTimers: true,
+      explainResolver(req) {
+        if (mode === "hang") return "__HANG__";
+        if (mode === "no-key") {
+          return {
+            schemaVersion: 1,
+            ok: true,
+            isolated: true,
+            mode: req.mode || "ask",
+            question: req.question,
+            aiKeyConfigured: false,
+            aiUsed: false,
+            aiFallback: false,
+            timedOut: false,
+            retryable: false,
+            statusNotice: "No AI model key is configured — showing local facts from your files.",
+            answer: {
+              text: "computeDelay caps retry wait exponentially.",
+              factsSummary: "computeDelay lives at src/backoff.mjs:1.",
+              anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }]
+            },
+            anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }]
+          };
+        }
+        if (mode === "ai-reply") {
+          return {
+            schemaVersion: 1,
+            ok: true,
+            isolated: true,
+            mode: req.mode || "ask",
+            question: req.question,
+            aiKeyConfigured: true,
+            aiUsed: true,
+            aiFallback: false,
+            timedOut: false,
+            retryable: false,
+            scopedContext: {
+              schemaVersion: 1,
+              scopeKind: "ai-reply",
+              artifact: {
+                title: "Recent AI reply",
+                filePath: "src/auth.mjs",
+                line: 29,
+                anchor: { filePath: "src/auth.mjs", line: 29, ref: "src/auth.mjs:29" },
+                quote: "Use timingSafeEqual in src/auth.mjs:29."
+              },
+              facts: {
+                anchors: [{ filePath: "src/auth.mjs", line: 29, ref: "src/auth.mjs:29" }]
+              }
+            },
+            answer: {
+              text: "timingSafeEqual runs in constant time.",
+              factsSummary: "Anchored at src/auth.mjs:29.",
+              anchors: [{ filePath: "src/auth.mjs", line: 29, ref: "src/auth.mjs:29" }]
+            },
+            anchors: [{ filePath: "src/auth.mjs", line: 29, ref: "src/auth.mjs:29" }]
+          };
+        }
+        return {
+          schemaVersion: 1,
+          ok: true,
+          isolated: true,
+          mode: req.mode || "ask",
+          question: req.question,
+          aiKeyConfigured: true,
+          aiUsed: true,
+          aiFallback: false,
+          timedOut: false,
+          retryable: false,
+          answer: {
+            text: "Exponential backoff avoids thundering retries.",
+            factsSummary: "Defined at src/backoff.mjs:1.",
+            anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }]
+          },
+          anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }]
+        };
+      }
+    });
+    await env.flush();
+
+    const triggerBtn = env.elements.get("actionExplainThis");
+    const drawer = env.elements.get("explainDrawer");
+    const input = env.elements.get("explainQuestionInput");
+    const sendBtn = env.elements.get("btnExplainSend");
+    const chipWhy = env.elements.get("explainStarterWhy");
+    const chipWalk = env.elements.get("explainStarterWalkthrough");
+    const thinking = env.elements.get("explainDrawerThinking");
+    const notice = env.elements.get("explainDrawerNotice");
+    const noticeText = env.elements.get("explainDrawerNoticeText");
+    const retryBtn = env.elements.get("btnExplainRetry");
+    const answers = env.elements.get("explainDrawerAnswers");
+    const scopeBar = env.elements.get("explainScopeBar");
+
+    // 1. Open from Day-1 #actionExplainThis -> zero RPCs, zero ui/message, input focused
+    const callsBeforeOpen = env.toolCalls.length;
+    triggerBtn.dispatchEvent({ type: "click" });
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    assert.equal(drawer.style.display, "flex");
+    assert.equal(env.getActiveElement(), input);
+    assert.equal(env.toolCalls.length, callsBeforeOpen);
+    assert.match(scopeBar.innerHTML, /src\/backoff\.mjs:1/);
+
+    // 2. Empty Enter submit -> hint shown, zero RPCs, focus stays on input
+    input.value = "   ";
+    input.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+    assert.equal(env.toolCalls.length, callsBeforeOpen);
+    assert.equal(notice.style.display, "flex");
+    assert.match(noticeText.textContent, /Type a question/);
+    assert.equal(env.getActiveElement(), input);
+
+    // 3. Starter chip click -> loading (thinking visible, controls disabled) -> answer + .file-line-link zero-RPC copy
+    let resolveDelayed;
+    const prevResolver = mode;
+    mode = "answer";
+    // Temporarily test delayed loading via hang then direct check? No, Promise microtask finishes on flush;
+    // verify loading synchronously before await env.flush()!
+    chipWhy.dispatchEvent({ type: "click" });
+    assert.equal(drawer.getAttribute("data-phase"), "loading");
+    assert.equal(thinking.style.display, "flex");
+    assert.equal(sendBtn.disabled, true);
+    assert.equal(chipWhy.disabled, true);
+    assert.equal(chipWalk.disabled, true);
+    assert.equal(input.disabled, true);
+
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-phase"), "answer");
+    assert.equal(thinking.style.display, "none");
+    assert.equal(sendBtn.disabled, false);
+    assert.equal(retryBtn.style.display, "none");
+    assert.match(answers.innerHTML, /Exponential backoff avoids thundering retries\./);
+    assert.equal(env.toolCalls.at(-1).name, "vibe_debrief_get_state");
+    assert.equal(env.toolCalls.at(-1).arguments.explainRequest.question, "Why is this needed?");
+    assert.equal(env.outboundMessages.filter((m) => m.method === "ui/message").length, 0);
+
+    const answerLinks = answers.querySelectorAll(".file-line-link");
+    assert.ok(answerLinks.length >= 1);
+    const callsBeforeCopy = env.toolCalls.length;
+    answerLinks[0].dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+    assert.equal(env.toolCalls.length, callsBeforeCopy, "file-line-link copy must emit zero RPCs");
+    assert.equal(env.copiedTexts.at(-1), "src/backoff.mjs:1");
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+
+    // 4. Honest no-key state -> retry hidden, deterministic facts & anchors rendered
+    mode = "no-key";
+    chipWalk.dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-phase"), "no-key");
+    assert.equal(notice.style.display, "flex");
+    assert.equal(notice.classList.contains("is-no-key"), true);
+    assert.equal(noticeText.textContent, "No AI model key is configured — showing local facts from your files.");
+    assert.equal(retryBtn.style.display, "none");
+    assert.match(answers.innerHTML, /computeDelay caps retry wait exponentially\./);
+
+    // 5. Client 15,000ms RPC timeout -> question preserved verbatim -> Retry succeeds
+    mode = "hang";
+    input.value = "Why use exponential backoff?";
+    input.dispatchEvent({ type: "input" });
+    sendBtn.dispatchEvent({ type: "click" });
+    assert.equal(drawer.getAttribute("data-phase"), "loading");
+
+    const fired = env.triggerScheduledTimeouts(15000);
+    assert.ok(fired >= 1, "expected 15,000ms timeout timer to be scheduled");
+    await env.flush();
+
+    assert.equal(drawer.getAttribute("data-phase"), "timeout");
+    assert.equal(input.value, "Why use exponential backoff?", "user question must remain intact on timeout");
+    assert.equal(notice.style.display, "flex");
+    assert.equal(notice.classList.contains("is-timeout"), true);
+    assert.equal(retryBtn.style.display, "inline-flex");
+    assert.equal(retryBtn.disabled, false);
+    assert.ok(answers.querySelectorAll(".file-line-link").length >= 1, "local proof anchors stay surfaced on timeout");
+
+    mode = "answer";
+    retryBtn.dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-phase"), "answer");
+    assert.equal(env.toolCalls.at(-1).arguments.explainRequest.question, "Why use exponential backoff?");
+    assert.equal(retryBtn.style.display, "none");
+    assert.equal(input.value, "");
+
+    // 6. ai-reply quote pill rendering inside #explainScopeBar
+    mode = "ai-reply";
+    input.value = "Why timingSafeEqual?";
+    input.dispatchEvent({ type: "input" });
+    sendBtn.dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.match(scopeBar.innerHTML, /explain-scope-quote/);
+    assert.match(scopeBar.innerHTML, /Use timingSafeEqual in src\/auth\.mjs:29\./);
+    assert.match(scopeBar.innerHTML, /src\/auth\.mjs:29/);
+
+    // 7. Escape restores focus to #actionExplainThis
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(drawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(drawer.style.display, "none");
+    assert.equal(env.getActiveElement(), triggerBtn);
+    void prevResolver;
+    void resolveDelayed;
+  });
+
+  it("restores focus to the visible outer Study Guide trigger when Escape closes #explainDrawer after Ask about this handoff", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        studyGuide: {
+          schemaVersion: 1,
+          isEmpty: false,
+          cards: [
+            {
+              id: "concept-retry-backoff",
+              slug: "retry-backoff",
+              title: "Retry With Backoff",
+              category: "Resilience",
+              summary: "Wait longer between failed tries.",
+              anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }],
+              relatedFiles: ["src/backoff.mjs"],
+              symbols: ["computeDelay"]
+            }
+          ]
+        }
+      }
+    });
+    await env.flush();
+
+    env.elements.get("actionLearnConcepts").dispatchEvent({ type: "click" });
+    const sgSymbolChip = env.elements.get("conceptSymbol_concept-retry-backoff_0");
+    assert.ok(sgSymbolChip);
+    sgSymbolChip.dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+
+    env.elements.get("btnCuratorAskAbout").dispatchEvent({ type: "click" });
+    const explainDrawer = env.elements.get("explainDrawer");
+    assert.equal(explainDrawer.getAttribute("data-drawer-open"), "true");
+    assert.equal(env.getActiveElement(), env.elements.get("explainQuestionInput"));
+
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(explainDrawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.getActiveElement(), sgSymbolChip, "Escape must restore focus to visible outer trigger, not hidden #btnCuratorAskAbout");
+  });
+});
+
+function assertExplainTriggerEnumeration(panelHtml, scriptText) {
+  const ctx = vm.createContext({});
+  const registryMatch = scriptText.match(
+    /const EXPLAIN_ARTIFACT_TRIGGERS\s*=\s*Object\.freeze\((\{[\s\S]*?\})\);/
+  );
+  assert.ok(registryMatch, "EXPLAIN_ARTIFACT_TRIGGERS must be defined in assets/panel.html");
+  const registry = vm.runInContext(`(${registryMatch[1]})`, ctx);
+
+  const expectedClasses = [
+    "ai-reply",
+    "symbol-chip",
+    "flow-node",
+    "recent-change-row",
+    "curator-handoff"
+  ];
+  assert.deepEqual(
+    Object.keys(registry).sort(),
+    [...expectedClasses].sort(),
+    "EXPLAIN_ARTIFACT_TRIGGERS must enumerate exact 5 FR-13 artifact classes"
+  );
+
+  // Also execute pure builders for dynamic markup surfaces
+  const helpersSrc = [
+    extractFunctionSource(scriptText, "escapeHtml"),
+    extractFunctionSource(scriptText, "formatFileLineRef"),
+    extractFunctionSource(scriptText, "buildFileLineLinkHtml"),
+    extractFunctionSource(scriptText, "orderExactCodeFiles"),
+    extractFunctionSource(scriptText, "buildCodeProofPaneHtml"),
+    extractFunctionSource(scriptText, "normalizeMutedConceptList"),
+    extractFunctionSource(scriptText, "sanitizeConceptDomId"),
+    extractFunctionSource(scriptText, "buildConceptCardHtml")
+  ].join("\n");
+  const builderCtx = vm.createContext({});
+  vm.runInContext(
+    [
+      "const CODE_PROOF_MAX_FILES = 24;",
+      "const CODE_PROOF_MAX_HUNKS_PER_FILE = 6;",
+      "const CODE_PROOF_MAX_LINES_PER_HUNK = 24;",
+      "const STUDY_GUIDE_MAX_ANCHORS_PER_CARD = 3;",
+      "const STUDY_GUIDE_MUTED_LIMIT = 50;",
+      helpersSrc
+    ].join("\n"),
+    builderCtx
+  );
+  const sampleProofHtml = builderCtx.buildCodeProofPaneHtml({
+    files: [
+      {
+        filePath: "src/backoff.mjs",
+        status: "modified",
+        existsOnDisk: true,
+        added: 1,
+        deleted: 0,
+        anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" },
+        hunks: [
+          {
+            newStart: 1,
+            context: "export function computeDelay",
+            anchor: { filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1" },
+            lines: [{ type: "add", newLine: 1, text: "export function computeDelay() {}" }]
+          }
+        ]
+      }
+    ]
+  });
+  const sampleCardHtml = builderCtx.buildConceptCardHtml({
+    id: "c1",
+    slug: "c1",
+    title: "Backoff",
+    anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }]
+  });
+  const combinedMarkup = [panelHtml, sampleProofHtml, sampleCardHtml].join("\n");
+
+  for (const cls of expectedClasses) {
+    const triggerRx = new RegExp(`data-explain-trigger=["']${cls}["']`);
+    assert.ok(
+      triggerRx.test(combinedMarkup),
+      `Missing data-explain-trigger="${cls}" markup in panel or rendered artifact builders`
+    );
+  }
+
+  assert.match(scriptText, /btnExplainAiReply[\s\S]*?openExplainDrawer/, "ai-reply trigger must wire to openExplainDrawer");
+  assert.match(scriptText, /explain-symbol-chip[\s\S]*?openExplainDrawer/, "symbol-chip triggers must wire to openExplainDrawer");
+  assert.match(scriptText, /btnFlowExplainNode[\s\S]*?openExplainDrawer/, "flow-node trigger must wire to openExplainDrawer");
+  assert.match(scriptText, /explain-change-btn[\s\S]*?openExplainDrawer/, "recent-change-row triggers must wire to openExplainDrawer");
+  assert.match(scriptText, /btnCuratorAskAbout[\s\S]*?handoffToExplainDrawer/, "curator-handoff trigger must wire to handoffToExplainDrawer");
+
+  const bodyOnly = panelHtml.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ");
+  assert.equal(/\/(?:explain|ask|eli5)\b/i.test(bodyOnly), false, "Zero slash commands allowed in UI copy");
+  assert.equal(/@(?:explain|ask)\b/i.test(bodyOnly), false, "Zero @ tag triggers allowed in UI copy");
+
+  return { registry, classes: expectedClasses };
+}
+
+describe("Story 16.3 — Zero-memorization entry points & bounded history", () => {
+  const scriptText = extractInlineScript(PANEL_HTML);
+
+  function loadExplainPureContext() {
+    const fnNames = [
+      "escapeHtml",
+      "formatFileLineRef",
+      "buildFileLineLinkHtml",
+      "createExplainDrawerState",
+      "normalizeExplainDrawerScope",
+      "buildExplainScopeRpcPayload",
+      "mergeExplainResultScope",
+      "buildExplainLocalFacts",
+      "reduceExplainDrawerState",
+      "buildExplainScopePillHtml",
+      "buildExplainDrawerAnswersHtml",
+      "buildExplainSavedHistoryHtml"
+    ];
+    const ctx = vm.createContext({});
+    vm.runInContext(
+      [
+        'const EXPLAIN_DRAWER_BADGE_TEXT = "Private · Never touches main chat";',
+        'const EXPLAIN_DRAWER_STARTER_CHIPS = Object.freeze(["Why is this needed?", "Walk me through line by line"]);',
+        "const EXPLAIN_DRAWER_TIMEOUT_MS = 15000;",
+        'const EXPLAIN_DRAWER_NO_KEY_NOTICE = "No AI model key is configured — showing local facts from your files.";',
+        'const EXPLAIN_DRAWER_TIMEOUT_NOTICE = "Answer timed out after 15 seconds — showing local facts from your files. Your question is kept below so you can retry.";',
+        'const EXPLAIN_DRAWER_ERROR_NOTICE = "Could not reach a model answer right now — showing local facts from your files. Your question is kept below so you can retry.";',
+        'const EXPLAIN_DRAWER_EMPTY_QUESTION_HINT = "Type a question or pick a starter prompt.";',
+        "const EXPLAIN_DRAWER_MAX_TURNS = 15;",
+        "const EXPLAIN_DRAWER_MAX_QUOTE_DISPLAY_CHARS = 180;",
+        ...fnNames.map((n) => extractFunctionSource(scriptText, n))
+      ].join("\n"),
+      ctx
+    );
+    return ctx;
+  }
+
+  it("static enumeration test lists all 5 artifact classes and fails if any class loses its trigger", () => {
+    const result = assertExplainTriggerEnumeration(PANEL_HTML, scriptText);
+    assert.deepEqual(result.classes, [
+      "ai-reply",
+      "symbol-chip",
+      "flow-node",
+      "recent-change-row",
+      "curator-handoff"
+    ]);
+
+    // Negative mutation test: stripping ANY single class must throw
+    for (const cls of result.classes) {
+      const strippedHtml = PANEL_HTML.replace(
+        new RegExp(`data-explain-trigger=["']${cls}["']`, "g"),
+        `data-removed-trigger="${cls}"`
+      );
+      const strippedScript = scriptText.replace(
+        new RegExp(`data-explain-trigger=["']${cls}["']`, "g"),
+        `data-removed-trigger="${cls}"`
+      );
+      assert.throws(
+        () => assertExplainTriggerEnumeration(strippedHtml, strippedScript),
+        /Missing data-explain-trigger/,
+        `Enumeration test must fail when ${cls} loses its trigger`
+      );
+    }
+  });
+
+  it("caps pure savedHistory at 15, syncs history on resolve-success, and escapes HTML in buildExplainSavedHistoryHtml", () => {
+    const ctx = loadExplainPureContext();
+    const twenty = Array.from({ length: 20 }, (_, i) => ({
+      id: `h-${i}`,
+      question: `Question ${i}`,
+      answer: `Answer ${i}`,
+      anchors: [{ filePath: "src/backoff.mjs", line: i + 1, ref: `src/backoff.mjs:${i + 1}` }],
+      scope: { scopeKind: i === 0 ? "ai-reply" : "file", quote: i === 0 ? "Quote snippet" : null }
+    }));
+    const s0 = ctx.createExplainDrawerState({ open: true });
+    const s1 = ctx.reduceExplainDrawerState(s0, { type: "toggle-history", open: true, loading: true });
+    assert.equal(s1.historyOpen, true);
+    assert.equal(s1.historyLoading, true);
+    const s2 = ctx.reduceExplainDrawerState(s1, { type: "set-history", history: twenty });
+    assert.equal(s2.historyLoading, false);
+    assert.equal(s2.savedHistory.length, 15, "savedHistory must cap at 15 entries");
+
+    const xssState = ctx.createExplainDrawerState({
+      open: true,
+      historyOpen: true,
+      savedHistory: [
+        {
+          id: "xss-1",
+          question: '<script>alert("q")</script>',
+          answer: '<img src=x onerror="alert(1)">',
+          anchors: [{ filePath: "src/backoff.mjs", line: 2, ref: "src/backoff.mjs:2" }],
+          scope: { scopeKind: "ai-reply", quote: "<b>reply quote</b>" }
+        }
+      ]
+    });
+    const histHtml = ctx.buildExplainSavedHistoryHtml(xssState);
+    assert.equal(/<script|<img|<b\b/i.test(histHtml), false);
+    assert.match(histHtml, /&lt;script&gt;/);
+    assert.match(histHtml, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
+    assert.match(histHtml, /explain-history-quote/);
+    assert.match(histHtml, /src\/backoff\.mjs:2/);
+
+    const emptyHtml = ctx.buildExplainSavedHistoryHtml(ctx.createExplainDrawerState({ open: true, historyOpen: true }));
+    assert.match(emptyHtml, /No saved private questions yet\./);
+  });
+
+  it("opens #explainDrawer with exact scope pills from all 5 artifact classes and loads persisted Past questions via mode:history", async () => {
+    const env = createPanelDomEnvironment({
+      initialPersistedState: {
+        lastAssistantMessage: "Check computeDelay in src/backoff.mjs:2 for retry caps.",
+        resumeRecap: {
+          headline: "Since your last session",
+          commits: [
+            { hash: "abc1234567890", shortHash: "abc1234", subject: "Cap retry backoff", files: ["src/backoff.mjs"] }
+          ]
+        },
+        studyGuide: {
+          schemaVersion: 1,
+          isEmpty: false,
+          cards: [
+            {
+              id: "concept-retry-backoff",
+              slug: "retry-backoff",
+              title: "Retry With Backoff",
+              category: "Resilience",
+              summary: "Wait longer between failed tries.",
+              anchors: [{ filePath: "src/backoff.mjs", line: 1, ref: "src/backoff.mjs:1", symbol: "computeDelay" }],
+              relatedFiles: ["src/backoff.mjs"],
+              symbols: ["computeDelay"]
+            }
+          ]
+        }
+      }
+    });
+    await env.flush();
+
+    const drawer = env.elements.get("explainDrawer");
+    const scopeBar = env.elements.get("explainScopeBar");
+
+    // Verify initial payload never leaks lastAssistantMessage or sideChannelHistory
+    assert.equal(env.outboundMessages.filter((m) => m.method === "ui/message").length, 0);
+
+    // 1. ai-reply (#btnExplainAiReply) -> hydrates on click via resolve-scope
+    const replyBtn = env.elements.get("btnExplainAiReply");
+    assert.equal(replyBtn.getAttribute("data-explain-trigger"), "ai-reply");
+    replyBtn.dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    assert.match(scopeBar.innerHTML, /Scoped to reply/);
+    assert.match(scopeBar.innerHTML, /explain-scope-quote/);
+    assert.match(scopeBar.innerHTML, /Check computeDelay in src\/backoff\.mjs:2/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(drawer.getAttribute("data-drawer-open"), "false");
+    assert.equal(env.getActiveElement(), replyBtn);
+
+    // Ask a question on ai-reply so mockSideChannelHistory records 1 persisted pair, then test Past questions pull
+    replyBtn.dispatchEvent({ type: "click" });
+    await env.flush();
+    env.elements.get("explainStarterWhy").dispatchEvent({ type: "click" });
+    await env.flush();
+    const historyToggle = env.elements.get("btnExplainHistory");
+    const historyRegion = env.elements.get("explainSavedHistory");
+    historyToggle.dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(historyToggle.getAttribute("aria-expanded"), "true");
+    assert.equal(historyRegion.style.display, "flex");
+    assert.match(historyRegion.innerHTML, /explain-history-card/);
+    assert.match(historyRegion.innerHTML, /Why is this needed\?/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(drawer.getAttribute("data-drawer-open"), "false");
+
+    // 2. recent-change-row (#resumeRecapExplain_0 and #inspectorBulletExplain0) -> 1 click, zero RPCs on open
+    const recapExplain = env.elements.get("resumeRecapExplain_0");
+    assert.ok(recapExplain);
+    assert.equal(recapExplain.getAttribute("data-explain-trigger"), "recent-change-row");
+    let callsBefore = env.toolCalls.length;
+    recapExplain.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(env.toolCalls.length, callsBefore, "recent-change-row open must emit zero RPCs");
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    assert.match(scopeBar.innerHTML, /Scoped to recent change/);
+    assert.match(scopeBar.innerHTML, /abc1234/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), recapExplain);
+
+    // Navigate to Change Inspector -> Plain Why recent-change-row (#inspectorBulletExplain0)
+    env.elements.get("actionExplainChanges").dispatchEvent({ type: "click" });
+    const bulletExplain = env.elements.get("inspectorBulletExplain0");
+    assert.equal(bulletExplain.style.display, "inline-flex");
+    callsBefore = env.toolCalls.length;
+    bulletExplain.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(env.toolCalls.length, callsBefore);
+    assert.match(scopeBar.innerHTML, /Scoped to recent change/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), bulletExplain);
+
+    // 3. flow-node (#btnFlowExplainNode) & symbol-chip in Flow Tray (#flowSelectionSymbolExplain)
+    env.elements.get("zoomNotchConcreteFlow").dispatchEvent({ type: "click" });
+    env.elements.get("flowNode_n1").dispatchEvent({ type: "click" });
+    await env.flush();
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} }); // close curator drawer opened by flowNode_n1
+
+    const flowExplainBtn = env.elements.get("btnFlowExplainNode");
+    assert.equal(flowExplainBtn.getAttribute("data-explain-trigger"), "flow-node");
+    callsBefore = env.toolCalls.length;
+    flowExplainBtn.dispatchEvent({ type: "click" });
+    assert.equal(env.toolCalls.length, callsBefore, "flow-node open must emit zero RPCs");
+    assert.match(scopeBar.innerHTML, /Scoped to flow item/);
+    assert.match(scopeBar.innerHTML, /backoff\.mjs/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), flowExplainBtn);
+
+    const traySymExplain = env.elements.get("flowSelectionSymbolExplain");
+    assert.equal(traySymExplain.style.display, "inline-flex");
+    assert.equal(traySymExplain.getAttribute("data-explain-trigger"), "symbol-chip");
+    callsBefore = env.toolCalls.length;
+    traySymExplain.dispatchEvent({ type: "click" });
+    assert.equal(env.toolCalls.length, callsBefore, "flow tray symbol-chip open must emit zero RPCs");
+    assert.match(scopeBar.innerHTML, /Scoped to symbol/);
+    assert.match(scopeBar.innerHTML, /computeDelay/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), traySymExplain);
+
+    // 4. symbol-chip in Exact Code (#codeProofSymbolExplain_0)
+    env.elements.get("zoomNotchExactCode").dispatchEvent({ type: "click" });
+    const proofSymExplain = env.elements.get("codeProofSymbolExplain_0");
+    assert.ok(proofSymExplain);
+    assert.equal(proofSymExplain.getAttribute("data-explain-trigger"), "symbol-chip");
+    callsBefore = env.toolCalls.length;
+    proofSymExplain.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(env.toolCalls.length, callsBefore, "code-proof symbol-chip open must emit zero RPCs");
+    assert.match(scopeBar.innerHTML, /Scoped to symbol/);
+    assert.match(scopeBar.innerHTML, /computeDelay/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), proofSymExplain);
+
+    // 5. symbol-chip in Study Guide (#conceptSymbolExplain_concept-retry-backoff_0) & curator-handoff (#btnCuratorAskAbout)
+    env.elements.get("btnInspectorBack").dispatchEvent({ type: "click" });
+    env.elements.get("actionLearnConcepts").dispatchEvent({ type: "click" });
+    const sgSymExplain = env.elements.get("conceptSymbolExplain_concept-retry-backoff_0");
+    assert.ok(sgSymExplain);
+    assert.equal(sgSymExplain.getAttribute("data-explain-trigger"), "symbol-chip");
+    callsBefore = env.toolCalls.length;
+    sgSymExplain.dispatchEvent({ type: "click", stopPropagation() {} });
+    assert.equal(env.toolCalls.length, callsBefore, "study-guide symbol-chip open must emit zero RPCs");
+    assert.match(scopeBar.innerHTML, /Scoped to symbol/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), sgSymExplain);
+
+    const sgCuratorChip = env.elements.get("conceptSymbol_concept-retry-backoff_0");
+    sgCuratorChip.dispatchEvent({ type: "click", stopPropagation() {} });
+    await env.flush();
+    const askAboutBtn = env.elements.get("btnCuratorAskAbout");
+    assert.equal(askAboutBtn.getAttribute("data-explain-trigger"), "curator-handoff");
+    callsBefore = env.toolCalls.length;
+    askAboutBtn.dispatchEvent({ type: "click" });
+    assert.equal(env.toolCalls.length, callsBefore, "curator-handoff must emit zero RPCs");
+    assert.equal(drawer.getAttribute("data-drawer-open"), "true");
+    assert.match(scopeBar.innerHTML, /Scoped to symbol/);
+    env.dispatchWindowEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(env.getActiveElement(), sgCuratorChip);
+  });
+
+  it("shows honest message when clicking Ask privately about the latest AI reply with no reply recorded yet", async () => {
+    const env = createPanelDomEnvironment({ initialPersistedState: { lastAssistantMessage: "" } });
+    await env.flush();
+
+    env.elements.get("btnExplainAiReply").dispatchEvent({ type: "click" });
+    await env.flush();
+    assert.equal(env.elements.get("explainDrawer").getAttribute("data-drawer-open"), "true");
+    assert.equal(
+      env.elements.get("explainDrawerNoticeText").textContent,
+      "No recent AI reply is available yet for this session."
+    );
+  });
+});
+
+
 
 

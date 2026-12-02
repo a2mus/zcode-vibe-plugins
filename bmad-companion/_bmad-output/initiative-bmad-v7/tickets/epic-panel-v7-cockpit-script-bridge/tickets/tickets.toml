@@ -2,11 +2,38 @@
 id = 1
 type = "story"
 title = "Guarded BMAD script bridge in the panel: read-only runs, mutating asks first"
+status = "done"
 description = "From the panel a user runs a read-only BMAD v7 script (such as tickets.py status), which executes automatically under a bounded timeout and shows its output, while a mutating or external-sync script (bmad setup, bmad migrate, tickets.py pull/mirror/mark/move) first shows a preview of what it will change and runs only on explicit confirmation. When uv is missing the action explains the fallback and nothing is spawned."
 verify = "In the ZCode Desktop panel with uv on PATH: a read-only script runs on click and prints its output; choosing Refresh Setup shows the preview and nothing runs until Confirm, and Cancel changes no file; repeating with uv removed from PATH shows the fallback message and spawns no process; the node --test script-bridge and no-uv tests pass."
-covers = []
+covers = ["R3", "R4"]
 after = []
 hitl = false
 risk = "high"
 references = ["design — _bmad-output/planning-artifacts/ux-bmad-companion/DESIGN.md", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#state-patterns", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#live-polling--form-focus-guards", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#interaction-primitives"]
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Active-initiative switcher and active-rules disclosure in Project tab"
+description = "From the Project tab a user switches core.active_initiative via a guarded dropdown in #v7ContextCard and sees all tabs re-scope in pure Node without uv, while optionally inspecting active _bmad/custom/rules.toml path patterns in a collapsed disclosure."
+verify = "In the Project tab on a multi-initiative v7 fixture (with and without uv), open #v7InitiativeSelect during a 5s background poll, switch to a second initiative, verify #projectSubtitle and all three tabs re-scope and _bmad/custom/config.user.toml updates safely; verify #btnDisclosureActiveRules stays collapsed by default when activeRulesCount > 0, disappears when 0, and #v7ContextCard remains hidden in pure v6-legacy."
+covers = ["R1", "R4"]
+after = [1]
+hitl = false
+risk = "high"
+references = ["design — _bmad-output/planning-artifacts/ux-bmad-companion/DESIGN.md", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#live-polling--form-focus-guards", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/DESIGN.md", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/EXPERIENCE.md#1-active-initiative-switcher-v7contextcard--v7initiativeselect", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/EXPERIENCE.md#oq-2-ux-resolution-_bmadcustomrulestoml-surfacing", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/mockups/v7-cockpit-prototype.html", "architecture — _bmad-output/initiative-bmad-v7/arch-spine-bmad-v7/arch-spine-bmad-v7.md (AD-10, AD-20, AD-23, AD-25)"]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "built sign-off controls, lifecycle badges/filters, and Work/Queue v7 reflections"
+description = "Across Project, Queue, and Work, users distinguish built stories awaiting sign-off from done, act on refined: false epic gates, blockers, HITL flags, tracker metadata, and Code Review findings, and advance built stories through Walkthrough, Code Review, and guarded Mark Done."
+verify = "On a v7 fixture with built, blocked, hitl, and Code Review stories plus a refined: false epic and a status: draft doc, verify #metricsBreakdown, #storyStatusFilter (built/blocked/unrefined), #epicsList, story Focus View, #tab-queue, and #tab-work render every state accurately, ✓ Mark Done... opens the Tier-2 script-confirm overlay without auto-marking done on Cancel, and pure v6-legacy panels stay unchanged with node --test \"tests/*.test.mjs\" && node scripts/check-version-sync.mjs green."
+covers = ["R2", "R4"]
+after = [2]
+hitl = false
+risk = "high"
+references = ["design — _bmad-output/planning-artifacts/ux-bmad-companion/DESIGN.md", "design — _bmad-output/planning-artifacts/ux-bmad-companion/EXPERIENCE.md#state-patterns", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/DESIGN.md", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/EXPERIENCE.md#3-built-vs-done-badges-refined-false-gates-blockers--sign-off-controls", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/EXPERIENCE.md#key-flows", "ux-epic — _bmad-output/initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/mockups/v7-cockpit-prototype.html", "architecture — _bmad-output/initiative-bmad-v7/arch-spine-bmad-v7/arch-spine-bmad-v7.md (AD-10, AD-17, AD-24, AD-25)"]
 refine = true

@@ -5,7 +5,8 @@ sources:
   - ../prd-bmad-companion/prd-bmad-companion.md
   - ../../../assets/panel.html
   - ../../../AGENTS.md
-updated: 2026-11-30
+  - ../../initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/EXPERIENCE.md
+updated: 2026-12-01
 ---
 
 # BMAD Companion — Experience Spine
@@ -226,8 +227,8 @@ Behavioral. Visual contrast lives in [DESIGN.md.Colors](./DESIGN.md#colors) (mea
 
 **Open against this contract — found in the audit of 2026-11-25, not selected for this update (parked in [ux-bmad-companion.md](./ux-bmad-companion.md#parked-findings)):**
 - The "queue status announced" clause above is met only for toasts: the toast banner is the panel's single live region, so a task finishing, failing, or the next one starting is silent for assistive technology.
-- Keyboard focus is not restored after an explicit-action re-render outside the overlay (except `More actions (3)` card toggle, collapse/chip toggles `[data-rec-collapse]` / `[data-queue-item-collapse]` / `[data-phase-toggle]` / `[data-phase-chips-toggle]` / `[data-epic-toggle]`, and filter-clear buttons, which now restore focus); after a non-overlay queue action the focused button is destroyed and focus drops to the document. (Overlay actions restore or reconcile focus in place per `AD-17`.)
 - The failed-scan subtitle reads "Ready · Click Sync or run bmad_open_companion", which conflicts with the Voice rule "It never invents success".
+*(Resolved 2026-12-02: non-overlay keyboard focus retention is now implemented across Queue item actions, Live Banner buttons, disabled/hidden Queue control-bar buttons, and Project Queue Epic/Story buttons in addition to card collapse/chip toggles and filter-clear buttons.)*
 
 ## Responsive & Platform
 
@@ -325,3 +326,14 @@ Failure: a screen-reader user gets each tab's purpose sentence as its accessible
 4. **Climax:** Alex clicks the top-of-tab `▸ Collapse All` button on Work, Queue, and Project (`#btnCollapseAllWork`, `#btnCollapseAllQueue`, `#btnCollapseAllProject`): every card, disclosure, phase, and epic on that tab folds away, the toggle switches to `▾ Expand All` (`aria-pressed="true"`), and the collapsed state survives subsequent 5s background polls until Alex clicks `▾ Expand All` to bring everything back in one click (verified end-to-end in `tests/e2e-journeys.test.mjs`).
 
 Failure / persistence: background polls preserve collapsed cards, phases, and epics across all three tabs; opening a file diff from Project (`loadArtifactPreview`) automatically expands `#artifactPreviewCard` (`project-artifact-preview`) so the inspected diff is never hidden behind a prior Collapse All.
+
+### v7 Cockpit Planned Flows (`Flows 9–11`, `E04` Extension)
+
+The BMAD v7 cockpit behavioral contract (`E01`–`E04`, `AD-19`–`AD-25`) extends this 3-tab experience additively without adding tabs or secondary modals (`C4`), while keeping `v6-legacy` parity intact (`C5`):
+
+- **Flow 9 (`UJ-3`) — Active-initiative switching & guarded script confirmation:** `#v7ContextCard` (`#v7InitiativeSelect` protected by `selectOpenUntil` + pure-Node `config.user.toml` switching), `#projectSubtitle` leading with `🎯 <activeInitiative>`, Tier-1 bounded output (`#v7Tier1Output` for `setup-status`, `migrate-check`, `tickets-status`), `OQ-2` collapsed `▸ 📜 Active Rules (N)`, and Tier-2 `kind: "script-confirm"` inside `#overlayLayer` (`K0 -> K1 -> K2 -> K3` + `unavailable-uv` fallback).
+- **Flow 10 (`UJ-2`) — `built` vs. `done` sign-off loop:** `built` stories stay distinct from `done` across Project/Queue/Work until explicit sign-off (**🔎 Walkthrough**, **🛡️ Code Review**, **✓ Mark Done…** via `script-confirm` or `AD-24` `.bak`-safe `plan-*.md` reconciliation), while Work also surfaces `draftDocs[]` (`UJ-1`) in plain human language.
+- **Flow 11 — `refined: false` Epic Inception & `after` blocker gates:** Unrefined epics surface `🧭 unrefined` + **🧭 Refine Epic** (and Queue `#queueEpicPicker` guidance) instead of queueing unrefined coding tasks, and blocked stories show `⛔ blocked` with prerequisite labels.
+
+Full component, state, accessibility, and step-by-step flow specs for `Flows 9–11` live in [`ux-epic-v7-cockpit/EXPERIENCE.md`](../../initiative-bmad-v7/tickets/epic-panel-v7-cockpit-script-bridge/ux-epic-v7-cockpit/EXPERIENCE.md).
+

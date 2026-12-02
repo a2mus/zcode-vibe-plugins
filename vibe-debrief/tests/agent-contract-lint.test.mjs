@@ -3,86 +3,13 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 
-import { PERSONAS } from "../scripts/debrief-engine.mjs";
-import { REPO_ROOT } from "./helpers.mjs";
+import {
+  REPO_ROOT,
+  lintAgentContractMarkdown,
+  stripDocumentedHistorySections
+} from "./helpers.mjs";
 
-const HISTORY_HEADING_RE =
-  /^(#{1,6})\s+(?:documented\s+)?(?:history|changelog|legacy\s+history|migration\s+history)\b/i;
-
-const BANNED_AGENT_CONTRACT_PATTERNS = [
-  { name: "persona", pattern: /\bpersonas?\b/i },
-  { name: "proofClaims", pattern: /\bproofClaims\b/i },
-  { name: "uncertaintyAudit", pattern: /\buncertaintyAudit\b/i },
-  { name: "verificationChecklist", pattern: /\bverificationChecklist\b/i },
-  { name: "4 cards / 4-card", pattern: /\b(?:4|four)[\s-]+cards?\b/i },
-  { name: "STE-80 / STE-100 / ASD-STE100", pattern: /\b(?:asd-)?ste-?(?:80|100)\b/i },
-  { name: "Rungs / 4-Rung", pattern: /\b(?:4-)?rungs?\b/i },
-  { name: "Decoder", pattern: /\bdecoder\b/i },
-  { name: "bugReport", pattern: /\bbugReport\b/ },
-  { name: "implementationReport", pattern: /\bimplementationReport\b/ },
-  { name: "explainerScenes", pattern: /\bexplainerScenes\b/ },
-  {
-    name: "per-turn auto-publish directive",
-    pattern: /\b(?:every\s+single\s+`?vibe_debrief_publish`?|after\s+answering\s+a\s+bug\/error\s+or\s+completing\s+an\s+implementation)\b/i
-  },
-  ...PERSONAS.flatMap((persona) => {
-    const escapedId = persona.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const escapedName = persona.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const cleanBadge = String(persona.badge || "")
-      .replace(/^[^\p{L}\p{N}]+/u, "")
-      .trim();
-    const list = [
-      { name: `persona id (${persona.id})`, pattern: new RegExp(`\\b${escapedId}\\b`, "i") },
-      { name: `persona name (${persona.name})`, pattern: new RegExp(`\\b${escapedName}\\b`, "i") }
-    ];
-    if (cleanBadge) {
-      const escapedBadge = cleanBadge.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      list.push({ name: `persona badge (${cleanBadge})`, pattern: new RegExp(`\\b${escapedBadge}\\b`, "i") });
-    }
-    return list;
-  })
-];
-
-export function stripDocumentedHistorySections(markdown) {
-  const lines = String(markdown || "").split(/\r?\n/);
-  const kept = [];
-  let skipLevel = null;
-
-  for (const line of lines) {
-    const headingMatch = line.match(/^(#{1,6})\s+/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      if (skipLevel !== null && level <= skipLevel) {
-        skipLevel = null;
-      }
-      if (skipLevel === null && HISTORY_HEADING_RE.test(line)) {
-        skipLevel = level;
-        continue;
-      }
-    }
-    if (skipLevel === null) {
-      kept.push(line);
-    }
-  }
-
-  return kept.join("\n");
-}
-
-export function lintAgentContractMarkdown(markdown, label = "<inline>") {
-  const activeBody = stripDocumentedHistorySections(markdown);
-  const violations = [];
-  for (const rule of BANNED_AGENT_CONTRACT_PATTERNS) {
-    const match = activeBody.match(rule.pattern);
-    if (match) {
-      violations.push({
-        label,
-        rule: rule.name,
-        matched: match[0]
-      });
-    }
-  }
-  return violations;
-}
+export { lintAgentContractMarkdown, stripDocumentedHistorySections };
 
 function collectMarkdownFiles(dirPath) {
   const results = [];

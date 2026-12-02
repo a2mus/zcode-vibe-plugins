@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -649,4 +649,54 @@ export function assertStrictJsonRpcStdout(res) {
     );
   }
   return frames;
+}
+
+export const RETIRED_V6_SKILLS = [
+  "bmad-ux", "bmad-sprint-planning", "bmad-prd", "bmad-spec", "bmad-architecture", "bmad-create-epics-and-stories",
+  "bmad-correct-course", "bmad-pm", "bmad-product-brief", "bmad-prfaq", "bmad-help", "bmad-testarch-test-design"
+];
+
+const V7_FIXTURE_SKILLS = [
+  "bmad", "bmad-agent-analyst", "bmad-agent-architect", "bmad-agent-dev", "bmad-agent-pm", "bmad-agent-po",
+  "bmad-agent-ux-designer", "bmad-build", "bmad-code-review", "bmad-project-context", "bmad-retrospective",
+  "bmad-walkthrough", "bmad-tea"
+];
+
+/**
+ * Seed a BMAD v7 module record (`bmod-method`) plus installed skill folders under
+ * `.zcode/skills`, a retired.toml, a routing.toml, and one `.agents/skills` symlink.
+ * Pass `{ home }` to point user-level roots at a disposable directory.
+ */
+export function seedV7SkillRoots(ws, { skills = V7_FIXTURE_SKILLS, withSymlink = true } = {}) {
+  const list = skills.map((s) => `  "${s}",`).join("\n");
+  ws.write(
+    ".zcode/skills/bmod-method/bmod.toml",
+    `[bmod]\ncode = "method"\nversion = "7.1.0"\nskills = [\n${list}\n]\n`
+  );
+  ws.write(".zcode/skills/bmod-method/SKILL.md", "Never invoke this skill\n");
+  ws.write(
+    ".zcode/skills/bmod-method/retired.toml",
+    'renamed = [\n  { from = "bmad-ticket", to = "bmad-agent-po" },\n]\nremoved = ["bmad-ux", "bmad-architecture"]\n'
+  );
+  ws.write(
+    ".zcode/skills/bmod-method/help/routing.toml",
+    '[module]\nrole = "x"\n\n[[routes]]\nkind = "entry"\nwhen = "w"\nrecommend = "bmad-build"\n'
+  );
+  for (const name of skills) {
+    ws.write(
+      `.zcode/skills/${name}/bmod.toml`,
+      `[skill]\nbmod = "bmod-method"\n\n[skill.help]\nphase = "implement"\nwhen = "Use ${name} when needed"\nafter = ["bmad-code-review"]\n`
+    );
+    ws.write(`.zcode/skills/${name}/SKILL.md`, `# ${name}\n`);
+  }
+  if (withSymlink) {
+    try {
+      symlinkSync(ws.path(".zcode/skills/bmad-build"), (mkdirSync(ws.path(".agents/skills"), { recursive: true }), ws.path(".agents/skills/bmad-build")), "junction");
+    } catch {}
+  }
+}
+
+export function seedV7Workspace(ws, options = {}) {
+  ws.write("_bmad/config.toml", '[core]\nproject_name = "Demo"\n');
+  seedV7SkillRoots(ws, options);
 }

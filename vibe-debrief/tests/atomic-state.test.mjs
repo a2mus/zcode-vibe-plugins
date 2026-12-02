@@ -13,12 +13,18 @@ import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 
 import {
+  STATE_COLLECTION_LIMITS,
   evaluateStopRhythm,
+  listSideChannelHistory,
   loadPersistedState,
+  normalizeSideChannelHistory,
+  recordSideChannelHistoryEntry,
   savePersistedState,
-  synthesizeHeuristicDebrief
+  synthesizeHeuristicDebrief,
+  toggleMutedStudyConcept
 } from "../scripts/debrief-engine.mjs";
 import {
+  MAIN_THREAD_STATE_KEYS,
   buildDebriefFixture,
   createTempFixture,
   createTempWorkspace,
@@ -433,6 +439,122 @@ describe("atomic savePersistedState", () => {
   });
 });
 
+describe("Story 16.3 — sideChannelHistory bounded atomic persistence", () => {
+  it("enforces cap 15 newest-first atomically, retains ai-reply quotes, repairs corrupt entries, and leaves MAIN_THREAD_STATE_KEYS untouched", () => {
+    assert.equal(STATE_COLLECTION_LIMITS.sideChannelHistory, 15);
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-atomic-side-history-" });
+
+    try {
+      const baseline = savePersistedState(workspace.root, {
+        turnCount: 7,
+        lastUserPrompt: "CANARY_PROMPT",
+        lastAssistantMessage: "CANARY_REPLY",
+        recentTouchedFiles: ["src/a.mjs"],
+        lastCommandExitZero: true,
+        lastCommandSummary: "All checks green",
+        agentPublishedThisTurn: true,
+        lastSessionAt: "2026-12-02T09:00:00.000Z",
+        history: [{ id: "h-1", tldrHeadline: "CANARY_DEBRIEF", touchedFiles: [] }],
+        confirmedLessons: [{ id: "l-1", slug: "s", title: "CANARY_LESSON", confirmed: true }]
+      });
+      const mainBefore = Object.fromEntries(MAIN_THREAD_STATE_KEYS.map((k) => [k, baseline[k]]));
+
+      const seenTempPaths = [];
+      const seenRenames = [];
+      const longQuote = "Q".repeat(900);
+
+      for (let i = 1; i <= 20; i++) {
+        const isReply = i === 19;
+        const isFileWithBogusQuote = i === 20;
+        const fsSpy =
+          i === 20
+            ? {
+                writeFileSync(filePath, content, encoding) {
+                  seenTempPaths.push(filePath);
+                  writeFileSync(filePath, content, encoding);
+                },
+                renameSync(fromPath, toPath) {
+                  seenRenames.push({ fromPath, toPath });
+                  renameSync(fromPath, toPath);
+                }
+              }
+            : undefined;
+        recordSideChannelHistoryEntry(
+          workspace.root,
+          {
+            ok: true,
+            question: `q${i}`,
+            answer: {
+              text: `Answer ${i}`,
+              factsSummary: `Facts ${i}`,
+              anchors: [{ filePath: "src/backoff.mjs", line: i, ref: `src/backoff.mjs:${i}` }]
+            },
+            anchors: [{ filePath: "src/backoff.mjs", line: i, ref: `src/backoff.mjs:${i}` }],
+            scopedContext: {
+              scopeKind: isReply ? "ai-reply" : "file",
+              artifact: {
+                title: isReply ? "Latest AI reply" : "src/backoff.mjs",
+                filePath: "src/backoff.mjs",
+                line: i,
+                anchor: { filePath: "src/backoff.mjs", line: i, ref: `src/backoff.mjs:${i}` },
+                quote: isReply || isFileWithBogusQuote ? longQuote : null,
+                quoteSource: isReply ? "last-assistant-message" : null
+              }
+            },
+            aiUsed: i % 2 === 0,
+            aiKeyConfigured: true,
+            derivedAt: `2026-12-02T10:${String(i).padStart(2, "0")}:00.000Z`
+          },
+          { id: `sc-${i}`, fs: fsSpy }
+        );
+      }
+
+      assert.equal(seenTempPaths.length, 1);
+      assert.match(seenTempPaths[0].split(/[\\/]/).at(-1), SIBLING_TEMP_RE);
+      assert.equal(seenRenames.length, 1);
+      assert.equal(seenRenames[0].toPath, workspace.statePath);
+      assert.deepEqual(listTempFiles(workspace), []);
+
+      const list = listSideChannelHistory(workspace.root);
+      assert.equal(list.length, 15, "sideChannelHistory must cap at 15 pairs");
+      assert.equal(list[0].question, "q20", "newest entry must be first");
+      assert.equal(list[14].question, "q6", "oldest 5 entries (q1..q5) must be evicted");
+      assert.equal(list.some((e) => e.question === "q5"), false);
+
+      // ai-reply retains bounded user-owned quote (<= 800 chars); non-ai-reply drops quote
+      const replyEntry = list.find((e) => e.question === "q19");
+      assert.ok(replyEntry);
+      assert.equal(replyEntry.scope.quote.length, 800);
+      assert.equal(replyEntry.scope.quoteSource, "last-assistant-message");
+      const fileEntry = list.find((e) => e.question === "q20");
+      assert.ok(fileEntry);
+      assert.equal(fileEntry.scope.quote, null);
+
+      // MAIN_THREAD_STATE_KEYS untouched
+      const after = loadPersistedState(workspace.root);
+      const mainAfter = Object.fromEntries(MAIN_THREAD_STATE_KEYS.map((k) => [k, after[k]]));
+      assert.deepEqual(mainAfter, mainBefore);
+
+      // Corrupt non-array & malformed entries degrade cleanly
+      assert.deepEqual(normalizeSideChannelHistory({ bogus: true }), []);
+      const filtered = normalizeSideChannelHistory([
+        null,
+        { question: "   ", answer: "ignored" },
+        { question: "Missing answer", answer: "", factsSummary: "" },
+        { question: "Valid q", answer: "Valid a", scope: { scopeKind: "file", filePath: "src/a.mjs" } }
+      ]);
+      assert.equal(filtered.length, 1);
+      assert.equal(filtered[0].question, "Valid q");
+
+      const repaired = savePersistedState(workspace.root, { sideChannelHistory: { bogus: true } });
+      assert.deepEqual(repaired.sideChannelHistory, []);
+      assert.deepEqual(listTempFiles(workspace), []);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+});
+
 function validateParsedStateSnapshot(parsed) {
   assert.equal(typeof parsed, "object", "state.json must parse to an object");
   assert.notEqual(parsed, null, "state.json must not be null");
@@ -789,4 +911,58 @@ describe("concurrent MCP + Hook race stress & Stop latency", () => {
     }
   });
 });
+
+describe("Story 15.3 — mutedStudyConcepts bounded atomic persistence", () => {
+  it("persists mutedStudyConcepts atomically with zero .tmp leftovers, enforces cap 50 newest-first, repairs corrupt values, and reverses cleanly", () => {
+    assert.equal(STATE_COLLECTION_LIMITS.mutedStudyConcepts, 50);
+    const workspace = createTempWorkspace({ prefix: "vibe-debrief-muted-concepts-" });
+
+    try {
+      // Blank/non-string conceptId must be a no-op with zero disk writes
+      const noopBlank = toggleMutedStudyConcept(workspace.root, "   ");
+      assert.equal(noopBlank.ok, false);
+      assert.equal(noopBlank.changed, false);
+      assert.deepEqual(noopBlank.mutedStudyConcepts, []);
+      assert.equal(
+        readdirSync(workspace.root).includes(".zcode"),
+        false,
+        "blank conceptId must not create .zcode directory"
+      );
+
+      // Corrupt non-array mutedStudyConcepts degrades cleanly to []
+      savePersistedState(workspace.root, { mutedStudyConcepts: { bogus: true } });
+      assert.deepEqual(loadPersistedState(workspace.root).mutedStudyConcepts, []);
+      assert.deepEqual(listTempFiles(workspace), []);
+
+      // Toggle 60 distinct concept IDs -> bounded at 50 newest-first
+      for (let i = 1; i <= 60; i++) {
+        const res = toggleMutedStudyConcept(workspace.root, `concept-${i}`, true);
+        assert.equal(res.ok, true);
+        assert.equal(res.muted, true);
+      }
+
+      // Re-muting an older concept moves it to the head without duplicating
+      const promoted = toggleMutedStudyConcept(workspace.root, "concept-15", true);
+      assert.equal(promoted.mutedStudyConcepts.length, 50);
+      assert.equal(promoted.mutedStudyConcepts[0], "concept-15");
+      assert.equal(promoted.mutedStudyConcepts.filter((x) => x === "concept-15").length, 1);
+      assert.equal(promoted.mutedStudyConcepts.includes("concept-1"), false);
+      assert.equal(promoted.mutedStudyConcepts.includes("concept-60"), true);
+
+      // Reversal removes the concept from disk state and leaves zero .tmp files
+      const unmuted = toggleMutedStudyConcept(workspace.root, "concept-15", false);
+      assert.equal(unmuted.ok, true);
+      assert.equal(unmuted.muted, false);
+      assert.equal(unmuted.mutedStudyConcepts.includes("concept-15"), false);
+
+      const reloaded = loadPersistedState(workspace.root);
+      assert.equal(reloaded.mutedStudyConcepts.length, 49);
+      assert.equal(reloaded.mutedStudyConcepts.includes("concept-15"), false);
+      assert.deepEqual(listTempFiles(workspace), []);
+    } finally {
+      workspace.cleanup();
+    }
+  });
+});
+
 

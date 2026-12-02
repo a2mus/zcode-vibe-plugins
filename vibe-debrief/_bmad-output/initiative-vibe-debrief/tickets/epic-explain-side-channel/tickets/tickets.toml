@@ -5,7 +5,7 @@
 id = 1
 type = "story"
 title = "Side-channel isolation contract & scoped context"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Epic 13's shell (13.1) and Epic 15's handoff contract (15.4) to define and PROVE the FR-12 acceptance criterion before any drawer polish: across a full drawer question->answer round trip the main AI coding thread's context is unchanged — an integration test with a stubbed transport asserts main-thread state (lastAssistantMessage, agentPublishedThisTurn, user-prompt injection paths, hook-visible turn state) byte-identical before/after; the scoped context packs ONLY the referenced artifact (active file/symbol/change/AI-reply quote) plus the deterministic repo facts the answer needs; an AI-reply quote is fetched ON CLICK from the already-persisted lastAssistantMessage (scripts/hook-runner.mjs:258) or the drawer's transient session context and is never re-embedded in routine/proactive state (this resolves the SM-5-vs-FR-12 tension: Epic 13's no-chat-text rule constrains proactive surfaces, a user-pulled quote is scope, not an echo); the chosen transport is recorded in the epic decision log. The mechanism tension (AD-9/AD-10 delegate via ui/message vs EXPERIENCE.md 'never emits ui/message into the main coding AI thread') is a recorded unknown — Architecture/PO decide before this story is pulled; the acceptance test adjudicates whichever transport lands. Hands off the proven isolation contract to Stories 2-3 and Epic 18's Done-when check 6."
 verify = "Run `node --test \"tests/*.test.mjs\"`: the round-trip isolation test passes with a stubbed transport (main-thread state byte-identical, scope payload contains only the referenced artifact); the decision note is present in the epic file; no hook or publish path observes the drawer question."
 covers = ["R1"]
@@ -18,7 +18,7 @@ unknown = "Side-channel transport: AD-9/AD-10 (ui/message delegation to the agen
 id = 2
 type = "story"
 title = "explain-drawer UI with timeout, retry & no-key honesty"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Story 1's isolation contract to render the explain-drawer in assets/panel.html per DESIGN.md tokens: 'Private · Never touches main chat' badge (EXPERIENCE.md copy table), scoped artifact pill (file-line-link or quote), suggested starter chips ('Why is this needed?', 'Walk me through line by line'), answer cards with clickable file-line-link proof, single-line input + accent send button, role=complementary, Escape close restoring focus to the trigger; a subtle inline thinking indicator during load; on 15,000ms timeout or offline error the user's question stays intact with Retry offered and deterministic structural facts + file-line anchors still surfaced (EXPERIENCE.md state pattern); with no model key configured the drawer plainly states it and still answers from deterministic repo facts (OQ-5, zero-AI state); all copy passes the C3 jargon lint. Hands off the finished drawer to Story 3 and Epic 17's wide split. (FR-12 UI.)"
 verify = "Run `node --test \"tests/*.test.mjs\"`: drawer state-machine unit tests (pure panel functions) cover loading/answer/timeout/retry/no-key transitions including question preservation; static contract asserts badge copy, chips, role, token usage and focus restore in both themes; jargon lint green; inline script still parses via `node ../scripts/validate.mjs`."
 covers = ["R2"]
@@ -30,7 +30,7 @@ risk = "medium"
 id = 3
 type = "story"
 title = "Zero-memorization entry points & bounded history"
-status = "ready-for-dev"
+status = "done"
 description = "Builds on Story 2's drawer to complete FR-13: every confusing artifact carries a direct click path into the side-channel — AI reply quote action, symbol chips, flow-canvas nodes, recent-change rows, and the curator-drawer 'Ask about this ->' handoff — with no slash command, tag or memorized trigger anywhere (a static enumeration test fails if any artifact class loses its trigger); side-channel Q&A history persists via atomic savePersistedState in a new bounded collection (C6, proposed cap 15 pairs — recorded unknown); history entries may retain the user-initiated reply quote as user-owned content, but history text never echoes into main-thread surfaces, routine get_state output or any proactive surface (SM-5/SM-6 preserved as scoped in Story 1); drawer opens scoped to the clicked artifact, with the reply-quote entry point sourcing from lastAssistantMessage/transient context per Story 1's mechanism. Hands off the finished pull surfaces to Epic 17 and Epic 18's acceptance suite. (FR-13 met-when.)"
 verify = "Run `node --test \"tests/*.test.mjs\"`: the enumeration test lists every artifact class and its trigger wiring; history cap is enforced in the state suite; routine get_state contains no side-channel text; clicking each artifact class in the e2e-style harness opens the drawer with the correct scope pill."
 covers = ["R3"]

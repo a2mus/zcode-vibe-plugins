@@ -6,7 +6,7 @@
  *   1. .zcode-plugin/plugin.json   -> "version"
  *   2. scripts/mcp-server.mjs      -> serverInfo.version (initialize response)
  *   3. assets/panel.html           -> appInfo.version (ui/initialize handshake)
- *   4. scripts/hook-runner.mjs     -> SessionStart banner "[Vibe Debrief vX.Y.Z ...]"
+ *   4. scripts/hook-runner.mjs     -> SessionStart banner "[VibeCompass vX.Y.Z ...]"
  *
  * Usage:
  *   node scripts/check-version-sync.mjs            # all four must agree
@@ -64,7 +64,7 @@ export const VERSION_LOCATIONS = [
     file: join("scripts", "hook-runner.mjs"),
     label: "scripts/hook-runner.mjs SessionStart banner",
     extract(text) {
-      const match = text.match(/\[Vibe Debrief v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
+      const match = text.match(/\[VibeCompass v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
       return match ? match[1] : null;
     }
   }
